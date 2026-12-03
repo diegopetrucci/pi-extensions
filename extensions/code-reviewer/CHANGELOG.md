@@ -2,6 +2,10 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.23] - 2026-12-03
+
+- Pi 1.8.0 development compatibility (automated checks only; no fleet certification). Model preference ladder drops stale patterns that no longer match the catalog, ranks `glm-5.4` directly above `glm-5.3` on `baseten` and `opencode-go`, and uses `zai-glm-5-4` instead of `zai-glm-5-2` on `mistral`.
+
 ## [0.1.22] - 2026-11-27
 
 - Model preference ladder is refreshed for the Pi 1.7.0 catalog: entries removed from the catalog are dropped, `ant-ling` is restored (Ling 3.1 Flash > 3.2 Flash > 3.0 Flash; previously no match on Pi 1.7.0), `glm-5.4` ranks above `glm-5.3` on `zai` and `zai-coding-cn`, Qwen4 Max ranks above the previous top Qwen Max on Qwen Token Plan, `opencode-go`, and `together`, and `together` ranks GLM-5.3 above GLM-5.3-Flash.
