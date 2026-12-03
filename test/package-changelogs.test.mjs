@@ -35,7 +35,7 @@ const excluded = packages.filter((pkg) => !pkg.manifest.files?.includes(CHANGELO
 
 test("changelog-enabled set is exactly all packages except the explicit exclusions", () => {
   assert.deepEqual(excluded.map((pkg) => pkg.dir).sort(), [...changelogExcludedPackages].sort());
-  assert.equal(enabled.length, 31);
+  assert.equal(enabled.length, 32);
   for (const pkg of excluded) {
     assert.equal(existsSync(path.join(pkg.packageRoot, CHANGELOG_FILE_NAME)), false, pkg.dir);
   }
