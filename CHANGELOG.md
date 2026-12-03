@@ -2,6 +2,10 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.90] - 2026-12-03
+
+- Bundles the extension updates in this release: Pi 1.8.0 development compatibility and refreshed `oracle`, `contrarian`, and `code-reviewer` model ladders (GLM-5.4 ranked directly above GLM-5.3 on more providers).
+
 ## [0.1.89] - 2026-11-27
 
 - Bundles the extension updates in this release: Pi 1.7.0 support, permission-aware approval prompts (`permission-gate`, `dirty-repo-guard`, `confirm-destructive`), refreshed model preference ladders (`oracle`, `contrarian`, `code-reviewer`), `context-inspector` bash truncation reporting, and the `illustrations-to-explain-things` codemode image fallback.

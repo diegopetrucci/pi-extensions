@@ -2,6 +2,10 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.41] - 2026-12-03
+
+- Pi 1.8.0 development compatibility (automated checks only; no fleet certification). Model preference ladder drops stale patterns that no longer match the catalog, ranks `glm-5.4` directly above `glm-5.3` on `baseten`, `opencode-go`, `radius`, `openrouter`, and `vercel-ai-gateway`, and uses `zai-glm-5-4` instead of `zai-glm-5-2` on `mistral`.
+
 ## [0.1.40] - 2026-11-27
 
 - Model preference ladder is refreshed for the Pi 1.7.0 catalog:
