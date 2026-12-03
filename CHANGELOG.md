@@ -2,6 +2,10 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.91] - 2026-12-03
+
+- Bundles the extension updates in this release: the new `token-report` extension (`/tokens` generates a private local HTML token-spend report for the current session branch) and `agent-workflow-audit` recording its audit child session's token spend in the parent session.
+
 ## [0.1.90] - 2026-12-03
 
 - Bundles the extension updates in this release: Pi 1.8.0 development compatibility and refreshed `oracle`, `contrarian`, and `code-reviewer` model ladders (GLM-5.4 ranked directly above GLM-5.3 on more providers).
