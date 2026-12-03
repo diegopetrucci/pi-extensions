@@ -1550,6 +1550,113 @@ function updateAuditUi(
   ctx.ui.setWidget(WIDGET_ID, lines, { placement: "belowEditor" });
 }
 
+type UsageRecord = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cacheWrite1h?: number;
+  reasoning?: number;
+  totalTokens: number;
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+};
+
+// Test seam: lets tests substitute the child session factory and run timeout.
+const runtimeOverrides: {
+  createAgentSession: typeof createAgentSession;
+  maxRunMs: number;
+  settleWaitMs: number;
+} = { createAgentSession, maxRunMs: MAX_RUN_MS, settleWaitMs: 10_000 };
+
+const num = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) ? value : 0;
+
+// Accumulates child-session usage per provider/model and reports it to the parent session once.
+function createUsageRecorder(fallback?: { provider?: string; model?: string }) {
+  const totals = new Map<string, { provider: string; model: string; usage: UsageRecord }>();
+  let flushed = false;
+
+  function add(provider: string | undefined, model: string | undefined, raw: unknown): void {
+    if (!provider || !model || !raw || typeof raw !== "object") return;
+    const u = raw as Record<string, any>;
+    const key = `${provider}\u0000${model}`;
+    let entry = totals.get(key);
+    if (!entry) {
+      entry = {
+        provider,
+        model,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      };
+      totals.set(key, entry);
+    }
+    const t = entry.usage;
+    t.input += num(u.input);
+    t.output += num(u.output);
+    t.cacheRead += num(u.cacheRead);
+    t.cacheWrite += num(u.cacheWrite);
+    if (u.cacheWrite1h !== undefined) t.cacheWrite1h = (t.cacheWrite1h ?? 0) + num(u.cacheWrite1h);
+    if (u.reasoning !== undefined) t.reasoning = (t.reasoning ?? 0) + num(u.reasoning);
+    t.totalTokens += num(u.totalTokens);
+    t.cost.input += num(u.cost?.input);
+    t.cost.output += num(u.cost?.output);
+    t.cost.cacheRead += num(u.cost?.cacheRead);
+    t.cost.cacheWrite += num(u.cost?.cacheWrite);
+    t.cost.total += num(u.cost?.total);
+  }
+
+  return {
+    handleEvent(event: any): void {
+      if (event?.type === "message_end" && event.message?.role === "assistant") {
+        // Attribute to the concrete model the provider reported (as Pi's own /session
+        // breakdown does), falling back to the requested model.
+        const m = event.message;
+        add(m.provider, m.responseModel ?? m.model, m.usage);
+      } else if (event?.type === "compaction_end" && event.result?.usage) {
+        // Pi 1.8.0 exposes no summarizer identity on compaction_end.result (usage only), and
+        // compaction runs against the child's selected model, so the selected-model bucket is
+        // an explicit fallback. Failed/cancelled compactions may emit no usage at all.
+        add(fallback?.provider, fallback?.model, event.result.usage);
+      } else if (
+        event?.type === "entry_appended" &&
+        event.entry?.type === "usage" &&
+        event.entry.kind === "cache_warm"
+      ) {
+        // Pi 1.8.0 child-session cache warms carry their own model identity; these are
+        // separate entries from assistant messages/compactions, so there is no overlap.
+        add(event.entry.provider, event.entry.model, event.entry.usage);
+      }
+    },
+    flush(pi: { appendUsage?: unknown }): void {
+      if (flushed) return;
+      flushed = true;
+      if (typeof pi.appendUsage !== "function") return;
+      for (const { provider, model, usage } of totals.values()) {
+        const u = usage;
+        if (u.totalTokens + u.input + u.output + u.cacheRead + u.cacheWrite + u.cost.total <= 0)
+          continue;
+        try {
+          (pi.appendUsage as (record: unknown) => void).call(pi, {
+            kind: "subagent",
+            provider,
+            model,
+            usage,
+            note: "agent-workflow-audit",
+          });
+        } catch {
+          // Usage accounting must never break the audit report.
+        }
+      }
+    },
+  };
+}
+
 async function runAudit(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
@@ -1576,11 +1683,24 @@ async function runAudit(
   let unsubscribe: (() => void) | undefined;
   let runTimeout: NodeJS.Timeout | undefined;
   let abortListenerAdded = false;
+  const usageRecorder = createUsageRecorder({
+    provider: ctx.model?.provider,
+    model: ctx.model?.id,
+  });
 
   const emit = () => updateAuditUi(ctx, details, lastContent);
+  // Once the outcome is set, late child events only feed the usage recorder.
+  let outcomeSet = false;
+  let abortPromise: Promise<unknown> | undefined;
+  let promptPromise: Promise<unknown> | undefined;
   const abortController = createAuditAbortController(
     () => {
-      void session?.abort();
+      try {
+        abortPromise = Promise.resolve(session?.abort());
+      } catch (error) {
+        abortPromise = Promise.reject(error);
+      }
+      abortPromise.catch(() => {});
     },
     () => {
       details.status = "aborted";
@@ -1600,7 +1720,12 @@ async function runAudit(
   try {
     emit();
     const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
-    const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
+    // "streaming" restricts cache warming to the active run, so cache_warm usage
+    // cannot arrive after the recorder unsubscribes. Older Pi ignores the key.
+    const isolatedSettingsManager = SettingsManager.inMemory(
+      { cacheWarming: "streaming" },
+      { projectTrusted },
+    );
     const resourceLoader = new DefaultResourceLoader({
       cwd,
       agentDir: getAgentDir(),
@@ -1633,7 +1758,7 @@ async function runAudit(
     const tools = options.planOnly
       ? ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS]
       : ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS];
-    const created = await createAgentSession({
+    const created = await runtimeOverrides.createAgentSession({
       cwd,
       ...getModelRuntimeOption(ctx),
       resourceLoader,
@@ -1651,6 +1776,8 @@ async function runAudit(
     // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
     await (created.session as any).bindExtensions?.({ mode: "json" });
     unsubscribe = session.subscribe((event) => {
+      usageRecorder.handleEvent(event);
+      if (outcomeSet) return;
       switch (event.type) {
         case "message_start":
           if (event.message.role === "assistant") lastContent = "";
@@ -1690,7 +1817,7 @@ async function runAudit(
     });
 
     if (!abortController.callerAborted) {
-      const promptPromise = session.prompt(
+      promptPromise = session.prompt(
         buildUserPrompt({
           cwd,
           focus: options.focus,
@@ -1702,11 +1829,11 @@ async function runAudit(
       const timeoutPromise = new Promise<never>((_resolve, reject) => {
         runTimeout = setTimeout(() => {
           const timeoutError = new Error(
-            `/agent-workflow-audit timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`,
+            `/agent-workflow-audit timed out after ${Math.round(runtimeOverrides.maxRunMs / 1000)} seconds.`,
           );
           reject(timeoutError);
           abortController.abortForCleanup();
-        }, MAX_RUN_MS);
+        }, runtimeOverrides.maxRunMs);
       });
       await Promise.race([promptPromise, timeoutPromise]);
     }
@@ -1727,6 +1854,7 @@ async function runAudit(
       throw new Error(outcome.reason);
     }
     details.endedAt = Date.now();
+    outcomeSet = true;
     emit();
     return { report: lastContent, details };
   } catch (error) {
@@ -1735,22 +1863,54 @@ async function runAudit(
     details.status = failure.status;
     details.endedAt = Date.now();
     lastContent = message;
+    outcomeSet = true;
     emit();
     return { report: `## Agent Workflow Audit failed\n\n${message}`, details };
   } finally {
     if (runTimeout) clearTimeout(runTimeout);
     if (ctx.signal && abortListenerAdded) ctx.signal.removeEventListener("abort", abortFromCaller);
-    unsubscribe?.();
-    await disposeSubagentSession(session);
+    try {
+      // Keep the recorder subscribed until the child settles: Pi emits the final
+      // message_end (possibly with partial usage) only after the abort completes.
+      // The wait is bounded so the command cannot hang.
+      const pending = [abortPromise, promptPromise].filter(Boolean) as Promise<unknown>[];
+      if (pending.length > 0) {
+        let waitTimer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>((resolve) => {
+            waitTimer = setTimeout(resolve, runtimeOverrides.settleWaitMs);
+          }),
+        ]);
+        if (waitTimer) clearTimeout(waitTimer);
+      }
+    } catch {
+      // Cleanup errors must not skip the usage flush.
+    }
+    try {
+      unsubscribe?.();
+    } catch {
+      // Unsubscribe errors must not skip the usage flush.
+    }
+    // Flush before disposal: session_shutdown can wait on slow MCP teardown.
+    usageRecorder.flush(pi);
+    try {
+      await disposeSubagentSession(session);
+    } catch {
+      // Cleanup errors are non-fatal.
+    }
   }
 }
 
 export const __test__ = {
+  runtimeOverrides,
+  runAudit,
   SUBAGENT_MCP_TOOLS,
   isMcpCompatibleVersion,
   resolveSubagentProjectTrusted,
   createMcpSubagentFactories,
   disposeSubagentSession,
+  createUsageRecorder,
   classifyRunFailure,
   createAuditAbortController,
   createAuditRuntimeGuardExtension,
