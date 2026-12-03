@@ -150,3 +150,83 @@ test("agent-workflow-audit git branch guard uses a strict read-only flag allowli
     assert.equal(getBlockedBashReason(command, { planOnly: false }), undefined, command);
   }
 });
+
+function assistantEnd(provider, model, usage) {
+  return { type: "message_end", message: { role: "assistant", provider, model, usage } };
+}
+
+const usageA = {
+  input: 10,
+  output: 5,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 15,
+  cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 },
+};
+
+test("agent-workflow-audit records child usage per provider/model once via appendUsage", async () => {
+  const { createUsageRecorder } = await loadAuditTestUtils();
+  const calls = [];
+  const pi = { appendUsage: (record) => calls.push(record) };
+  const recorder = createUsageRecorder({ provider: "p1", model: "m1" });
+
+  recorder.handleEvent(assistantEnd("p1", "m1", usageA));
+  recorder.handleEvent(assistantEnd("p1", "m1", usageA));
+  recorder.handleEvent(assistantEnd("p2", "m2", usageA));
+  recorder.handleEvent({ type: "message_end", message: { role: "user" } });
+  recorder.handleEvent({ type: "compaction_end", result: { usage: usageA } });
+  recorder.flush(pi);
+  recorder.flush(pi);
+
+  assert.equal(calls.length, 2);
+  const first = calls.find((c) => c.provider === "p1");
+  assert.equal(first.kind, "subagent");
+  assert.equal(first.note, "agent-workflow-audit");
+  assert.equal(first.model, "m1");
+  assert.equal(first.usage.input, 30);
+  assert.equal(first.usage.totalTokens, 45);
+  assert.ok(Math.abs(first.usage.cost.total - 0.09) < 1e-9);
+  assert.equal(calls.find((c) => c.provider === "p2").usage.input, 10);
+});
+
+test("agent-workflow-audit records partial usage on failure and skips zero usage", async () => {
+  const { createUsageRecorder } = await loadAuditTestUtils();
+  const calls = [];
+  const pi = { appendUsage: (record) => calls.push(record) };
+
+  const failed = createUsageRecorder();
+  failed.handleEvent(assistantEnd("p", "m", usageA));
+  failed.flush(pi); // flush runs from the finally block, even after failure/abort
+  assert.equal(calls.length, 1);
+
+  const empty = createUsageRecorder();
+  empty.handleEvent(
+    assistantEnd("p", "m", {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    }),
+  );
+  empty.flush(pi);
+  createUsageRecorder().flush(pi);
+  assert.equal(calls.length, 1);
+});
+
+test("agent-workflow-audit usage recording is a no-op without pi.appendUsage", async () => {
+  const { createUsageRecorder } = await loadAuditTestUtils();
+  const recorder = createUsageRecorder();
+  recorder.handleEvent(assistantEnd("p", "m", usageA));
+  assert.doesNotThrow(() => recorder.flush({}));
+  const throwing = createUsageRecorder();
+  throwing.handleEvent(assistantEnd("p", "m", usageA));
+  assert.doesNotThrow(() =>
+    throwing.flush({
+      appendUsage() {
+        throw new Error("boom");
+      },
+    }),
+  );
+});
