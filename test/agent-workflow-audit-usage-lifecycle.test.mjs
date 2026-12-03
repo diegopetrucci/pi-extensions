@@ -200,7 +200,15 @@ test("lifecycle: late events after the timeout outcome are recorded but do not c
 test("lifecycle: usage is flushed once before slow session disposal completes", async () => {
   const utils = await loadUtils();
   const calls = [];
-  const pi = { getThinkingLevel: () => "off", appendUsage: (r) => calls.push(r) };
+  let markAppended;
+  const appended = new Promise((resolve) => (markAppended = resolve));
+  const pi = {
+    getThinkingLevel: () => "off",
+    appendUsage: (r) => {
+      calls.push(r);
+      markAppended();
+    },
+  };
   const session = fakeSession({
     onPrompt: async (s) => {
       s.emit({ type: "message_end", message: assistant("report") });
@@ -215,10 +223,42 @@ test("lifecycle: usage is flushed once before slow session disposal completes", 
     const pending = utils.runAudit(pi, createCtx(), { planOnly: true });
     let finished = false;
     pending.then(() => (finished = true));
-    await new Promise((r) => setTimeout(r, 100));
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("appendUsage was not called within 5s before disposal")),
+        5000,
+      );
+    });
+    try {
+      await Promise.race([appended, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+    await new Promise((r) => setImmediate(r));
     assert.equal(finished, false);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].usage.input, 10);
+  } finally {
+    Object.assign(runtimeOverrides, saved);
+  }
+});
+
+test("lifecycle: child settings use streaming cache warming", async () => {
+  const utils = await loadUtils();
+  const session = fakeSession({ onPrompt: async () => {} });
+  const { runtimeOverrides } = utils;
+  const saved = { ...runtimeOverrides };
+  let settingsManager;
+  runtimeOverrides.createAgentSession = async (options) => {
+    settingsManager = options.settingsManager;
+    return { session };
+  };
+  try {
+    await utils.runAudit({ getThinkingLevel: () => "off", appendUsage() {} }, createCtx(), {
+      planOnly: true,
+    });
+    assert.equal(settingsManager.getCacheWarmingMode(), "streaming");
   } finally {
     Object.assign(runtimeOverrides, saved);
   }

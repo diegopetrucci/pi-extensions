@@ -1720,7 +1720,12 @@ async function runAudit(
   try {
     emit();
     const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
-    const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
+    // "streaming" restricts cache warming to the active run, so cache_warm usage
+    // cannot arrive after the recorder unsubscribes. Older Pi ignores the key.
+    const isolatedSettingsManager = SettingsManager.inMemory(
+      { cacheWarming: "streaming" },
+      { projectTrusted },
+    );
     const resourceLoader = new DefaultResourceLoader({
       cwd,
       agentDir: getAgentDir(),
