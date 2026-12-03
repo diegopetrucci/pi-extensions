@@ -1,0 +1,43 @@
+{
+  "name": "@diegopetrucci/pi-token-report",
+  "version": "0.1.0",
+  "description": "A pi extension that analyzes where session token spend goes, with generic accounting for usage entries and tool-result usage.",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "tokens",
+    "usage",
+    "cost"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/diegopetrucci/pi-extensions.git",
+    "directory": "extensions/token-report"
+  },
+  "files": [
+    "index.ts",
+    "report.ts",
+    "tokens-analyzer.ts",
+    "tool-pairing.ts",
+    "mcp-tools.ts",
+    "README.md",
+    "CHANGELOG.md",
+    ".pi-fleet-tested-version"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "pi": {
+    "extensions": [
+      "index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

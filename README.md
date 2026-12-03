@@ -39,6 +39,7 @@ A collection of [pi](https://pi.dev) agent extensions I made. (Btw, [I am also b
 - [`context-cap`](./extensions/context-cap): Caps effective model context windows at 350k tokens by default so pi avoids the `dumb zone`; toggle temporarily with `/context-cap`.
 - [`context-inspector`](./extensions/context-inspector): Adds `/context`, a local self-contained HTML dashboard that breaks down where the current session context is going, with category overview, top offenders, and drilldown search.
 - [`dynamic-context-pruning`](./extensions/dynamic-context-pruning): Automatically prunes duplicate tool results, stale errored inputs, and superseded file-op outputs from long sessions behind a cache-aware net-benefit gate, with a `/prune` picker and `/context-pruning` status/control commands.
+- [`token-report`](./extensions/token-report): Analyzes session token spend and cost by model, tool (including nested tool-result spend), usage entry, and cache miss, counting every `usage` entry and tool-result `usage` so totals follow Pi's accounting on the active branch (Pi's `/session` totals also include sibling branches), with a `/tokens` command that generates a local HTML report and opens it in the TUI.
 
 ### Safety
 

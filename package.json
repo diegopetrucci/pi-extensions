@@ -73,6 +73,7 @@
       "./extensions/review/index.ts",
       "./extensions/test-runner/index.ts",
       "./extensions/todo/index.ts",
+      "./extensions/token-report/index.ts",
       "./extensions/triage-comments/index.ts",
       "./extensions/web-scout/index.ts"
     ],
