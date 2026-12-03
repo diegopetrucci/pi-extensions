@@ -267,10 +267,8 @@ const WEAKER_SIBLING_CASES = [
   ["vercel-ai-gateway", "openai/gpt-5.4", "openai/gpt-5.4-nano"],
   ["zai", "glm-5.2", "glm-5.2-highspeed"],
   ["google", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
-  ["google-vertex", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
   ["meta", "muse-spark-1.3", "muse-spark-1.3-contributor"],
   ["meta", "muse-spark-1.2", "muse-spark-1.2-contributor"],
-  ["baseten", "zai-org/GLM-5.2", "zai-org/GLM-5.2-Fast"],
   ["kimi-coding", "kimi-for-coding", "kimi-for-coding-highspeed"],
   ["moonshotai", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"],
   ["moonshotai-cn", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"],
@@ -287,7 +285,6 @@ const WEAKER_SIBLING_CASES = [
   ["openrouter", "openai/gpt-6.1-terra-pro", "openai/gpt-6.1-terra"],
   ["radius", "glm-5.3", "glm-5.3-flash"],
   ["zai-coding-cn", "glm-5.3", "glm-5.3-flash"],
-  ["zai-coding-cn", "glm-5.3", "glm-5.3-highspeed"],
 ];
 
 function catalogModel(provider, id) {

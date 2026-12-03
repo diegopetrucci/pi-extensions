@@ -1696,3 +1696,254 @@ test(
     assert.ok(context.notifications.some((n) => n.message === "No commits found"));
   },
 );
+
+// Models Pi 1.8.0 AgentSession.navigateTree + the command-context wrappers: a user/custom message
+// target moves the leaf to its parent and returns its text; only a target that is already the
+// (unchanged) leaf is a no-op. A summarized navigation appends a branch_summary entry at the
+// resolved destination (newLeafId), which becomes the leaf. After switching leaves Pi emits
+// session_tree before returning, and the interactive command context prefills the editor with
+// the returned text when the editor is empty (the RPC command context discards editorText).
+// A label is appended as a label entry on the selected target (or the summary entry) after the
+// leaf moves, so it becomes the leaf reported in session_tree.
+function createPi180TreeSession(initialEntries) {
+  const tree = new Map();
+  let leafId = null;
+  let counter = 0;
+  const add = (entry, parentId = leafId) => {
+    const id = entry.id ?? `e${++counter}`;
+    tree.set(id, { ...entry, id, parentId });
+    leafId = id;
+    return id;
+  };
+  for (const entry of initialEntries) add(entry);
+  const branch = () => {
+    const result = [];
+    for (let id = leafId; id; id = tree.get(id).parentId) result.unshift(tree.get(id));
+    return result;
+  };
+  const navigations = [];
+  const navigateTree = async (targetId, options = {}, { emitSessionTree, prefillEditor } = {}) => {
+    const target = tree.get(targetId);
+    assert.ok(target, `Entry ${targetId} not found`);
+    const oldLeafId = leafId;
+    const isUser = target.type === "message" && target.message.role === "user";
+    const newLeafId = isUser ? target.parentId : target.id;
+    const editorText = isUser ? target.message.content : "";
+    if (targetId === oldLeafId && newLeafId === targetId) return { cancelled: false };
+    // Entries on the old branch that are not on the target branch (the selected user message
+    // leaves context too, so it is included).
+    const keep = new Set();
+    for (let id = newLeafId; id; id = tree.get(id).parentId) keep.add(id);
+    const entriesToSummarize = branch().filter((e) => !keep.has(e.id));
+    navigations.push({ targetId, options, newLeafId, entriesToSummarize });
+    let summaryEntry;
+    if (options.summarize && entriesToSummarize.length > 0) {
+      const summaryId = add(
+        { type: "branch_summary", fromId: oldLeafId, summary: "summary text" },
+        newLeafId,
+      );
+      summaryEntry = tree.get(summaryId);
+    } else {
+      leafId = newLeafId;
+    }
+    if (options.label) {
+      add({
+        type: "label",
+        targetId: summaryEntry ? summaryEntry.id : targetId,
+        label: options.label,
+      });
+    }
+    navigations.at(-1).leafAfterNavigation = leafId;
+    await emitSessionTree?.({ newLeafId: leafId, oldLeafId, summaryEntry });
+    if (editorText) prefillEditor?.(editorText);
+    return { cancelled: false, editorText, summaryEntry };
+  };
+  return { tree, add, navigateTree, navigations, getLeafId: () => leafId, branch };
+}
+
+// Wires a review command context to a Pi 1.8.0 tree session and the extension's session_tree handler.
+function wirePi180Navigation(harness, context, session) {
+  context.ctx.sessionManager = {
+    getEntries: () => [...session.tree.values()],
+    getBranch: () => session.branch(),
+    getLeafId: () => session.getLeafId(),
+  };
+  context.ctx.navigateTree = async (id, options) => {
+    context.navigateCalls.push({ id, options });
+    const result = await session.navigateTree(id, options, {
+      emitSessionTree: async (event) => {
+        const handler = harness.handlers.get("session_tree");
+        if (handler) await handler(event, context.ctx);
+      },
+      // Only the interactive wrapper prefills (an empty editor); RPC discards editorText.
+      prefillEditor: (text) => {
+        if (context.ctx.mode !== "tui") return;
+        if (!context.ctx.ui.getEditorText().trim()) context.ctx.ui.setEditorText(text);
+      },
+    });
+    return { cancelled: result.cancelled };
+  };
+}
+
+test(
+  "review tree navigation: fresh review from a user-message leaf and summarized end-review follow Pi 1.8.0 /tree semantics",
+  { concurrency: false },
+  async () => {
+    reviewTestApi.resetReviewRuntimeState();
+    const session = createPi180TreeSession([
+      { type: "message", id: "u1", message: { role: "user", content: "first prompt" } },
+    ]);
+    assert.equal(session.getLeafId(), "u1");
+
+    const harness = createReviewHarness({ execImpl: createCleanGitExec() });
+    harness.pi.appendEntry = (customType, data) => {
+      harness.appendEntries.push({ customType, data });
+      session.add({ type: "custom", customType, data });
+    };
+    const context = createReviewCommandContext({
+      selectResponses: ["Empty branch", "Return and summarize"],
+      initialEditorText: "",
+      // Stub the TUI summary loader: run the renderer and resolve with its done() result.
+      customResponses: [
+        async (renderer) => {
+          let resolveDone;
+          const doneResult = new Promise((resolve) => {
+            resolveDone = resolve;
+          });
+          const loader = renderer(
+            { requestRender() {} },
+            { fg: (_key, text) => text },
+            {},
+            resolveDone,
+          );
+          const result = await doneResult;
+          loader.dispose?.();
+          return result;
+        },
+      ],
+    });
+    wirePi180Navigation(harness, context, session);
+
+    // (a) Fresh review while the first user message is the current leaf.
+    await harness.reviewHandler("uncommitted", context.ctx);
+
+    assert.equal(context.navigateCalls.length, 1);
+    assert.deepEqual(context.navigateCalls[0], {
+      id: "u1",
+      options: { summarize: false, label: "code-review" },
+    });
+    // 1.8.0: the leaf moved to the (root) parent and Pi prefilled the editor with the message
+    // text; the extension must clear that prefill and keep the origin despite session_tree.
+    assert.equal(session.navigations[0].newLeafId, null);
+    // Pi then appends the code-review label entry (targeting u1), which is the reported leaf.
+    const labelEntry = session.tree.get(session.navigations[0].leafAfterNavigation);
+    assert.equal(labelEntry.type, "label");
+    assert.equal(labelEntry.targetId, "u1");
+    assert.equal(labelEntry.label, "code-review");
+    assert.equal(labelEntry.parentId, null);
+    assert.deepEqual(
+      session.navigations[0].entriesToSummarize.map((e) => e.id),
+      ["u1"],
+    );
+    assert.deepEqual(context.setEditorTextCalls, ["first prompt", ""]);
+    assert.equal(context.ctx.ui.getEditorText(), "");
+    assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, "u1");
+    assert.deepEqual(harness.appendEntries.find((e) => e.customType === "review-session")?.data, {
+      active: true,
+      originId: "u1",
+    });
+    assert.equal(harness.sentUserMessages.length, 1);
+
+    // Simulate the review turn happening on the new branch.
+    session.add({ type: "message", id: "rv-u", message: { role: "user", content: "review" } });
+    session.add({ type: "message", id: "rv-a", message: { role: "assistant", content: "ok" } });
+    const reviewBranchLeaf = session.getLeafId();
+    reviewTestApi.applyReviewState(context.ctx);
+    assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, "u1");
+
+    // (b) Summarized return to the origin.
+    context.setEditorTextCalls.length = 0;
+    context.navigateCalls.length = 0;
+    await harness.endReviewHandler("", context.ctx);
+
+    assert.equal(context.navigateCalls.length, 1);
+    assert.equal(context.navigateCalls[0].id, "u1");
+    assert.equal(context.navigateCalls[0].options.summarize, true);
+    assert.equal(context.navigateCalls[0].options.replaceInstructions, true);
+    const back = session.navigations[1];
+    assert.equal(back.newLeafId, null);
+    assert.ok(back.entriesToSummarize.some((e) => e.id === reviewBranchLeaf));
+    // The summary is attached at the destination (root) and is the leaf Pi returns with.
+    const summary = session.tree.get(back.leafAfterNavigation);
+    assert.equal(summary.type, "branch_summary");
+    assert.equal(summary.parentId, null);
+    assert.equal(summary.fromId, reviewBranchLeaf);
+    // Afterwards the extension only appends an inactive review-session entry on the returned branch.
+    const returned = session.branch();
+    assert.equal(context.customCalls.length, 1); // TUI loader path
+    assert.deepEqual(
+      returned.map((e) => e.type),
+      ["branch_summary", "custom"],
+    );
+    assert.equal(returned[0].id, summary.id);
+    assert.equal(returned[1].data.active, false);
+    assert.equal(
+      returned.some((e) => e.data?.active === true),
+      false,
+    );
+    // The origin is a user message, so Pi prefills its text into the empty editor; the extension
+    // only adds its follow-up text when the editor is still empty, so the prefill is kept.
+    assert.deepEqual(context.setEditorTextCalls, ["first prompt"]);
+
+    assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, undefined);
+  },
+);
+
+test(
+  "review tree navigation: summarized end-review to an assistant origin attaches the summary at the origin",
+  { concurrency: false },
+  async () => {
+    reviewTestApi.resetReviewRuntimeState();
+    const session = createPi180TreeSession([
+      { type: "message", id: "u1", message: { role: "user", content: "first prompt" } },
+      { type: "message", id: "a1", message: { role: "assistant", content: "answer" } },
+    ]);
+    session.add({
+      type: "custom",
+      customType: "review-session",
+      data: { active: true, originId: "a1" },
+    });
+    session.add({ type: "message", id: "rv-a", message: { role: "assistant", content: "ok" } });
+
+    const harness = createReviewHarness();
+    harness.pi.appendEntry = (customType, data) => {
+      harness.appendEntries.push({ customType, data });
+      session.add({ type: "custom", customType, data });
+    };
+    const context = createReviewCommandContext({
+      mode: "rpc",
+      selectResponses: ["Return and summarize"],
+    });
+    wirePi180Navigation(harness, context, session);
+    reviewTestApi.applyReviewState(context.ctx);
+    assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, "a1");
+
+    await harness.endReviewHandler("", context.ctx);
+
+    assert.equal(session.navigations[0].newLeafId, "a1");
+    // Pi appends the branch_summary at the destination; it, not the origin, is the leaf.
+    const summary = session.tree.get(session.navigations[0].leafAfterNavigation);
+    assert.equal(summary.type, "branch_summary");
+    assert.equal(summary.parentId, "a1");
+    // After /end-review completes, the inactive review-session marker is the final leaf.
+    const finalLeaf = session.tree.get(session.getLeafId());
+    assert.equal(finalLeaf.type, "custom");
+    assert.deepEqual(finalLeaf.data, { active: false });
+    assert.deepEqual(
+      session.branch().map((e) => e.id),
+      ["u1", "a1", summary.id, finalLeaf.id],
+    );
+    assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, undefined);
+    assert.equal(context.setEditorTextCalls.at(-1), "Act on the review findings");
+  },
+);

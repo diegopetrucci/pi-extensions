@@ -339,6 +339,7 @@ test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => 
       "gpt-6-luna",
       "gpt-5.6-luna",
       "deepseek-v4-pro",
+      "glm-5.4 ",
       "glm-5.3 ",
       "qwen4-max ",
       "qwen3.8-max ",
@@ -347,7 +348,6 @@ test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => 
       "minimax-m3",
       "kimi-k3.1-pro ",
       "kimi-k3",
-      "kimi-k2.7-code ",
       "grok-4.7 ",
       "grok-4.7",
     ],
@@ -375,6 +375,7 @@ test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => 
       "gemini-4-argon ",
       "kimi-k3.1-pro ",
       "kimi-k3",
+      "glm-5.4 ",
       "glm-5.3 ",
       "mistral-large-4 ",
       "minimax-m3 ",
@@ -402,6 +403,34 @@ test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => 
         `${role} changed survivor order for ${provider}`,
       );
     }
+  }
+});
+
+test("Pi 1.8.0 GLM-5.4 sits directly above GLM-5.3 and Mistral uses zai-glm-5-4", () => {
+  const placements = {
+    baseten: ["zai-org/GLM-5.4 ", "zai-org/GLM-5.3 ", ["oracle", "contrarian", "code-reviewer"]],
+    "opencode-go": ["glm-5.4 ", "glm-5.3 ", ["oracle", "contrarian", "code-reviewer"]],
+    radius: ["glm-5.4 ", "glm-5.3 ", ["oracle", "contrarian"]],
+    openrouter: ["z-ai/glm-5.4 ", "z-ai/glm-5.3 ", ["oracle", "contrarian"]],
+    "vercel-ai-gateway": ["zai/glm-5.4 ", "zai/glm-5.3 ", ["oracle", "contrarian"]],
+  };
+  for (const [provider, [upper, lower, roles]] of Object.entries(placements)) {
+    for (const role of roles) {
+      const ladder = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES")[
+        provider
+      ];
+      assert.ok(ladder.indexOf(upper) >= 0, `${role}/${provider}: ${upper} missing`);
+      assert.equal(
+        ladder.indexOf(upper) + 1,
+        ladder.indexOf(lower),
+        `${role}/${provider}: ${upper} must sit directly above ${lower}`,
+      );
+    }
+  }
+  for (const role of ["oracle", "contrarian", "code-reviewer"]) {
+    const { mistral } = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    assert.equal(mistral.at(-1), "zai-glm-5-4", `${role} mistral GLM slot`);
+    assert.equal(mistral.includes("zai-glm-5-2"), false, `${role} mistral stale GLM`);
   }
 });
 
