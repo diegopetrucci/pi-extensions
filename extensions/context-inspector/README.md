@@ -13,7 +13,9 @@ Pi's footer can tell you that the session is at 30% of the context window. `cont
 - Drilldown search by content, tool name, path, command, entry id, and category.
 - Current model context vs full active branch history.
 
-The report is self-contained HTML written locally with private file permissions. It makes no network calls and does not add anything to the model context.
+The report is self-contained HTML written locally with private file permissions (`0600` file in a `0700` directory on POSIX; on Windows, POSIX modes are not enforced and access depends on the enclosing directory's ACLs). It makes no network calls and does not add anything to the model context.
+
+Opening is best-effort: the success message means opening was *requested*, and the report path is always shown. On Windows the report is opened via `%SystemRoot%\System32\rundll32.exe url.dll,FileProtocolHandler` (no shell; ANSI handler), so paths with characters outside the active code page may fail to open; use the printed path to open it manually.
 
 ## Commands
 

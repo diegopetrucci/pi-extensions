@@ -2,7 +2,7 @@
 
 A pi extension that adds `/tokens`, a local HTML report of where the current session's token spend and cost went.
 
-`/tokens` takes no flags. It analyzes the **active session branch only** (sibling branches contribute no spend and no cache-miss baselines; the whole-session entry count is shown separately and labelled), writes one self-contained HTML file with private permissions (`0600` file in a `0700` directory, next to the session file when possible, otherwise in the OS temp dir), opens it in a browser (interactive TUI on macOS/Linux only; on Windows the path is reported and nothing is opened, because the only built-in opener, `cmd.exe /c start`, expands `%VAR%` even inside quotes), and tells you the path. Delete the directory when you are done. If opening fails, or you are in print/JSON/RPC mode, the path is reported instead (via `ui.notify` when the host has UI, otherwise on stderr — never stdout).
+`/tokens` takes no flags. It analyzes the **active session branch only** (sibling branches contribute no spend and no cache-miss baselines; the whole-session entry count is shown separately and labelled), writes one self-contained HTML file with private permissions (`0600` file in a `0700` directory on POSIX; on Windows access depends on the enclosing directory's ACLs; next to the session file when possible, otherwise in the OS temp dir), asks the OS to open it in a browser (interactive TUI only; on Windows it runs `%SystemRoot%\System32\rundll32.exe url.dll,FileProtocolHandler` directly, without `cmd.exe`, so `&`, `%` and similar characters in the path are not interpreted by a shell), and tells you the path. A successful run only means opening was *requested*; the opener does not confirm the browser showed the report, so the path is always shown for manual opening. Delete the directory when you are done. If opening fails, or you are in print/JSON/RPC mode, the path is reported instead (via `ui.notify` when the host has UI, otherwise on stderr — never stdout).
 
 ## What it shows
 
@@ -17,6 +17,8 @@ A pi extension that adds `/tokens`, a local HTML report of where the current ses
 ## Privacy
 
 The report is built from sanitized analysis only: no raw transcript text, raw tool arguments, or raw tool-result payloads are embedded. The report renders only Pi-structural fields (tool names, provider/model ids, usage kind/note, counts, numbers, timestamps, session name/id). Nothing is read from custom entry `data`, `custom_message` `details`, or tool-result `details`/`content`/`arguments`. Tool arguments and result text are read only to estimate size and are never written to the report. It makes no network calls and adds nothing to the model context.
+
+On Windows the opener is `rundll32 url.dll` (ANSI handler), so paths with characters outside the active code page may fail to open; use the printed path to open the file manually.
 
 On macOS/Linux the report file is `0600` in a `0700` directory. On Windows, POSIX modes are not enforced and this extension does not set ACLs (same as `context-inspector`), so user-only access is **not guaranteed** there; the file inherits the permissions of the parent directory.
 

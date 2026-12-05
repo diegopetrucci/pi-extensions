@@ -15,6 +15,7 @@ import {
 } from "./support/token-report-fixtures.mjs";
 
 import {
+  __testing,
   buildTokensReportHtml,
   createTokensCommandHandler,
 } from "../extensions/token-report/report.ts";
@@ -118,7 +119,7 @@ test("/tokens writes a private local HTML report from sanitized analyzer output 
     html,
     /This local report omits raw transcript text, raw tool arguments, and raw tool-result payloads by design\./,
   );
-  assert.match(notifications.at(-1)?.message ?? "", /Opened local token report/);
+  assert.match(notifications.at(-1)?.message ?? "", /Requested opening local token report/);
   assert.equal(notifications.at(-1)?.type, "info");
 
   const reportStat = statSync(openedPath);
@@ -976,30 +977,38 @@ test("report scope label reflects null and unknown leaves and shows zero spend",
   assert.match(ok, /Active branch only/);
 });
 
-test("/tokens does not auto-open on win32 and reports the path instead", async (t) => {
-  const sessionDir = makeTempDir("token-report-win32-", t);
-  let opened = false;
-  const handler = createTokensCommandHandler(createPiHarness(), {
-    platform: "win32",
-    openReport: async () => {
-      opened = true;
+test("win32 open command is shell-free rundll32 even for paths with & and %", () => {
+  const { buildOpenReportCommands } = __testing;
+  const path = "C:\\Work\\R&D %PATH%\\tokens-report.html";
+  const commands = buildOpenReportCommands(path, "win32", { SystemRoot: "D:\\Win" });
+  assert.deepEqual(commands, [
+    {
+      command: "D:\\Win\\System32\\rundll32.exe",
+      args: ["url.dll,FileProtocolHandler", path],
+      cwd: "D:\\Win\\System32",
     },
-  });
-  const { notifications, ctx } = createCommandContext({ sessionDir, entries: [] });
-  await handler("", ctx);
-  assert.equal(opened, false);
-  assert.equal(notifications.at(-1)?.type, "info");
-  assert.match(
-    notifications.at(-1)?.message ?? "",
-    /Generated local token report at .*tokens-report\.html/,
+  ]);
+  assert.equal(
+    buildOpenReportCommands(path, "win32", {})[0].command,
+    "C:\\Windows\\System32\\rundll32.exe",
+  );
+  assert.equal(
+    commands.some((c) => /^cmd(\.exe)?$/i.test(c.command)),
+    false,
+  );
+  assert.deepEqual(buildOpenReportCommands("/tmp/r.html", "darwin"), [
+    { command: "open", args: ["/tmp/r.html"] },
+  ]);
+  assert.deepEqual(
+    buildOpenReportCommands("/tmp/r.html", "linux").map((c) => c.command),
+    ["xdg-open", "gio"],
   );
 });
 
-test("/tokens opens the report on non-win32 platforms via the injected opener", async (t) => {
-  const sessionDir = makeTempDir("token-report-darwin-", t);
+test("/tokens opens the report via the injected opener in TUI mode", async (t) => {
+  const sessionDir = makeTempDir("token-report-open-", t);
   let opened = false;
   const handler = createTokensCommandHandler(createPiHarness(), {
-    platform: "darwin",
     openReport: async () => {
       opened = true;
     },
@@ -1029,4 +1038,47 @@ test("tool source labels never include raw source specifiers or local paths", ()
   assert.equal(html.includes("sentinel-secret"), false);
   assert.equal(JSON.stringify(analysis).includes("sentinel-secret"), false);
   assert.equal(analysis.tools.byTool[0]?.source.kind, "extension");
+});
+
+test("/tokens on win32 TUI runs absolute System32 rundll32 for a path with & and %", async (t) => {
+  const sessionDir = makeTempDir("tokens-R&D-%PATH%-", t);
+  const entries = createSecretBearingSession();
+  const calls = [];
+  const handler = createTokensCommandHandler(createPiHarness(), {
+    platform: "win32",
+    env: { SystemRoot: "D:\\Win" },
+    exec: async (command, args, options) => {
+      calls.push({ command, args, cwd: options.cwd });
+    },
+  });
+  const { ctx, notifications } = createCommandContext({ sessionDir, entries });
+  await handler("", ctx);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, "D:\\Win\\System32\\rundll32.exe");
+  assert.equal(calls[0].cwd, "D:\\Win\\System32");
+  assert.equal(calls[0].args[0], "url.dll,FileProtocolHandler");
+  assert.equal(calls[0].args.length, 2);
+  assert.ok(calls[0].args[1].startsWith(sessionDir));
+  assert.match(calls[0].args[1], /R&D-%PATH%-/);
+  assert.match(notifications.at(-1).message, /^Requested opening/);
+});
+
+test("openLocalReport win32 passes & and % path verbatim to rundll32", async () => {
+  const { openLocalReport } = await import("../extensions/token-report/report.ts");
+  const target = "C:\\Work\\R&D %PATH%\\tokens-report.html";
+  const calls = [];
+  await openLocalReport(target, {
+    platform: "win32",
+    env: { SystemRoot: "C:\\Windows" },
+    exec: async (command, args, options) => {
+      calls.push({ command, args, cwd: options.cwd });
+    },
+  });
+  assert.deepEqual(calls, [
+    {
+      command: "C:\\Windows\\System32\\rundll32.exe",
+      args: ["url.dll,FileProtocolHandler", target],
+      cwd: "C:\\Windows\\System32",
+    },
+  ]);
 });

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 as win32Path } from "node:path";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -35,11 +35,19 @@ const PERCENT_FORMATTER = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 1,
 });
 
+type ExecFile = (
+  command: string,
+  args: string[],
+  options: { timeout: number; cwd?: string },
+) => Promise<unknown>;
+
 type TokensCommandDependencies = {
   openReport?: (path: string) => Promise<void>;
-  now?: () => Date;
-  /** Overridable for tests; defaults to process.platform. */
+  /** Test seams for the default opener. */
+  exec?: ExecFile;
   platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  now?: () => Date;
 };
 
 type LocalTokensReport = {
@@ -50,6 +58,7 @@ type LocalTokensReport = {
 type OpenCommand = {
   command: string;
   args: string[];
+  cwd?: string;
 };
 
 export type TokensReportSessionManager = Pick<
@@ -69,9 +78,15 @@ export function createTokensCommandHandler(
   pi: ExtensionAPI,
   dependencies: TokensCommandDependencies = {},
 ) {
-  const openReport = dependencies.openReport ?? openLocalReport;
+  const openReport =
+    dependencies.openReport ??
+    ((path: string) =>
+      openLocalReport(path, {
+        exec: dependencies.exec,
+        platform: dependencies.platform,
+        env: dependencies.env,
+      }));
   const now = dependencies.now ?? (() => new Date());
-  const platform = dependencies.platform ?? process.platform;
 
   return async (args: string, ctx: ExtensionContext): Promise<void> => {
     const notify = (message: string, level: "info" | "warning" | "error"): void => {
@@ -98,10 +113,8 @@ export function createTokensCommandHandler(
       });
       const report = writeLocalTokensReport(ctx.sessionManager, html);
 
-      if (ctx.mode !== "tui" || platform === "win32") {
+      if (ctx.mode !== "tui") {
         // RPC/print/JSON mode: do not launch a browser; just report where the file is.
-        // On Windows the only built-in opener is cmd.exe /c start, which expands %VAR% even
-        // inside quotes, so the path is reported instead of auto-opened.
         notify(
           `Generated local token report at ${formatHomePath(report.path)}. Delete ${formatHomePath(report.directory)} when you no longer need it.`,
           "info",
@@ -112,7 +125,7 @@ export function createTokensCommandHandler(
       try {
         await openReport(report.path);
         notify(
-          `Opened local token report at ${formatHomePath(report.path)}. Delete ${formatHomePath(report.directory)} when you no longer need it.`,
+          `Requested opening local token report at ${formatHomePath(report.path)}. Delete ${formatHomePath(report.directory)} when you no longer need it.`,
           "info",
         );
       } catch (error) {
@@ -606,12 +619,17 @@ function createPrivateReportDirectory(preferredParent?: string): string {
     : new Error("Could not create a private local report directory.");
 }
 
-export async function openLocalReport(path: string): Promise<void> {
+export async function openLocalReport(
+  path: string,
+  seams: { exec?: ExecFile; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {},
+): Promise<void> {
   let lastError: unknown;
-  for (const command of buildOpenReportCommands(path)) {
+  const run: ExecFile = seams.exec ?? execFileAsync;
+  for (const command of buildOpenReportCommands(path, seams.platform, seams.env)) {
     try {
-      await execFileAsync(command.command, command.args, {
+      await run(command.command, command.args, {
         timeout: 10_000,
+        ...(command.cwd ? { cwd: command.cwd } : {}),
       });
       return;
     } catch (error) {
@@ -621,12 +639,25 @@ export async function openLocalReport(path: string): Promise<void> {
   throw normalizeOpenError(lastError);
 }
 
-// Windows is intentionally unsupported: cmd.exe /c start expands %VAR% inside quotes.
+// Windows uses rundll32 (no shell, like pi's own opener): cmd.exe /c start expands %VAR% inside
+// quotes. The absolute System32 path and neutral cwd stop a workspace-local rundll32.exe from
+// being resolved (libuv searches the cwd before PATH for bare names on Windows).
 function buildOpenReportCommands(
   path: string,
   platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
 ): OpenCommand[] {
   switch (platform) {
+    case "win32": {
+      const system32 = win32Path.join(env.SystemRoot || env.windir || "C:\\Windows", "System32");
+      return [
+        {
+          command: win32Path.join(system32, "rundll32.exe"),
+          args: ["url.dll,FileProtocolHandler", path],
+          cwd: system32,
+        },
+      ];
+    }
     case "darwin":
       return [{ command: "open", args: [path] }];
     default:
@@ -645,6 +676,7 @@ function normalizeOpenError(error: unknown): Error {
 }
 
 function setPrivateMode(path: string, mode: number): void {
+  // 0600/0700 apply on POSIX only. On Windows access depends on the enclosing directory's ACLs.
   if (process.platform === "win32") {
     return;
   }
