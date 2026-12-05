@@ -19,13 +19,21 @@ import {
   getMarkdownTheme,
 } from "@earendil-works/pi-coding-agent";
 import * as piCodingAgent from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import * as piTui from "@earendil-works/pi-tui";
+import { Container, Markdown, matchesKey, Spacer, Text } from "@earendil-works/pi-tui";
 
 const CUSTOM_TYPE = "agent-workflow-audit";
 const STATUS_ID = "agent-workflow-audit";
 const WIDGET_ID = "agent-workflow-audit";
 
 const MAX_TURNS = 12;
+// Feature-detected: older pi-tui lacks these, so no key-event filtering there.
+const { isKeyRelease, isKeyRepeat } = piTui as {
+  isKeyRelease?: (data: string) => boolean;
+  isKeyRepeat?: (data: string) => boolean;
+};
+/** Window in which a second Esc confirms audit cancellation. */
+const ESC_CANCEL_WINDOW_MS = 1000;
 const MAX_TOOL_CALLS_TO_KEEP = 120;
 const MAX_RUN_MS = 12 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 120;
@@ -66,6 +74,8 @@ type AuditDetails = {
   initialGitStatus?: string;
   finalGitStatus?: string;
   toolCallCount?: number;
+  /** Transient UI flag: Esc cancel is wired for this run. */
+  cancelHint?: boolean;
 };
 
 type ParsedArgs = {
@@ -500,6 +510,9 @@ function createMcpSubagentFactories(): ExtensionFactory[] {
   if (typeof toolSearch === "function") factories.push((toolSearch as () => ExtensionFactory)());
   return factories;
 }
+
+// Teardowns for children whose prompt outlived the settle window; run on prompt settle or parent shutdown.
+const deferredTeardowns = new Set<() => Promise<void>>();
 
 // Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
 async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
@@ -1545,6 +1558,7 @@ function updateAuditUi(
     "🧭 Agent Workflow Audit",
     `${details.mode} · ${details.turns} turn(s) · ${details.toolCalls.length} tool call(s) · ${elapsed}`,
   ];
+  if (details.cancelHint) lines.push("Esc twice to cancel");
   if (lastTool) lines.push(`last tool: ${formatToolCall(lastTool)}`);
   if (preview?.trim()) lines.push(`preview: ${shorten(preview, 120)}`);
   ctx.ui.setWidget(WIDGET_ID, lines, { placement: "belowEditor" });
@@ -1657,6 +1671,18 @@ function createUsageRecorder(fallback?: { provider?: string; model?: string }) {
   };
 }
 
+/** Details persisted in the session: drops bulky and transient UI-only fields. */
+function toParentDetails(details: AuditDetails): AuditDetails {
+  return {
+    ...details,
+    toolCallCount: details.toolCalls.length,
+    toolCalls: [],
+    initialGitStatus: undefined,
+    finalGitStatus: undefined,
+    cancelHint: undefined,
+  };
+}
+
 async function runAudit(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
@@ -1683,6 +1709,8 @@ async function runAudit(
   let unsubscribe: (() => void) | undefined;
   let runTimeout: NodeJS.Timeout | undefined;
   let abortListenerAdded = false;
+  let escArmedAt: number | undefined;
+  let unsubscribeTerminalInput: (() => void) | undefined;
   const usageRecorder = createUsageRecorder({
     provider: ctx.model?.provider,
     model: ctx.model?.id,
@@ -1693,8 +1721,16 @@ async function runAudit(
   let outcomeSet = false;
   let abortPromise: Promise<unknown> | undefined;
   let promptPromise: Promise<unknown> | undefined;
+  let reAbortIssued = false;
+  // Set whenever we asked the child to stop (caller cancel or timeout cleanup).
+  let stopRequested = false;
+  let promptSettled = false;
+  // After the command returns with the prompt still pending, late usage goes here so
+  // it is recorded separately from (not double counted with) the already-flushed totals.
+  let lateRecorder: ReturnType<typeof createUsageRecorder> | undefined;
   const abortController = createAuditAbortController(
     () => {
+      stopRequested = true;
       try {
         abortPromise = Promise.resolve(session?.abort());
       } catch (error) {
@@ -1709,15 +1745,54 @@ async function runAudit(
       emit();
     },
   );
-  const abortFromCaller = () => abortController.abortFromCaller();
-
-  if (ctx.signal?.aborted) abortFromCaller();
-  if (ctx.signal && !ctx.signal.aborted) {
-    ctx.signal.addEventListener("abort", abortFromCaller);
-    abortListenerAdded = true;
-  }
+  let resolveCallerAbort!: () => void;
+  const callerAbortPromise = new Promise<void>((resolve) => {
+    resolveCallerAbort = resolve;
+  });
+  const abortFromCaller = () => {
+    abortController.abortFromCaller();
+    resolveCallerAbort();
+  };
 
   try {
+    // Pi leaves ctx.signal undefined for idle commands, so Esc is the only cancel path.
+    // pi-tui runs input listeners before overlays/autocomplete, so the first Esc is NOT
+    // consumed (it still closes selectors); a second Esc within the window cancels.
+    // Esc is ignored while the parent agent streams (it belongs to the parent then).
+    // RPC reports hasUI but its onTerminalInput is a no-op stub, so require tui when known.
+    const terminalInputAvailable = ctx.mode !== undefined ? ctx.mode === "tui" : ctx.hasUI;
+    if (terminalInputAvailable && typeof ctx.ui?.onTerminalInput === "function") {
+      try {
+        unsubscribeTerminalInput = ctx.ui.onTerminalInput((data) => {
+          if (outcomeSet || abortController.callerAborted) return undefined;
+          if (typeof ctx.isIdle === "function" && !ctx.isIdle()) {
+            escArmedAt = undefined;
+            return undefined;
+          }
+          if (!matchesKey(data, "escape")) return undefined;
+          // Kitty reports press/repeat/release; one physical Esc must count once.
+          if (isKeyRelease?.(data) || isKeyRepeat?.(data)) return undefined;
+          const now = Date.now();
+          if (escArmedAt === undefined || now - escArmedAt > ESC_CANCEL_WINDOW_MS) {
+            escArmedAt = now;
+            return undefined;
+          }
+          escArmedAt = undefined;
+          abortFromCaller();
+          return { consume: true };
+        });
+        details.cancelHint = true;
+      } catch {
+        unsubscribeTerminalInput = undefined;
+      }
+    }
+
+    if (ctx.signal?.aborted) abortFromCaller();
+    if (ctx.signal && !ctx.signal.aborted) {
+      ctx.signal.addEventListener("abort", abortFromCaller);
+      abortListenerAdded = true;
+    }
+
     emit();
     const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
     // "streaming" restricts cache warming to the active run, so cache_warm usage
@@ -1776,7 +1851,24 @@ async function runAudit(
     // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
     await (created.session as any).bindExtensions?.({ mode: "json" });
     unsubscribe = session.subscribe((event) => {
-      usageRecorder.handleEvent(event);
+      (lateRecorder ?? usageRecorder).handleEvent(event);
+      // Pi may await auth/preflight before the run is active, so an earlier abort() had
+      // nothing to stop. Re-issue it once the prompt actually starts.
+      if (
+        stopRequested &&
+        !reAbortIssued &&
+        (event.type === "agent_start" ||
+          event.type === "turn_start" ||
+          event.type === "message_start")
+      ) {
+        reAbortIssued = true;
+        try {
+          abortPromise = Promise.resolve(session?.abort());
+        } catch (error) {
+          abortPromise = Promise.reject(error);
+        }
+        abortPromise.catch(() => {});
+      }
       if (outcomeSet) return;
       switch (event.type) {
         case "message_start":
@@ -1826,6 +1918,14 @@ async function runAudit(
         }),
         { expandPromptTemplates: false },
       );
+      promptPromise.then(
+        () => {
+          promptSettled = true;
+        },
+        () => {
+          promptSettled = true;
+        },
+      );
       const timeoutPromise = new Promise<never>((_resolve, reject) => {
         runTimeout = setTimeout(() => {
           const timeoutError = new Error(
@@ -1835,7 +1935,7 @@ async function runAudit(
           abortController.abortForCleanup();
         }, runtimeOverrides.maxRunMs);
       });
-      await Promise.race([promptPromise, timeoutPromise]);
+      await Promise.race([promptPromise, timeoutPromise, callerAbortPromise]);
     }
 
     const outcome = session
@@ -1844,12 +1944,12 @@ async function runAudit(
           ok: false as const,
           reason: "Agent Workflow Audit subagent produced no assistant message",
         };
-    if (outcome.ok) {
-      lastContent = outcome.answer;
-      details.status = "done";
-    } else if (abortController.callerAborted) {
+    if (abortController.callerAborted) {
       lastContent = "Aborted";
       details.status = "aborted";
+    } else if (outcome.ok) {
+      lastContent = outcome.answer;
+      details.status = "done";
     } else {
       throw new Error(outcome.reason);
     }
@@ -1868,6 +1968,11 @@ async function runAudit(
     return { report: `## Agent Workflow Audit failed\n\n${message}`, details };
   } finally {
     if (runTimeout) clearTimeout(runTimeout);
+    try {
+      unsubscribeTerminalInput?.();
+    } catch {
+      // Best-effort cleanup.
+    }
     if (ctx.signal && abortListenerAdded) ctx.signal.removeEventListener("abort", abortFromCaller);
     try {
       // Keep the recorder subscribed until the child settles: Pi emits the final
@@ -1887,17 +1992,60 @@ async function runAudit(
     } catch {
       // Cleanup errors must not skip the usage flush.
     }
-    try {
-      unsubscribe?.();
-    } catch {
-      // Unsubscribe errors must not skip the usage flush.
-    }
-    // Flush before disposal: session_shutdown can wait on slow MCP teardown.
-    usageRecorder.flush(pi);
-    try {
-      await disposeSubagentSession(session);
-    } catch {
-      // Cleanup errors are non-fatal.
+    // Pi's dispose() clears session listeners but does not stop a prompt() still in auth
+    // preflight from starting a run later. If the prompt outlived the settle window, keep
+    // the re-abort guard and a late usage recorder subscribed and dispose in the background
+    // once it settles; the command itself returns now.
+    const deferDispose = promptPromise !== undefined && !promptSettled && session !== undefined;
+    if (deferDispose) {
+      const deferredSession = session;
+      const deferredUnsubscribe = unsubscribe;
+      // Snapshot before any await: ctx getters throw once the parent session is replaced.
+      let fallbackProvider: string | undefined;
+      let fallbackModel: string | undefined;
+      try {
+        fallbackProvider = ctx.model?.provider;
+        fallbackModel = ctx.model?.id;
+      } catch {
+        // Stale ctx: fall back to unknown model identity.
+      }
+      const late = createUsageRecorder({ provider: fallbackProvider, model: fallbackModel });
+      lateRecorder = late;
+      usageRecorder.flush(pi);
+      let teardown: Promise<void> | undefined;
+      const finishLate = (): Promise<void> => {
+        teardown ??= (async () => {
+          try {
+            try {
+              deferredUnsubscribe?.();
+            } catch {
+              // Best-effort cleanup.
+            }
+            late.flush(pi);
+            await disposeSubagentSession(deferredSession);
+          } catch {
+            // Cleanup errors are non-fatal.
+          } finally {
+            deferredTeardowns.delete(finishLate);
+          }
+        })();
+        return teardown;
+      };
+      deferredTeardowns.add(finishLate);
+      void promptPromise!.then(finishLate, finishLate);
+    } else {
+      try {
+        unsubscribe?.();
+      } catch {
+        // Unsubscribe errors must not skip the usage flush.
+      }
+      // Flush before disposal: session_shutdown can wait on slow MCP teardown.
+      usageRecorder.flush(pi);
+      try {
+        await disposeSubagentSession(session);
+      } catch {
+        // Cleanup errors are non-fatal.
+      }
     }
   }
 }
@@ -1905,11 +2053,13 @@ async function runAudit(
 export const __test__ = {
   runtimeOverrides,
   runAudit,
+  toParentDetails,
   SUBAGENT_MCP_TOOLS,
   isMcpCompatibleVersion,
   resolveSubagentProjectTrusted,
   createMcpSubagentFactories,
   disposeSubagentSession,
+  deferredTeardowns,
   createUsageRecorder,
   classifyRunFailure,
   createAuditAbortController,
@@ -1927,6 +2077,9 @@ export const __test__ = {
 };
 
 export default function agentWorkflowAuditExtension(pi: ExtensionAPI) {
+  pi.on("session_shutdown", async () => {
+    await Promise.allSettled([...deferredTeardowns].map((teardown) => teardown()));
+  });
   pi.registerMessageRenderer(CUSTOM_TYPE, (message, options, theme) => {
     const { expanded } = options;
     const rendererOptions = options as { outputPad?: number };
@@ -2032,13 +2185,7 @@ export default function agentWorkflowAuditExtension(pi: ExtensionAPI) {
       if (!details) return;
       details.finalGitStatus = await gitStatusShort(pi, ctx.cwd, ctx.signal).catch(() => undefined);
       report = appendRunBoundary(report, details);
-      const parentDetails: AuditDetails = {
-        ...details,
-        toolCallCount: details.toolCalls.length,
-        toolCalls: [],
-        initialGitStatus: undefined,
-        finalGitStatus: undefined,
-      };
+      const parentDetails = toParentDetails(details);
 
       pi.sendMessage({
         customType: CUSTOM_TYPE,
