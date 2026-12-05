@@ -515,6 +515,41 @@ for (const [type, transport] of [
   });
 }
 
+for (const [type, transport] of [
+  ["stdio", { command: "node" }],
+  ["http", { url: "https://example.com/mcp" }],
+]) {
+  for (const protocol of ["auto", "2026-07-28"]) {
+    test(`parseMcpJson: ${type} passes protocol ${protocol} through`, () => {
+      const { servers, warnings } = parseMcpJson(json({ s: { ...transport, protocol } }));
+      assert.equal(warnings.length, 0);
+      assert.equal(servers.length, 1);
+      assert.equal(servers[0]?.config.protocol, protocol);
+    });
+  }
+
+  test(`parseMcpJson: ${type} without protocol emits no protocol key`, () => {
+    const { servers } = parseMcpJson(json({ s: transport }));
+    assert.equal(servers.length, 1);
+    assert.equal("protocol" in servers[0].config, false);
+  });
+
+  for (const bad of [42, null, "SECRET-v1", "2025-06-18"]) {
+    test(`parseMcpJson: ${type} with invalid protocol ${JSON.stringify(bad)} skips only that entry`, () => {
+      const { servers, warnings } = parseMcpJson(
+        json({ s: { ...transport, protocol: bad }, ok: { command: "node" } }),
+      );
+      assert.deepEqual(
+        servers.map((x) => x.name),
+        ["ok"],
+      );
+      assert.equal(warnings.length, 1);
+      assert.ok(warnings[0].includes("protocol must be"));
+      if (typeof bad === "string") assert.ok(!warnings[0].includes(bad));
+    });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // parseMcpJson — allowlist enforcement
 // ---------------------------------------------------------------------------

@@ -112,10 +112,13 @@ Other approaches and their limitations:
 The extension maps a subset of Claude Code's `.mcp.json` schema to Pi's
 `McpServerConfig`. Fields and features that are accepted:
 
-- **stdio** servers: `command`, `args`, `env`, `cwd`, `timeout`, `description`
+- **stdio** servers: `command`, `args`, `env`, `cwd`, `timeout`, `description`, `protocol`
 - **http / streamable-http** servers: `url`, `headers`, `oauth`
   (`clientId`, `clientSecret`, `callbackPort`, `callbackUrl`, `scope`),
-  `timeout`, `description`
+  `timeout`, `description`, `protocol`
+- `protocol` (stdio and http) must be `"auto"` or `"2026-07-28"` and is passed
+  through unchanged to Pi (Pi 1.8.0+ uses it to pick the MCP protocol version;
+  older Pi ignores it). Any other value skips that server with a warning.
 - `${VAR}` and `${VAR:-default}` environment variable expansion in `command`,
   `args`, `env` values, `cwd`, `url`, `headers` values, and `oauth.clientSecret`
 

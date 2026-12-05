@@ -18,6 +18,7 @@ import type { McpServerConfig } from "@earendil-works/pi-coding-agent";
 type McpServerConfigBase = {
   description?: string;
   timeout?: number;
+  protocol?: "auto" | "2026-07-28";
 };
 
 type McpStdioServerConfig = McpServerConfigBase & {
@@ -62,6 +63,7 @@ const ALL_KNOWN_FIELDS = new Set([
   "type",
   "timeout",
   "description",
+  "protocol",
   // stdio
   "command",
   "args",
@@ -552,7 +554,7 @@ function parseHttpEntry(
   return config;
 }
 
-type SharedFields = Pick<McpServerConfigBase, "timeout" | "description">;
+type SharedFields = Pick<McpServerConfigBase, "timeout" | "description" | "protocol">;
 
 function parseSharedFields(
   raw: Record<string, unknown>,
@@ -576,6 +578,15 @@ function parseSharedFields(
       return null;
     }
     result.description = rawDescription;
+  }
+
+  const rawProtocol = raw["protocol"];
+  if (rawProtocol !== undefined) {
+    if (rawProtocol !== "auto" && rawProtocol !== "2026-07-28") {
+      warn('protocol must be "auto" or "2026-07-28"; skipping');
+      return null;
+    }
+    result.protocol = rawProtocol;
   }
 
   return result;
