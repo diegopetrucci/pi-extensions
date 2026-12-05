@@ -694,3 +694,56 @@ test("esc: parent session_shutdown tears down a deferred child exactly once", as
   assert.deepEqual(order, ["shutdown", "dispose"]);
   assert.equal(session.disposed, 1);
 });
+
+test("esc: parent session_shutdown awaits an in-flight deferred teardown after the prompt settles", async () => {
+  let releasePreflight;
+  let releaseShutdown;
+  const order = [];
+  const session = fakeSession({
+    onPrompt: async () => {
+      await new Promise((resolve) => (releasePreflight = resolve));
+    },
+  });
+  session.extensionRunner = {
+    hasHandlers: () => true,
+    emit: async () => {
+      order.push("shutdown-start");
+      await new Promise((resolve) => (releaseShutdown = resolve));
+      order.push("shutdown-end");
+    },
+  };
+  const origDispose = session.dispose;
+  session.dispose = () => (order.push("dispose"), origDispose());
+  const ui = fakeUi();
+  const { promise } = await runWithUi({ ui, session, isIdle: () => true });
+  await session.started;
+  ui.press("\x1b");
+  ui.press("\x1b");
+  await promise;
+
+  const mod = await import(
+    pathToFileURL(path.join(repoRoot, "extensions/agent-workflow-audit/index.ts")).href
+  );
+  const handlers = {};
+  const pi = new Proxy(
+    { on: (name, fn) => (handlers[name] = fn) },
+    { get: (target, key) => target[key] ?? (() => undefined) },
+  );
+  mod.default(pi);
+
+  releasePreflight();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(order, ["shutdown-start"], "child shutdown is pending");
+
+  let parentResolved = false;
+  const parent = handlers
+    .session_shutdown({ type: "session_shutdown", reason: "quit" })
+    .then(() => (parentResolved = true));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(parentResolved, false, "parent waits for in-flight child teardown");
+
+  releaseShutdown();
+  await parent;
+  assert.deepEqual(order, ["shutdown-start", "shutdown-end", "dispose"]);
+  assert.equal(session.disposed, 1);
+});

@@ -2012,22 +2012,24 @@ async function runAudit(
       const late = createUsageRecorder({ provider: fallbackProvider, model: fallbackModel });
       lateRecorder = late;
       usageRecorder.flush(pi);
-      let finished = false;
-      const finishLate = async () => {
-        if (finished) return;
-        finished = true;
-        deferredTeardowns.delete(finishLate);
-        try {
-          deferredUnsubscribe?.();
-        } catch {
-          // Best-effort cleanup.
-        }
-        late.flush(pi);
-        try {
-          await disposeSubagentSession(deferredSession);
-        } catch {
-          // Cleanup errors are non-fatal.
-        }
+      let teardown: Promise<void> | undefined;
+      const finishLate = (): Promise<void> => {
+        teardown ??= (async () => {
+          try {
+            try {
+              deferredUnsubscribe?.();
+            } catch {
+              // Best-effort cleanup.
+            }
+            late.flush(pi);
+            await disposeSubagentSession(deferredSession);
+          } catch {
+            // Cleanup errors are non-fatal.
+          } finally {
+            deferredTeardowns.delete(finishLate);
+          }
+        })();
+        return teardown;
       };
       deferredTeardowns.add(finishLate);
       void promptPromise!.then(finishLate, finishLate);
