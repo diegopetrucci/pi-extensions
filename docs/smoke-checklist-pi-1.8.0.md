@@ -54,7 +54,7 @@ Terminal setup for terminal steps: `tmux new -s smoke -x 200 -y 50`, then `cd` i
 
 ## Model setup (local Ollama)
 
-Steps that need a model turn use a local Ollama server, not a live paid provider. Prerequisites: `ollama serve` running and `ollama pull qwen3.5:9b` done. Memory cost is about 5.5–6.6 GB resident. Ollama's default 4096 context truncates Pi's prompt so tool calls fail; create a larger variant (for example `num_ctx 32768`) and use it. Also `unset BRRR_WEBHOOK_URL EXA_API_KEY` in the test shell so operator credentials do not leak into the isolated run (brrr could send real notifications). Write this file into the isolated agent directory (schema per Pi 1.8.0 `docs/models-configuration.md`; `apiKey` is a dummy value that Ollama ignores):
+Steps that need a model turn use a local Ollama server, not a live paid provider. Prerequisites: `ollama serve` running and `ollama pull qwen3.5:9b` done. Memory cost is about 5.5–6.6 GB resident. Ollama's default 4096 context truncates Pi's prompt so tool calls fail; create a larger variant (for example `num_ctx 32768`) and use it. Also `unset BRRR_WEBHOOK_URL EXA_API_KEY ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY` in the test shell so operator credentials do not leak into the isolated run (brrr could send real notifications, and provider keys would make paid models available). This list is non-exhaustive: unset any other provider key present in your environment. Subagent tools auto-select from every authenticated model when `ctx.scopedModels` is empty, so also pin the scope with `--models "ollama/*"` (sets Pi's scoped model list). Write this file into the isolated agent directory (schema per Pi 1.8.0 `docs/models-configuration.md`; `apiKey` is a dummy value that Ollama ignores):
 
 ```bash
 export PI_CODING_AGENT_DIR=$(mktemp -d)
@@ -71,10 +71,12 @@ cat > "$PI_CODING_AGENT_DIR/models.json" <<'JSON'
   }
 }
 JSON
-pi --no-extensions --provider ollama --model qwen3.5:9b -e <entry under test>
+pi --no-extensions --provider ollama --model qwen3.5:9b --models "ollama/*" -e <entry under test>
 ```
 
-Add `--provider ollama --model qwen3.5:9b` to every launch below that needs a model turn; confirm with `/model` that `ollama/qwen3.5:9b` is selected. A 9B model is weak at tool calling: use explicit prompts that name the tool and its arguments, and retry a step a few times before recording FAIL. Judge extension behaviour (registration, gating, rendering, streaming, accounting), not answer quality. If the model never emits a tool call after several explicit attempts, record the step as blocked rather than PASS.
+Add `--provider ollama --model qwen3.5:9b --models "ollama/*"` to every launch below that needs a model turn; confirm with `/model` that `ollama/qwen3.5:9b` is selected. A 9B model is weak at tool calling: use explicit prompts that name the tool and its arguments, and retry a step a few times before recording FAIL. Judge extension behaviour (registration, gating, rendering, streaming, accounting), not answer quality. If the model never emits a tool call after several explicit attempts, record the step as blocked rather than PASS.
+
+**Scope check (required before steps 19–20):** in the isolated env (same `PI_CODING_AGENT_DIR`, provider keys unset) run `pi --list-models`. It must list only ollama models; if any other provider appears, stop and fix the environment before running steps 19–20.
 
 ---
 
@@ -160,11 +162,11 @@ Add `--provider ollama --model qwen3.5:9b` to every launch below that needs a mo
     PASS: untrusted — the server is not registered and the notice appears once; after `/trust` the extension calls `pi.registerMcpServer` and the server appears in Pi's MCP listing (no collision or schema error); a same-named server in `.pi/mcp.json` wins by name; `.mcp.json` is read only from the cwd. (The `protocol` field is out of scope for this branch.)<br>
     FAIL: loading while untrusted, missing registration after trust, duplicate registration after `/reload`, or an unhandled error.
 
-19. **Subagent tools and streaming** — Operator: agent terminal (Ollama model). Ask the model, with an explicit prompt per tool and retries as needed, to call each of `developer`, `diff_summarizer`, `repo_scout`, `test_runner`, `web_scout`, `librarian`, `contrarian`, and `code_reviewer` once on a tiny scratch task.<br>
+19. **Subagent tools and streaming** — Operator: agent terminal (Ollama model, launched with `--models "ollama/*"` after the Model setup scope check passes). Ask the model, with an explicit prompt per tool and retries as needed, to call each of `developer`, `diff_summarizer`, `repo_scout`, `test_runner`, `web_scout`, `librarian`, `contrarian`, and `code_reviewer` once on a tiny scratch task.<br>
     PASS: each runs in an isolated child, progress streams incrementally in the tool row, a complete final result is assembled, usage appears in `/tokens`, and no child process remains after completion; child models stay on the session model scope, which is the Ollama model (no escape to other providers). Tools that need extra credentials or network (for example `web_scout`, `librarian`) may report a clear, handled error instead; that counts as PASS only if it is a graceful tool error, not a crash.<br>
     FAIL: only delta fragments, hangs, escaped model scope, missing usage, or orphaned children.
 
-20. **agent-workflow-audit and `pi.appendUsage`** — Operator: agent terminal (Ollama model). In a scratch repo with an `AGENTS.md` run `/agent-workflow-audit --plan-only`, then `/tokens`.<br>
+20. **agent-workflow-audit and `pi.appendUsage`** — Operator: agent terminal (Ollama model, launched with `--models "ollama/*"` after the Model setup scope check passes). In a scratch repo with an `AGENTS.md` run `/agent-workflow-audit --plan-only`, then `/tokens`.<br>
     PASS: the audit streams and produces a report; exactly one `pi.appendUsage` record per provider/model (kind `subagent`, note `agent-workflow-audit`) appears in session accounting and `/tokens` without double counting; the report is unaffected if `appendUsage` is unavailable.<br>
     FAIL: missing or double-counted usage, a failed report, or an exception from accounting.
 
