@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 as win32Path } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   CONFIG_DIR_NAME,
@@ -1285,20 +1285,44 @@ function reportPath(ctx: ExtensionCommandContext, options: CommandOptions): stri
   return join(dir, fileName);
 }
 
+// Windows uses rundll32 (no shell), like pi's own browser opener: `cmd /c start` would let
+// & | ^ % in the path be reinterpreted by cmd.exe. The absolute System32 path (and a neutral
+// cwd) stops libuv from resolving a bare name to a repo-local rundll32.exe in the workspace.
+function buildOpenReportCommand(
+  platform: NodeJS.Platform,
+  url: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { command: string; args: string[]; cwd?: string } {
+  if (platform === "darwin") return { command: "open", args: [url] };
+  if (platform === "win32") {
+    const system32 = win32Path.join(env.SystemRoot || env.windir || "C:\\Windows", "System32");
+    return {
+      command: win32Path.join(system32, "rundll32.exe"),
+      args: ["url.dll,FileProtocolHandler", url],
+      cwd: system32,
+    };
+  }
+  return { command: "xdg-open", args: [url] };
+}
+
 async function openReport(
   pi: ExtensionAPI,
   filePath: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ ok: boolean; error?: string }> {
   const url = pathToFileURL(filePath).href;
   try {
-    let result: { code?: number | null; stderr?: string };
-    if (process.platform === "darwin") {
-      result = await pi.exec("open", [url], { timeout: 5000 });
-    } else if (process.platform === "win32") {
-      result = await pi.exec("cmd", ["/c", "start", "", url], { timeout: 5000 });
-    } else {
-      result = await pi.exec("xdg-open", [url], { timeout: 5000 });
-    }
+    const { command, args, cwd } = buildOpenReportCommand(platform, url, env);
+    const result: {
+      code?: number | null;
+      stderr?: string;
+      killed?: boolean;
+      truncated?: boolean;
+    } = await pi.exec(command, args, cwd ? { timeout: 5000, cwd } : { timeout: 5000 });
+    // Pi sets killed for both timeout and output-limit termination; truncated disambiguates.
+    if (result.truncated) return { ok: false, error: "open command exceeded its output limit" };
+    if (result.killed) return { ok: false, error: "open command timed out after 5000 ms" };
     if (result.code === 0) return { ok: true };
     return { ok: false, error: result.stderr || `open command exited with code ${result.code}` };
   } catch (error) {
@@ -1725,7 +1749,9 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 
 export const __testing = {
   analyzeEntries,
+  buildOpenReportCommand,
   buildReportData,
+  openReport,
 };
 
 export default function contextInspectorExtension(pi: ExtensionAPI) {
@@ -1761,7 +1787,7 @@ export default function contextInspectorExtension(pi: ExtensionAPI) {
 
       const result = await openReport(pi, filePath);
       if (result.ok) {
-        notify(ctx, `Opened context report: ${filePath}`, "info");
+        notify(ctx, `Requested opening context report: ${filePath}`, "info");
       } else {
         notify(
           ctx,
