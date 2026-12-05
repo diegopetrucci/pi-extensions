@@ -51,3 +51,5 @@ Not run: live provider or OAuth calls, Windows, interactive or visual TUI sessio
 ## Undo guidance
 
 If this compatibility slice is not accepted, a human maintainer should review the VCS diff and use the normal reviewed VCS process to revert the dependency, catalog, test, and doc changes, rather than a blanket checkout reset. User configuration and credentials were not part of the change set.
+
+See `docs/pi-1.8.0-partial-smoke.md` for the partial manual smoke record (steps 1–18 only; no fleet certification).
