@@ -132,9 +132,28 @@ function extractReportPath(message) {
 
 function expectedOpenCommand() {
   if (process.platform === "darwin") return "open";
-  if (process.platform === "win32") return "cmd";
+  if (process.platform === "win32") return "rundll32.exe";
   return "xdg-open";
 }
+
+test("buildOpenReportCommand uses absolute shell-free rundll32 on win32 and keeps other platforms", () => {
+  const { buildOpenReportCommand } = contextInspectorModule.__testing;
+  const url = pathToFileURL("C:\\Work\\R&D 100%\\a^b|c.html").href;
+  const system32 = "D:\\Win\\System32";
+  const win = buildOpenReportCommand("win32", url, { SystemRoot: "D:\\Win" });
+  assert.deepEqual(win, {
+    command: `${system32}\\rundll32.exe`,
+    args: ["url.dll,FileProtocolHandler", url],
+    cwd: system32,
+  });
+  assert.equal(
+    buildOpenReportCommand("win32", url, {}).command,
+    "C:\\Windows\\System32\\rundll32.exe",
+  );
+  assert.doesNotMatch(win.command, /^(rundll32|cmd)(\.exe)?$/i);
+  assert.deepEqual(buildOpenReportCommand("darwin", url), { command: "open", args: [url] });
+  assert.deepEqual(buildOpenReportCommand("linux", url), { command: "xdg-open", args: [url] });
+});
 
 test("context command offers flag completions and shows help without generating a report", async (t) => {
   const harness = createExtensionHarness();
@@ -238,8 +257,13 @@ test("context command warns when browser open fails and still writes the report"
 
   assert.equal(commandContext.waitForIdleCalls, 1);
   assert.equal(harness.execCalls.length, 1);
-  assert.equal(harness.execCalls[0][0], expectedOpenCommand());
-  assert.match(String(harness.execCalls[0][1][0]), /^file:/);
+  assert.equal(
+    process.platform === "win32"
+      ? path.win32.basename(harness.execCalls[0][0]).toLowerCase()
+      : harness.execCalls[0][0],
+    expectedOpenCommand(),
+  );
+  assert.match(String(harness.execCalls[0][1].at(-1)), /^file:/);
 
   assert.equal(commandContext.notifications.at(-1).level, "warning");
   assert.match(
@@ -252,4 +276,37 @@ test("context command warns when browser open fails and still writes the report"
   assert.match(reportPath, keptReportsPattern);
   assert.match(path.basename(reportPath), /^pi-context-session-123-\d+\.html$/);
   assert.match(readFileSync(reportPath, "utf8"), /Need repo status/);
+});
+
+test("openReport on win32 execs absolute System32 rundll32 with & and % path, never cmd", async () => {
+  const { openReport } = contextInspectorModule.__testing;
+  const target = "C:\\Work\\R&D 100%\\report.html";
+  const calls = [];
+  const pi = {
+    exec: async (command, args, options) => {
+      calls.push({ command, args, cwd: options?.cwd });
+      return { code: 0, stderr: "", killed: false };
+    },
+  };
+  const result = await openReport(pi, target, "win32", { SystemRoot: "D:\\Win" });
+  assert.deepEqual(result, { ok: true });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, "D:\\Win\\System32\\rundll32.exe");
+  assert.equal(calls[0].cwd, "D:\\Win\\System32");
+  assert.equal(calls[0].args.length, 2);
+  assert.equal(calls[0].args[0], "url.dll,FileProtocolHandler");
+  assert.equal(calls[0].args[1], pathToFileURL(target).href);
+  assert.doesNotMatch(calls[0].command, /cmd/i);
+});
+
+test("openReport reports output-limit truncation separately from timeout", async () => {
+  const { openReport } = contextInspectorModule.__testing;
+  const make = (r) => ({ exec: async () => r });
+  const trunc = await openReport(make({ code: 1, killed: true, truncated: true }), "/tmp/r.html");
+  assert.match(trunc.error, /output limit/);
+  const timeout = await openReport(
+    make({ code: 1, killed: true, truncated: false }),
+    "/tmp/r.html",
+  );
+  assert.match(timeout.error, /timed out/);
 });
