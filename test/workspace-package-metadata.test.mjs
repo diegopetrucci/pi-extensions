@@ -415,3 +415,22 @@ test("workspace READMEs that credit copied upstream sources include concrete att
     }
   }
 });
+
+test("root manifest trusts exactly the direct dependencies with install scripts, so Bun git installs run what npm runs", () => {
+  // `pi install git:github.com/diegopetrucci/pi-extensions` makes this checkout the install root. npm runs a
+  // dependency's install scripts by default; Bun runs them only for names in the root's trustedDependencies.
+  const manifest = readJson("package.json");
+  const installPhases = ["preinstall", "install", "postinstall"];
+  const withScripts = Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies })
+    .filter((name) => {
+      const installed = readJson(path.join("node_modules", name, "package.json"));
+      return installPhases.some((phase) => typeof installed.scripts?.[phase] === "string");
+    })
+    .sort();
+
+  assert.ok(
+    withScripts.includes("glimpseui"),
+    "the fixture expectation: glimpseui builds its native host in postinstall",
+  );
+  assert.deepEqual([...(manifest.trustedDependencies ?? [])].sort(), withScripts);
+});
