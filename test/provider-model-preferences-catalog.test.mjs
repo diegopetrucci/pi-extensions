@@ -6,6 +6,8 @@ import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/pro
 // Provider keys present in PROVIDER_MODEL_PREFERENCES for backwards-compat with Pi 1.0.0-1.0.2
 // hosts but absent from the built-in catalog (renamed in Pi 1.0.3+).
 const LEGACY_PROVIDER_ALIAS_KEYS = new Set(["azure-openai-responses"]);
+// Providers with chat models that are intentionally left unranked (empty ladder, heuristic fallback only).
+const INTENTIONALLY_UNRANKED_CHAT_PROVIDERS = new Set(["google-ai-ultra"]);
 
 import {
   PROVIDER_POLICY_CONTRACT,
@@ -39,10 +41,11 @@ test("Pi 0.87.1 Astra leads direct OpenAI and Codex preferences with Sol/Luna fa
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
     const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
     for (const provider of ["openai", "openai-codex"]) {
-      assert.equal(firstCatalogMatchId(provider, preferences[provider]), "gpt-6.2-astra");
-      assert.equal(preferences[provider][0], "gpt-6.2-astra ");
-      assert.equal(preferences[provider][1], "gpt-6-astra ");
-      assert.equal(preferences[provider][2], "gpt-6-astra");
+      assert.equal(firstCatalogMatchId(provider, preferences[provider]), "gpt-6.3-astra");
+      assert.equal(preferences[provider][0], "gpt-6.3-astra ");
+      assert.equal(preferences[provider][1], "gpt-6.2-astra ");
+      assert.equal(preferences[provider][2], "gpt-6-astra ");
+      assert.equal(preferences[provider][3], "gpt-6-astra");
       assert.ok(preferences[provider].includes("gpt-5.6-sol"));
     }
   }
@@ -291,11 +294,13 @@ test("oracle provider matrix top picks stay aligned with the implementation", ()
     const patterns = preferences[provider];
     assert.ok(patterns, `extensions/oracle/index.ts is missing ${provider}`);
     if (patterns.length === 0) {
-      assert.equal(
-        getBuiltinModels(provider).length,
-        0,
-        `${provider} unexpectedly exposes chat models`,
-      );
+      if (!INTENTIONALLY_UNRANKED_CHAT_PROVIDERS.has(provider)) {
+        assert.equal(
+          getBuiltinModels(provider).length,
+          0,
+          `${provider} unexpectedly exposes chat models`,
+        );
+      }
       assert.equal(
         topPick,
         "—",
@@ -325,6 +330,40 @@ test("Pi 0.99 TypeSafe classifier provider has no chat preference or selectable 
   assert.equal(firstCatalogMatchId("typesafe", []), undefined);
 });
 
+test("Pi 1.10.0 google-ai-ultra is intentionally unranked", () => {
+  for (const role of ["oracle", "contrarian", "code-reviewer"]) {
+    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    assert.deepEqual(preferences["google-ai-ultra"], [], `${role} must not rank google-ai-ultra`);
+  }
+});
+
+test("Pi 1.10.0 GPT-6.3 Astra, GLM-5.4, Kimi K3.1 Pro and MiniMax M4 sit above their predecessors", () => {
+  const above = (list, top, below) => {
+    assert.ok(list.includes(top) && list.includes(below), `${top} / ${below} missing`);
+    assert.equal(
+      list.indexOf(top) + 1,
+      list.indexOf(below),
+      `${top} must directly precede ${below}`,
+    );
+  };
+  for (const role of ["oracle", "contrarian", "code-reviewer"]) {
+    const prefs = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    for (const provider of ["openai", "openai-codex", "azure", "opencode"]) {
+      above(prefs[provider], "gpt-6.3-astra ", "gpt-6.2-astra ");
+    }
+    for (const provider of ["openrouter", "vercel-ai-gateway"]) {
+      above(prefs[provider], "openai/gpt-6.3-astra ", "openai/gpt-6.2-astra ");
+    }
+    for (const provider of ["qwen-token-plan", "qwen-token-plan-cn"]) {
+      above(prefs[provider], "glm-5.4 ", "glm-5.3 ");
+      above(prefs[provider], "kimi-k3.1-pro ", "kimi-k2.7-code ");
+    }
+    above(prefs.minimax, "MiniMax-M4", "MiniMax-M3");
+    above(prefs["minimax-cn"], "MiniMax-M4", "MiniMax-M3");
+    above(prefs["opencode-go"], "minimax-m4", "minimax-m3");
+  }
+});
+
 test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => {
   const expected = {
     fireworks: [
@@ -345,6 +384,7 @@ test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => 
       "qwen3.8-max ",
       "qwen3.7-plus",
       "mimo-v2.6-pro",
+      "minimax-m4",
       "minimax-m3",
       "kimi-k3.1-pro ",
       "kimi-k3",
@@ -372,7 +412,7 @@ test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => 
       "claude-opus-4-8",
       "claude-sonnet-5-5 ",
       "claude-sonnet-5",
-      "gemini-4-argon ",
+      "gemini-4-carbon ",
       "kimi-k3.1-pro ",
       "kimi-k3",
       "glm-5.4 ",
@@ -1089,6 +1129,7 @@ test("unified direct API and Codex Fast mode allow the confirmed GPT models", ()
     "gpt-6.1-terra",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
+    "gpt-6.3-astra",
   ];
   const directOpenAIAllowlist = extractConst(
     "extensions/fast/index.ts",
