@@ -66,6 +66,9 @@ Packages except `illustrations-to-explain-things`, `claude-fast`, and `openai-fa
 
 ## Install
 
+If you use Node 26, upgrade to 26.15.1 or later and restart Pi before installing.
+`/reload` refreshes extensions inside the existing process and keeps its Node version.
+
 Full collection:
 
 ```bash
