@@ -96,6 +96,9 @@
     "glimpseui": "^0.8.1",
     "monaco-editor": "0.52.2"
   },
+  "trustedDependencies": [
+    "glimpseui"
+  ],
   "overrides": {
     "protobufjs": "^7.6.5"
   },
