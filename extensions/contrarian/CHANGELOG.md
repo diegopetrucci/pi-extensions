@@ -2,6 +2,10 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.27] - 2026-12-18
+
+- Pi 1.10.0 development compatibility (automated checks only; no fleet certification). Model preference ladder ranks GPT-6.3 Astra directly above GPT-6.2 Astra on `openai`, `openai-codex`, `azure`, `opencode`, `openrouter`, and `vercel-ai-gateway` and in the generic fallback list, adds `MiniMax-M4` above M3 on `minimax`, `minimax-cn`, `opencode-go`, `openrouter`, and `vercel-ai-gateway`, ranks `glm-5.4` above `glm-5.3` and `kimi-k3.1-pro` above `kimi-k2.7-code` on Qwen Token Plan (and `-cn`), uses `gemini-4-carbon` instead of `gemini-4-argon` on `radius`, and drops entries removed from the Pi 1.10.0 catalog (`github-copilot` `gemini-4-argon`, `claude-fable-5`, `grok-4.6`, and `kimi-k3`; `minimax-m2.5` on Qwen Token Plan). The new `google-ai-ultra` provider is intentionally left unranked.
+
 ## [0.1.26] - 2026-12-03
 
 - Pi 1.8.0 development compatibility (automated checks only; no fleet certification). Model preference ladder drops stale patterns that no longer match the catalog, ranks `glm-5.4` directly above `glm-5.3` on `baseten`, `opencode-go`, `radius`, `openrouter`, and `vercel-ai-gateway`, and uses `zai-glm-5-4` instead of `zai-glm-5-2` on `mistral`.
