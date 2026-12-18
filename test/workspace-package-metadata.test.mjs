@@ -17,8 +17,8 @@ function toPosix(filePath) {
   return filePath.split(path.sep).join("/");
 }
 
-const expectedNodeEngine = ">=22.19.0";
-const expectedCiNodeVersions = ["22.19.0", "24", "26"];
+const expectedNodeEngine = ">=22.19.0 <26 || >=26.15.1";
+const expectedCiNodeVersions = ["22.19.0", "24", "26.15.1"];
 const documentedNonExecutableWorkspacePackages = new Set(["illustrations-to-explain-things"]);
 // Packages skipped by the executable-entry import. Must stay exactly the non-executable workspace set.
 const executableEntryImportExclusions = documentedNonExecutableWorkspacePackages;
@@ -177,7 +177,7 @@ test("root package uses the tracked strict tsconfig and the shared Node minimum"
   assert.ok(Array.isArray(tsconfig.exclude) && tsconfig.exclude.includes(".tickets"));
 });
 
-test("CI validates the minimum runtime, supported LTS, and current Node release", () => {
+test("CI validates the minimum runtime, Node 24, and the patched Node 26 minimum", () => {
   const workflow = readText(".github/workflows/ci.yml");
   const nodeVersionMatrix = workflow.match(
     /node-version:[ \t]*\r?\n((?:[ \t]+-[ \t]*[^\r\n]*(?:\r?\n|$))+)/u,
