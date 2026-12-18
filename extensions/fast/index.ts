@@ -32,6 +32,7 @@ const OPENAI_SUPPORTED_MODELS = new Set([
   "gpt-6.1-terra",
   "gpt-6.2-sol",
   "gpt-6.2-astra",
+  "gpt-6.3-astra",
   "gpt-6-sol",
   "gpt-6-luna",
 ]);
@@ -43,6 +44,7 @@ const OPENAI_API_SUPPORTED_MODELS = new Set([
   "gpt-6.1-terra",
   "gpt-6.2-sol",
   "gpt-6.2-astra",
+  "gpt-6.3-astra",
   "gpt-5.6-sol",
   "gpt-6-astra",
   "gpt-6-sol",
@@ -239,7 +241,7 @@ function getEligibility(ctx: ExtensionContext, includeServiceTier = true): Eligi
         eligible: false,
         modelKey: key,
         reason:
-          "Fast mode is only enabled for GPT-6.2 Sol, GPT-6.2 Astra, GPT-6.1 Sol, GPT-6.1 Terra, GPT-5.6 Sol, GPT-6 Astra, GPT-6 Sol, and GPT-6 Luna on direct OpenAI APIs",
+          "Fast mode is only enabled for GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.2 Astra, GPT-6.1 Sol, GPT-6.1 Terra, GPT-5.6 Sol, GPT-6 Astra, GPT-6 Sol, and GPT-6 Luna on direct OpenAI APIs",
       };
     }
 
