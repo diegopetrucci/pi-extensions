@@ -27,6 +27,7 @@ const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "ma
 type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 type ThinkingLevelMap = Partial<Record<ThinkingLevel, unknown | null>>;
 const CODE_REVIEWER_MODEL_PREFERENCES = [
+  "openai/gpt-6.3-astra ",
   "openai/gpt-6.2-astra ",
   "openai/gpt-6-astra ",
   "global.openai.gpt-6.2-astra ",
@@ -35,6 +36,7 @@ const CODE_REVIEWER_MODEL_PREFERENCES = [
   "us.openai.gpt-6-astra ",
   "openai.gpt-6.2-astra ",
   "openai.gpt-6-astra ",
+  "gpt-6.3-astra ",
   "gpt-6.2-astra ",
   "gpt-6-astra ",
   "gpt-6-astra",
@@ -91,6 +93,7 @@ const CODE_REVIEWER_MODEL_PREFERENCES = [
   "gemini-3.5-flash",
 ];
 const AZURE_MODEL_PREFERENCES = [
+  "gpt-6.3-astra ",
   "gpt-6.2-astra ",
   "gpt-6-astra ",
   "gpt-6-astra",
@@ -199,10 +202,10 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "gpt-5.3-codex ",
     "grok-4.7 ",
     "grok-4.7",
-    "grok-4.6",
     "grok-4.5",
   ],
   opencode: [
+    "gpt-6.3-astra ",
     "gpt-6.2-astra ",
     "gpt-6-astra ",
     "gpt-6-astra",
@@ -236,6 +239,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "qwen3.8-max ",
     "qwen3.7-plus",
     "mimo-v2.6-pro",
+    "minimax-m4",
     "minimax-m3",
     "kimi-k3.1-pro ",
     "kimi-k3",
@@ -243,6 +247,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "grok-4.7",
   ],
   openrouter: [
+    "openai/gpt-6.3-astra ",
     "openai/gpt-6.2-astra ",
     "openai/gpt-6-astra ",
     "openai/gpt-6-astra",
@@ -285,9 +290,10 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "claude-opus-5-5 ",
     "claude-opus-5-5",
     "claude-opus-5",
-    "gemini-4-argon ",
+    "gemini-4-carbon ",
   ],
   openai: [
+    "gpt-6.3-astra ",
     "gpt-6.2-astra ",
     "gpt-6-astra ",
     "gpt-6-astra",
@@ -307,6 +313,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "o3",
   ],
   "openai-codex": [
+    "gpt-6.3-astra ",
     "gpt-6.2-astra ",
     "gpt-6-astra ",
     "gpt-6-astra",
@@ -334,6 +341,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "anthropic/claude-opus-4.6",
     "anthropic/claude-sonnet-5.5 ",
     "anthropic/claude-sonnet-5",
+    "openai/gpt-6.3-astra ",
     "openai/gpt-6.2-astra ",
     "openai/gpt-6-astra ",
     "openai/gpt-6-astra",
@@ -431,8 +439,8 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "muse-spark-1.2-contributor",
     "muse-spark-1.1",
   ],
-  minimax: ["MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
-  "minimax-cn": ["MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
+  minimax: ["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
+  "minimax-cn": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
   mistral: [
     "mistral-large-4 ",
     "mistral-medium-2604",
@@ -449,10 +457,11 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "qwen3.7-plus",
     "qwen3.6-plus",
     "deepseek-v4-pro",
+    "glm-5.4 ",
     "glm-5.3 ",
     "glm-5.2",
+    "kimi-k3.1-pro ",
     "kimi-k2.7-code ",
-    "minimax-m2.5",
     "deepseek-v4.1-flash",
   ],
   "qwen-token-plan-cn": [
@@ -462,10 +471,11 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "qwen3.7-plus",
     "qwen3.6-plus",
     "deepseek-v4-pro",
+    "glm-5.4 ",
     "glm-5.3 ",
     "glm-5.2",
+    "kimi-k3.1-pro ",
     "kimi-k2.7-code ",
-    "minimax-m2.5",
     "deepseek-v4.1-flash",
   ],
   "qwen-token-plan-individual": [
@@ -504,6 +514,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "MiniMaxAI/MiniMax-M3",
   ],
   typesafe: [],
+  "google-ai-ultra": [],
   xiaomi: ["mimo-v2.6-pro-ultraspeed", "mimo-v2.6-pro", "mimo-v2.6-flash"],
   "xiaomi-token-plan-ams": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
   "xiaomi-token-plan-cn": ["mimo-v2.6-pro", "mimo-v2.6-flash"],

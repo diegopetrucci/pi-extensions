@@ -20,6 +20,7 @@ const OPENAI_CODEX_MODELS = [
   "gpt-6.1-terra",
   "gpt-6.2-sol",
   "gpt-6.2-astra",
+  "gpt-6.3-astra",
   "gpt-6-sol",
   "gpt-6-luna",
 ];
@@ -28,6 +29,7 @@ const OPENAI_API_MODELS = [
   "gpt-6.1-terra",
   "gpt-6.2-sol",
   "gpt-6.2-astra",
+  "gpt-6.3-astra",
   "gpt-5.6-sol",
   "gpt-6-astra",
   "gpt-6-sol",
@@ -492,6 +494,7 @@ test("ultrafast activation fails closed for every initial gate and preserves ord
     },
     { name: "API", model: ultrafastModel({ api: "openai-completions" }) },
     { name: "model", model: ultrafastModel({ id: "gpt-6-astra-preview" }) },
+    { name: "GPT-6.3 Astra", model: ultrafastModel({ id: "gpt-6.3-astra" }) },
     { name: "Sol pro model", model: ultrafastModel({ id: "gpt-6.1-sol-pro" }) },
     { name: "OAuth auth", model: ultrafastModel(), oauth: true },
     { name: "missing endpoint", model: ultrafastModel({ baseUrl: undefined }) },
@@ -1352,4 +1355,32 @@ test("ultrafast supports gpt-6.1-sol and stays on when switching between eligibl
   context.ctx.model = ultrafastModel({ id: "gpt-6.1-sol-pro" });
   await modelSelect({ model: context.ctx.model }, context.ctx);
   assert.match(context.notifications.at(-1).message, /Ultrafast mode disabled/);
+});
+
+test("gpt-6.3-astra is Fast-eligible on Codex and direct API", async (t) => {
+  const { agentDir, projectDir } = setupTempDirs(t);
+  setAgentDir(t, agentDir);
+  const id = "gpt-6.3-astra";
+
+  const cases = [
+    {
+      model: { provider: "openai-codex", api: "openai-codex-responses", id },
+      oauth: true,
+      tier: "priority",
+    },
+    { model: ultrafastModel({ id }), oauth: false, tier: "fast" },
+  ];
+  for (const { model, oauth, tier } of cases) {
+    const extension = await loadExtension("extensions/fast/index.ts");
+    const harness = createExtensionHarness();
+    extension(harness.pi);
+    const context = createContext({ cwd: projectDir, model, oauth });
+    const beforeRequest = getHandler(harness, "before_provider_request");
+    await getHandler(harness, "session_start")({}, context.ctx);
+    await getCommand(harness, "fast").handler("", context.ctx);
+    assert.deepEqual(await beforeRequest({ payload: { model: id } }, context.ctx), {
+      model: id,
+      service_tier: tier,
+    });
+  }
 });
