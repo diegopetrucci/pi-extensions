@@ -2,6 +2,10 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.20] - 2026-12-19
+
+- Requires Node.js `>=22.19.0 <26 || >=26.15.1`: Node 22.19+ and below 26 remain supported, while Node 26 must be 26.15.1 or later because earlier Node 26 releases have a critical JSON parser vulnerability. Users on Node 26 should update Node and fully restart Pi (`/reload` keeps the existing process's Node version).
+
 ## [0.1.19] - 2026-12-18
 
 - Pressing Esc twice within one second now cancels a running `/agent-workflow-audit` in the TUI. Previously a running audit could not be cancelled and ran to its 12-minute timeout. The first Esc passes through so overlays and autocomplete keep working, Esc is ignored while the parent session is streaming, and RPC mode does not advertise Esc cancellation.
