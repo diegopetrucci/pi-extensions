@@ -2,6 +2,10 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.7] - 2026-12-19
+
+- Requires Node.js `>=22.19.0 <26 || >=26.15.1`: Node 22.19+ and below 26 remain supported, while Node 26 must be 26.15.1 or later because earlier Node 26 releases have a critical JSON parser vulnerability. Users on Node 26 should update Node and fully restart Pi (`/reload` keeps the existing process's Node version).
+
 ## [0.1.6] - 2026-12-18
 
 - `.mcp.json` entries may now set Pi 1.8.0's per-server MCP `protocol` field (`auto` or `2026-07-28`) on stdio and http servers, and it is passed through to Pi. Previously any entry carrying the field was skipped. Other values skip only that entry, with a warning that does not echo the value.

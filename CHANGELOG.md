@@ -2,6 +2,11 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.93] - 2026-12-19
+
+- Requires Node.js `>=22.19.0 <26 || >=26.15.1` in every package: Node 22.19+ and below 26 remain supported, while Node 26 must be 26.15.1 or later because earlier Node 26 releases have a critical JSON parser vulnerability. Users on Node 26 should update Node and fully restart Pi (`/reload` keeps the existing process's Node version).
+- First umbrella release to ship the v0.1.92 changes: `@diegopetrucci/pi-extensions@0.1.92` was never published, so `0.1.93` supersedes it. These changes are: Pi 1.10.0 development compatibility with GPT-6.3 Astra support (`fast`, and refreshed `oracle`, `contrarian`, and `code-reviewer` model ladders), double-Esc cancellation of a running `agent-workflow-audit`, a shell-free Windows report opener for `context-inspector` and `token-report`, `project-mcp-json` accepting Pi 1.8.0's per-server MCP `protocol` field, and a fix for Bun git installs so `glimpseui`'s postinstall runs (thanks @bromoket, #263).
+
 ## [0.1.92] - 2026-12-18
 
 - Bundles the extension updates in this release: Pi 1.10.0 development compatibility with GPT-6.3 Astra support (`fast`, and refreshed `oracle`, `contrarian`, and `code-reviewer` model ladders), double-Esc cancellation of a running `agent-workflow-audit`, a shell-free Windows report opener for `context-inspector` and `token-report`, and `project-mcp-json` accepting Pi 1.8.0's per-server MCP `protocol` field.

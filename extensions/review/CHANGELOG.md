@@ -2,6 +2,10 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.20] - 2026-12-19
+
+- Requires Node.js `>=22.19.0 <26 || >=26.15.1`: Node 22.19+ and below 26 remain supported, while Node 26 must be 26.15.1 or later because earlier Node 26 releases have a critical JSON parser vulnerability. Users on Node 26 should update Node and fully restart Pi (`/reload` keeps the existing process's Node version).
+
 ## [0.1.19] - 2026-11-22
 
 - Reports git timeouts and failures instead of hiding them: the preset selector warns and defaults to uncommitted review when `git status` times out or fails, and the branch and commit pickers show an error when `git branch` or `git log` times out or fails.

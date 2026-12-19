@@ -1,5 +1,7 @@
 This release adds GPT-6.3 Astra support in `fast` and the `oracle`, `contrarian`, and `code-reviewer` model ladders with Pi 1.10.0 development compatibility, lets a double Esc cancel a running `/agent-workflow-audit`, opens `context-inspector` and `token-report` reports on Windows without a shell, lets `project-mcp-json` accept Pi 1.8.0's MCP `protocol` field, and fixes Bun git installs so `glimpseui`'s postinstall runs.
 
+> **Note:** `@diegopetrucci/pi-extensions@0.1.92` was not published to npm and is superseded by `0.1.93` ([v0.1.93 release](https://github.com/diegopetrucci/pi-extensions/releases/tag/v0.1.93)). The other eight packages below were published.
+
 ## Highlights
 
 - **Pi 1.10.0 development compatibility:** the development baseline moves to Pi 1.10.0, with automated checks only (`docs/pi-1.10.0-validation.md`). This release makes no fleet certification claim, and the `.pi-fleet-tested-version` markers are unchanged ([#264](https://github.com/diegopetrucci/pi-extensions/pull/264)).
