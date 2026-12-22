@@ -1,8 +1,7 @@
 import * as fs from "node:fs/promises";
 import { realpathSync } from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
 
 import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import {
@@ -61,6 +60,8 @@ const CODE_REVIEWER_MODEL_PREFERENCES = [
   "gpt-6-luna",
   "gpt-5.6-luna",
   "gpt-5.5",
+  "anthropic/claude-opus-5.6 ",
+  "claude-opus-5-6 ",
   "anthropic/claude-opus-5.5 ",
   "global.anthropic.claude-opus-5-5 ",
   "au.anthropic.claude-opus-5-5 ",
@@ -75,6 +76,8 @@ const CODE_REVIEWER_MODEL_PREFERENCES = [
   "claude-opus-5",
   "claude-opus-4-8",
   "claude-opus-4.8",
+  "anthropic/claude-sonnet-5.6 ",
+  "claude-sonnet-5-6 ",
   "claude-sonnet-5-5",
   "claude-sonnet-5.5",
   "claude-sonnet-5",
@@ -112,13 +115,10 @@ const AZURE_MODEL_PREFERENCES = [
   "gpt-5.4-pro",
   "gpt-5.4",
   "gpt-5.3-codex ",
-  "gpt-5-pro",
   "gpt-5.2-pro",
   "gpt-5.2",
   "gpt-5.1",
-  "o3-pro",
   "gpt-5.4-mini",
-  "gpt-5-mini",
 ];
 
 const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
@@ -135,10 +135,13 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "claude-fable-5-1",
     "claude-fable-5",
     "claude-opus-4-8",
+    "global.openai.gpt-6.3-astra ",
     "global.openai.gpt-6.2-astra ",
     "global.openai.gpt-6-astra ",
+    "us.openai.gpt-6.3-astra ",
     "us.openai.gpt-6.2-astra ",
     "us.openai.gpt-6-astra ",
+    "openai.gpt-6.3-astra ",
     "openai.gpt-6.2-astra ",
     "openai.gpt-6-astra ",
     "gpt-6-astra",
@@ -148,6 +151,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "claude-sonnet-4-5",
   ],
   anthropic: [
+    "claude-opus-5-6 ",
     "claude-opus-5-5 ",
     "claude-opus-5-5",
     "claude-opus-5",
@@ -155,6 +159,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "claude-fable-5-1 ",
     "claude-fable-5",
     "claude-opus-4-8",
+    "claude-sonnet-5-6 ",
     "claude-sonnet-5-5 ",
     "claude-sonnet-5",
     "claude-sonnet-4-6",
@@ -166,6 +171,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "claude-fable-5-1 ",
     "claude-fable-5",
     "claude-opus-5",
+    "gpt-6.3-astra ",
     "gpt-6.2-astra ",
     "gpt-6-astra ",
     "gpt-6-astra",
@@ -183,6 +189,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "gpt-5.4",
   ],
   "github-copilot": [
+    "gpt-6.3-astra ",
     "gpt-6.2-astra ",
     "gpt-6-astra ",
     "gpt-6-astra",
@@ -220,6 +227,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "gpt-5.6-luna",
     "gpt-5.5-pro",
     "gpt-5.5",
+    "claude-opus-5-6 ",
     "claude-opus-5-5 ",
     "claude-opus-5-5",
     "claude-opus-5",
@@ -267,6 +275,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "openai/gpt-5.6-luna",
     "openai/gpt-5.5-pro",
     "openai/gpt-5.5",
+    "anthropic/claude-opus-5.6 ",
     "anthropic/claude-opus-5.5 ",
     "anthropic/claude-opus-5.5",
     "anthropic/claude-opus-5",
@@ -276,6 +285,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "x-ai/grok-4.5",
   ],
   radius: [
+    "gpt-6.3-astra ",
     "gpt-6.2-astra ",
     "gpt-6-astra ",
     "gpt-6-astra",
@@ -308,9 +318,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "gpt-6-luna",
     "gpt-5.6-luna",
     "gpt-5.5",
-    "gpt-5",
     "gpt-4.1",
-    "o3",
   ],
   "openai-codex": [
     "gpt-6.3-astra ",
@@ -330,6 +338,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
   ],
   xai: ["grok-4.7 ", "grok-4.7", "grok-4.6", "grok-4.5"],
   "vercel-ai-gateway": [
+    "anthropic/claude-opus-5.6 ",
     "anthropic/claude-opus-5.5 ",
     "anthropic/claude-opus-5.5",
     "anthropic/claude-opus-5",
@@ -339,6 +348,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "anthropic/claude-opus-4.8",
     "anthropic/claude-opus-4.7",
     "anthropic/claude-opus-4.6",
+    "anthropic/claude-sonnet-5.6 ",
     "anthropic/claude-sonnet-5.5 ",
     "anthropic/claude-sonnet-5",
     "openai/gpt-6.3-astra ",
@@ -432,13 +442,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "kimi-for-coding ",
     "kimi-for-coding-highspeed",
   ],
-  meta: [
-    "muse-spark-1.3 ",
-    "muse-spark-1.3-contributor",
-    "muse-spark-1.2 ",
-    "muse-spark-1.2-contributor",
-    "muse-spark-1.1",
-  ],
+  meta: ["muse-spark-1.3 ", "muse-spark-1.2 ", "muse-spark-1.1"],
   minimax: ["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
   "minimax-cn": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
   mistral: [
@@ -508,9 +512,6 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
     "zai-org/GLM-5.3 ",
     "zai-org/GLM-5.3-Flash",
     "zai-org/GLM-5.2",
-    "Qwen/Qwen4-Max",
-    "Qwen/Qwen3.7-Max",
-    "Qwen/Qwen3.6-Plus",
     "MiniMaxAI/MiniMax-M3",
   ],
   typesafe: [],
@@ -520,7 +521,7 @@ const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
   "xiaomi-token-plan-cn": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
   "xiaomi-token-plan-sgp": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
   nvidia: ["nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"],
-  zai: ["glm-5.4 ", "glm-5.3 ", "glm-5.2 ", "glm-5-turbo", "glm-4.7"],
+  zai: ["glm-5.4 ", "glm-5.3 "],
   "zai-coding-cn": ["glm-5.4 ", "glm-5.3 ", "glm-5.3-flash"],
   moonshotai: [
     "kimi-k3.1-pro ",
@@ -1242,82 +1243,6 @@ function isInside(parent: string, child: string): boolean {
   );
 }
 
-const UNICODE_SPACES_PATTERN = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-
-/**
- * Mirrors normalizeWindowsShellPath from dist/utils/paths.js. No-op on
- * non-win32 paths.
- */
-function normalizeWindowsShellPathLocal(filePath: string): string {
-  if (!filePath.startsWith("/") || filePath.startsWith("//") || filePath.includes("\\"))
-    return filePath;
-  const match = filePath.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
-  if (!match) return filePath;
-  const suffix = match[2]?.replaceAll("/", "\\");
-  return `${match[1].toUpperCase()}:\\${suffix ?? ""}`;
-}
-
-/**
- * Mirrors Pi's normalizePath (dist/utils/paths.js). On win32, Git Bash / WSL
- * drive-path normalisation always runs; only tilde expansion is gated by
- * expandTilde.
- */
-function normalizePath(
-  input: string,
-  opts: { normalizeUnicodeSpaces?: boolean; stripAtPrefix?: boolean; expandTilde?: boolean } = {},
-): string {
-  const { normalizeUnicodeSpaces = false, stripAtPrefix = false, expandTilde = true } = opts;
-  let p = input;
-  if (normalizeUnicodeSpaces) p = p.replace(UNICODE_SPACES_PATTERN, " ");
-  if (stripAtPrefix && p.startsWith("@")) p = p.slice(1);
-  if (process.platform === "win32") p = normalizeWindowsShellPathLocal(p);
-  if (expandTilde) {
-    const home = os.homedir();
-    if (p === "~") p = home;
-    else if (p.startsWith("~/") || (process.platform === "win32" && p.startsWith("~\\")))
-      p = path.join(home, p.slice(2));
-  }
-  if (/^file:\/\//.test(p)) p = fileURLToPath(p);
-  return p;
-}
-
-/**
- * Mirrors Pi's resolveToCwd (dist/core/tools/path-utils.js). Exposed via
- * __test__ for parity tests; not imported by other extensions.
- */
-function resolveToCwd(rawPath: string, cwd: string): string {
-  const normalized = normalizePath(rawPath, { normalizeUnicodeSpaces: true, stripAtPrefix: true });
-  const base = normalizePath(cwd);
-  return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(base, normalized);
-}
-
-/** Mirrors tryMacOSScreenshotPath from dist/core/tools/path-utils.js */
-function tryMacOSScreenshotPathVariant(filePath: string): string {
-  return filePath.replace(/ (AM|PM)\./gi, "\u202F$1.");
-}
-/** Mirrors tryNFDVariant from dist/core/tools/path-utils.js */
-function tryNFDPathVariant(filePath: string): string {
-  return filePath.normalize("NFD");
-}
-/** Mirrors tryCurlyQuoteVariant from dist/core/tools/path-utils.js */
-function tryCurlyQuotePathVariant(filePath: string): string {
-  return filePath.replace(/'/g, "\u2019");
-}
-/**
- * Returns all read path candidates including Pi's resolveReadPathAsync fallback
- * variants. Used only for the read tool guard; grep/find/ls use resolveToCwd only.
- */
-function getReadPathCandidates(resolved: string): string[] {
-  const nfd = tryNFDPathVariant(resolved);
-  return [
-    resolved,
-    tryMacOSScreenshotPathVariant(resolved),
-    nfd,
-    tryCurlyQuotePathVariant(resolved),
-    tryCurlyQuotePathVariant(nfd),
-  ];
-}
-
 async function assertToolPathInsideCwd(
   cwd: string,
   rawPath: unknown,
@@ -1326,23 +1251,37 @@ async function assertToolPathInsideCwd(
   if (rawPath !== undefined && typeof rawPath !== "string")
     return `${toolName} path must be a string.`;
   // A path is allowed if it resolves inside EITHER the realpath'd root (root) OR
-  // the lexical cwd (lexicalCwd). This handles missing files in symlinked workspaces
-  // where realpath fails and the lexical fallback starts with the alias prefix.
+  // the lexical cwd (lexicalCwd), the latter covering a root whose realpath failed.
   const root = await fs.realpath(cwd).catch(() => path.resolve(cwd));
   const lexicalCwd = path.resolve(cwd);
-  // For the read tool, also check Pi's resolveReadPathAsync fallback variants so
-  // a missing file whose variant resolves outside is not silently allowed.
+  const escapes = (resolved: string) =>
+    !isInside(root, resolved) && !isInside(lexicalCwd, resolved);
   try {
-    const piResolved = resolveToCwd(typeof rawPath === "string" ? rawPath : ".", cwd);
-    const candidates = toolName === "read" ? getReadPathCandidates(piResolved) : [piResolved];
-    // Deliberate policy: all candidates are checked regardless of existence (not
-    // Pi's existence-ordered selection) so the guard cannot be raced by creating
-    // a variant between the hook and the read. Trade-off: a read is blocked when
-    // an escaping variant symlink sits next to a safe primary file.
-    for (const candidate of candidates) {
-      const candidateRealPath = await fs.realpath(candidate).catch(() => candidate);
-      if (!isInside(root, candidateRealPath) && !isInside(lexicalCwd, candidateRealPath))
-        return `${toolName} is limited to the local checkout: ${candidateRealPath}`;
+    const { strict, fallbacks } = toolPathCandidates(
+      toolName,
+      typeof rawPath === "string" ? rawPath : ".",
+      cwd,
+    );
+    // Every strict candidate (as-written and Pi <=1.10 `@`/Unicode-space resolutions) is checked regardless of existence, following
+    // symlinks through the nearest existing ancestor and dangling links.
+    for (const candidate of strict) {
+      const resolved = await resolveThroughSymlinks(candidate);
+      if (escapes(resolved)) return `${toolName} is limited to the local checkout: ${resolved}`;
+    }
+    // Spelling-variant fallbacks (Pi uses one only if it exists): strict when lexically inside the checkout; otherwise
+    // they only matter if they exist (they also rewrite the checkout's own name).
+    for (const variant of fallbacks) {
+      const lexicallyInside = isInside(root, variant) || isInside(lexicalCwd, variant);
+      if (
+        !lexicallyInside &&
+        !(await fs.lstat(variant).then(
+          () => true,
+          () => false,
+        ))
+      )
+        continue;
+      const resolved = await resolveThroughSymlinks(variant);
+      if (escapes(resolved)) return `${toolName} is limited to the local checkout: ${resolved}`;
     }
   } catch {
     return `${toolName} path could not be resolved safely.`;
@@ -2046,7 +1985,6 @@ export const __test__ = {
   disposeSubagentSession,
   createCodeReviewerRuntimeGuardExtension,
   assertToolPathInsideCwd,
-  resolveToCwd,
   buildSafeGitCommand,
   getBlockedBashReason,
   isModelAvailabilityError,

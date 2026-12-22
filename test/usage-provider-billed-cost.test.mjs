@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
@@ -24,6 +24,10 @@ async function loadExtensionTestUtils(name) {
   tempDirs.push(dir);
   const file = path.join(dir, "index.mjs");
   await writeFile(file, compiled, "utf8");
+  await copyFile(
+    path.resolve(`extensions/${name}/pi-tool-paths.ts`),
+    path.join(dir, "pi-tool-paths.ts"),
+  ).catch(() => undefined);
   return (await import(pathToFileURL(file).href)).__test__;
 }
 

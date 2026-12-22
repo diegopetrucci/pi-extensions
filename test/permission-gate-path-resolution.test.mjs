@@ -58,11 +58,10 @@ test("resolveToCwd: resolves relative path against cwd", async () => {
   assert.equal(resolveToCwd("a/b.txt", cwd), "/some/project/a/b.txt");
 });
 
-test("resolveToCwd: strips leading @ before resolving", async () => {
+test("resolveToCwd: keeps leading @ (Pi 1.11 as-written)", async () => {
   const { resolveToCwd } = await loadExtensionModule("extensions/permission-gate/index.ts");
   const cwd = "/project";
-  assert.equal(resolveToCwd("@.env", cwd), "/project/.env");
-  assert.equal(resolveToCwd("@/tmp/.env", cwd), "/tmp/.env");
+  assert.equal(resolveToCwd("@.env", cwd), "/project/@.env");
 });
 
 test("resolveToCwd: expands ~ and ~/", async () => {
@@ -95,12 +94,11 @@ test("resolveToCwd: throws for non-local file:// host", async () => {
   });
 });
 
-test("resolveToCwd: normalises Unicode spaces in path", async () => {
+test("resolveToCwd: keeps Unicode spaces as written", async () => {
   const { resolveToCwd } = await loadExtensionModule("extensions/permission-gate/index.ts");
-  // U+00A0 is a non-breaking space, which Pi normalises to regular space
   const pathWithNBSP = "/tmp/my\u00A0file.txt";
   const result = resolveToCwd(pathWithNBSP, "/project");
-  assert.equal(result, "/tmp/my file.txt");
+  assert.equal(result, pathWithNBSP);
 });
 
 // ---------------------------------------------------------------------------
@@ -475,5 +473,59 @@ test("permission-gate SDK integration: allowed edit reaches file via SDK tool", 
     assert.equal(readFileSync(safePath, "utf-8"), "updated content\n");
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Union of as-written (Pi 1.11) and legacy (Pi <=1.10) resolutions
+// ---------------------------------------------------------------------------
+
+async function decide(toolName, p, cwd) {
+  const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
+  const { pi, handlers } = createPi();
+  permissionGate(pi);
+  const input =
+    toolName === "write"
+      ? { path: p, content: "x" }
+      : { path: p, edits: [{ oldText: "a", newText: "b" }] };
+  return handlers.get("tool_call")({ toolName, input }, { hasUI: false, cwd });
+}
+
+for (const toolName of ["write", "edit"]) {
+  for (const p of [
+    "@.env",
+    "@.git/config",
+    "@node_modules/x",
+    "@~/.env",
+    "@file:///tmp/proj/.env",
+    ".env\u00A0",
+    ".env\u3000",
+    "@.env\u3000",
+    "/tmp/proj/.env\u00A0",
+  ]) {
+    test(`permission-gate: ${toolName} ${JSON.stringify(p)} needs confirmation`, async () => {
+      const decision = await decide(toolName, p, "/tmp/proj");
+      assert.equal(decision?.block, true);
+      assert.match(decision.reason, /Protected path blocked/);
+    });
+  }
+}
+
+test("permission-gate: resolved-only protection shows resolved path", async () => {
+  const decision = await decide("write", "@file:///tmp/proj/%2Eenv", "/tmp/proj");
+  assert.match(decision.reason, /resolves to .*\.env/);
+});
+
+test("permission-gate: non-protected paths, including in a Bob's repo cwd, need no confirmation", async () => {
+  const cwd = "/tmp/Bob's repo";
+  for (const toolName of ["write", "edit"]) {
+    for (const p of [
+      "src/index.ts",
+      "@src/index.ts",
+      "/tmp/Bob's repo/src/a.txt",
+      "caf\u00e9\u00A0.txt",
+    ]) {
+      assert.equal(await decide(toolName, p, cwd), undefined, `${toolName} ${p}`);
+    }
   }
 });

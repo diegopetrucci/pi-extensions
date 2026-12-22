@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,6 +22,10 @@ async function loadRuntime() {
   tempDir = await mkdtemp(path.join(path.resolve("test"), ".tmp-diff-summarizer-"));
   const compiledPath = path.join(tempDir, "index.mjs");
   await writeFile(compiledPath, compiled, "utf8");
+  await copyFile(
+    path.resolve("extensions/diff-summarizer/pi-tool-paths.ts"),
+    path.join(path.dirname(compiledPath), "pi-tool-paths.ts"),
+  );
   runtime = await import(pathToFileURL(compiledPath).href);
   return runtime;
 }

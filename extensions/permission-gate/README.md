@@ -16,7 +16,7 @@ This started from the original `permission-gate.ts` example in [`earendil-works/
 
 Safe `.env` templates/examples such as `.env.example` and `.env.production.template` are allowed.
 
-Write and edit paths are resolved the same way Pi's built-in tools do — including `file:` URL decoding (percent-encoded paths like `file:///…/%2Eenv` are decoded before checking), `~` and `~/` tilde expansion, Unicode space normalisation, and resolution of relative paths against `ctx.cwd`. Non-local `file://` URLs and any other resolution errors fail closed (blocked).
+Write and edit paths are resolved as written (Pi 1.11+ behaviour) — including `file:` URL decoding (percent-encoded paths like `file:///…/%2Eenv` are decoded before checking), `~` and `~/` tilde expansion, and resolution of relative paths against `ctx.cwd`. They are also checked with the older Pi resolution (leading `@` stripped, Unicode spaces normalised to ASCII), so the gate fails closed on any Pi version: a path is protected if any of these resolutions is protected. Non-local `file://` URLs and any other resolution errors fail closed (blocked).
 
 If pi is running without an interactive UI, it blocks matching bash commands and protected path writes by default. Named `powershell` tool calls are blocked regardless of UI availability.
 
@@ -60,5 +60,5 @@ Then reload pi:
 - Inspects `bash`, `powershell`, `write`, and `edit` tool calls; rejects named `powershell` calls as unsupported.
 - Validates bash timeouts as well as command strings and fails closed on malformed calls.
 - Normalizes relative/absolute paths before matching so traversal tricks do not bypass the guard.
-- Resolves write and edit paths like Pi's built-in tools (file URLs, `~` expansion, cwd) so percent-encoded URLs, tilde paths, and cwd-relative paths inside protected directories are all caught.
+- Resolves write and edit paths as written and with the older Pi `@`/Unicode-space rules (file URLs, `~` expansion, cwd) so percent-encoded URLs, tilde paths, and cwd-relative paths inside protected directories are all caught.
 - Prompts with a simple `Yes` / `No` selector before allowing dangerous commands or protected path writes.

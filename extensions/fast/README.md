@@ -111,6 +111,8 @@ Anthropic Fast mode requires all of the following:
 - Model `claude-opus-5`, `claude-opus-5-5`, `claude-fable-5-2`, or `claude-mythos-5-2`.
 - No existing `speed` field in the request payload.
 
+Claude Opus 5.6 and Claude Sonnet 5.6 are intentionally not supported yet: Anthropic's Fast mode page lists Opus 5.6 only for Claude Models on Google Cloud (its pricing table is ambiguous) and does not mention Sonnet 5.6. Tracking: [#270](https://github.com/diegopetrucci/pi-extensions/issues/270).
+
 Anthropic Fast mode supports both API-key and Claude Code OAuth access. Fast mode on Claude Opus 5.5 and Claude Fable 5.2 is generally available, subject to the account usage tier. Fast mode on Claude Opus 5 is a research preview and requires research-preview access. On Claude subscriptions (OAuth), Fast usage draws from usage credits.
 
 ## Commands

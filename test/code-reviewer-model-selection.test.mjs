@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -140,6 +140,10 @@ export function __setCreateAgentSessionBehaviors(nextBehaviors) {
 
   const compiledPath = path.join(tempDir, "code-reviewer.mjs");
   await writeFile(compiledPath, compiled, "utf8");
+  await copyFile(
+    path.resolve("extensions/code-reviewer/pi-tool-paths.ts"),
+    path.join(path.dirname(compiledPath), "pi-tool-paths.ts"),
+  );
   const extensionModule = await import(`${pathToFileURL(compiledPath).href}?t=${Date.now()}`);
   const piModule = await import(
     `${pathToFileURL(path.join(packageDir, "index.js")).href}?t=${Date.now()}`

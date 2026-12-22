@@ -1,8 +1,7 @@
 import * as fs from "node:fs/promises";
 import { realpathSync } from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolveExistingDirectory, resolveToCwd } from "./pi-tool-paths.ts";
 
 import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import {
@@ -380,62 +379,6 @@ function classifyRunFailure(
   };
 }
 
-const UNICODE_SPACES_PATTERN = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-
-/**
- * Mirrors normalizeWindowsShellPath from dist/utils/paths.js. No-op on
- * non-win32 paths.
- */
-function normalizeWindowsShellPathLocal(filePath: string): string {
-  if (!filePath.startsWith("/") || filePath.startsWith("//") || filePath.includes("\\"))
-    return filePath;
-  const match = filePath.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
-  if (!match) return filePath;
-  const suffix = match[2]?.replaceAll("/", "\\");
-  return `${match[1].toUpperCase()}:\\${suffix ?? ""}`;
-}
-
-/**
- * Mirrors Pi's normalizePath (dist/utils/paths.js). On win32, Git Bash / WSL
- * drive-path normalisation always runs; only tilde expansion is gated by
- * expandTilde.
- */
-function normalizePath(
-  input: string,
-  opts: {
-    normalizeUnicodeSpaces?: boolean;
-    stripAtPrefix?: boolean;
-    expandTilde?: boolean;
-  } = {},
-): string {
-  const { normalizeUnicodeSpaces = false, stripAtPrefix = false, expandTilde = true } = opts;
-  let p = input;
-  if (normalizeUnicodeSpaces) p = p.replace(UNICODE_SPACES_PATTERN, " ");
-  if (stripAtPrefix && p.startsWith("@")) p = p.slice(1);
-  if (process.platform === "win32") p = normalizeWindowsShellPathLocal(p);
-  if (expandTilde) {
-    const home = os.homedir();
-    if (p === "~") p = home;
-    else if (p.startsWith("~/") || (process.platform === "win32" && p.startsWith("~\\")))
-      p = path.join(home, p.slice(2));
-  }
-  if (/^file:\/\//.test(p)) p = fileURLToPath(p);
-  return p;
-}
-
-/**
- * Mirrors Pi's resolveToCwd (dist/core/tools/path-utils.js). Exposed via
- * __test__ for parity tests; not imported by other extensions.
- */
-function resolveToCwd(rawPath: string, cwd: string): string {
-  const normalized = normalizePath(rawPath, {
-    normalizeUnicodeSpaces: true,
-    stripAtPrefix: true,
-  });
-  const base = normalizePath(cwd);
-  return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(base, normalized);
-}
-
 function createTestRunnerRuntimeGuardExtension(options: { maxTurns: number }): ExtensionFactory {
   return (pi) => {
     let currentTurn = 0;
@@ -549,6 +492,7 @@ function appendRunDetails(report: string, details: RunDetails): string {
 }
 
 export const __test__ = {
+  resolveRunCwd,
   DEFAULT_BASH_TIMEOUT_SECONDS,
   DEFAULT_THINKING_LEVEL,
   SUBAGENT_MCP_TOOLS,
@@ -557,7 +501,6 @@ export const __test__ = {
   resolveSubagentProjectTrusted,
   createMcpSubagentFactories,
   disposeSubagentSession,
-  resolveToCwd,
   createTestRunnerRuntimeGuardExtension,
   buildSystemPrompt,
   buildUserPrompt,
@@ -575,10 +518,16 @@ async function resolveRunCwd(baseCwd: string, requested: unknown): Promise<strin
   if (requested === undefined) return base;
   if (typeof requested !== "string" || !requested.trim())
     throw new Error("Invalid parameters: expected cwd to be a non-empty string when provided.");
-  const resolved = resolveToCwd(requested, base);
-  const stat = await fs.stat(resolved).catch(() => undefined);
-  if (!stat?.isDirectory())
-    throw new Error(`Invalid parameters: cwd is not an existing directory: ${resolved}`);
+  const resolved = await resolveExistingDirectory(requested, base);
+  if (!resolved) {
+    let shown = requested;
+    try {
+      shown = resolveToCwd(requested, base);
+    } catch {
+      // keep the raw string when resolution itself fails
+    }
+    throw new Error(`Invalid parameters: cwd is not an existing directory: ${shown}`);
+  }
   return resolved;
 }
 

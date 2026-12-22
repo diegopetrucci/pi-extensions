@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -75,6 +75,10 @@ export async function createAgentSession(options) {
     );
   const compiledPath = path.join(root, "librarian.mjs");
   await writeFile(compiledPath, compiled, "utf8");
+  await copyFile(
+    path.resolve("extensions/librarian/pi-tool-paths.ts"),
+    path.join(path.dirname(compiledPath), "pi-tool-paths.ts"),
+  );
 
   const [librarian, sessionMock] = await Promise.all([
     import(pathToFileURL(compiledPath).href),
