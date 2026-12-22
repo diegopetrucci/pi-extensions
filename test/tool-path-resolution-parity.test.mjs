@@ -225,10 +225,14 @@ test("filesystem helpers (canonical)", async (t) => {
     );
   });
 
-  await t.test("resolveThroughSymlinks: symlink loop terminates", async () => {
+  await t.test("resolveThroughSymlinks: symlink loop rejects", async () => {
     await symlink(path.join(tmp, "loop2"), path.join(tmp, "loop1"));
     await symlink(path.join(tmp, "loop1"), path.join(tmp, "loop2"));
-    assert.equal(typeof (await mod.resolveThroughSymlinks(path.join(tmp, "loop1"))), "string");
+    await assert.rejects(mod.resolveThroughSymlinks(path.join(tmp, "loop1")), { code: "ELOOP" });
+    await symlink("self", path.join(tmp, "self"));
+    await assert.rejects(mod.resolveThroughSymlinks(path.join(tmp, "self", "x")), {
+      code: "ELOOP",
+    });
   });
 
   await t.test("resolveExistingDirectory", async () => {
@@ -252,3 +256,127 @@ test("filesystem helpers (canonical)", async (t) => {
     assert.equal(await mod.resolveExistingDirectory("missing", tmp), undefined);
   });
 });
+
+for (const [name, mod] of Object.entries(modules)) {
+  test(`resolveExistingDirectory ambiguity (${name})`, async (t) => {
+    const mk = async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "pi-ambiguous-"));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      return dir;
+    };
+
+    await t.test("two distinct directories throw", async () => {
+      const tmp = await mk();
+      await mkdir(path.join(tmp, "@amb"));
+      await mkdir(path.join(tmp, "amb"));
+      await assert.rejects(mod.resolveExistingDirectory("@amb", tmp), (error) => {
+        assert.match(error.message, /cwd "@amb" is ambiguous: it matches /);
+        assert.ok(error.message.includes(path.join(tmp, "@amb")));
+        assert.ok(error.message.includes(path.join(tmp, "amb")));
+        assert.match(error.message, /; refusing to guess$/);
+        return true;
+      });
+    });
+
+    await t.test("same realpath is not ambiguous", async () => {
+      const tmp = await mk();
+      await mkdir(path.join(tmp, "target"));
+      await symlink("target", path.join(tmp, "@target"));
+      assert.equal(await mod.resolveExistingDirectory("@target", tmp), path.join(tmp, "@target"));
+      await symlink("target", path.join(tmp, "target2"));
+      assert.equal(await mod.resolveExistingDirectory("@target2", tmp), path.join(tmp, "target2"));
+    });
+
+    await t.test("only one existing is returned", async () => {
+      const tmp = await mk();
+      await mkdir(path.join(tmp, "only"));
+      assert.equal(await mod.resolveExistingDirectory("@only", tmp), path.join(tmp, "only"));
+      assert.equal(await mod.resolveExistingDirectory("missing", tmp), undefined);
+    });
+  });
+}
+
+// Ground truth: resolveThroughSymlinks(p) must equal the realpath of where writeFile(p) lands.
+const groundTruthLayouts = {
+  "CodeRabbit repro (alias/link -> ../pivot/../new.txt)": async (repo, root) => {
+    await mkdir(path.join(repo, "deep"), { recursive: true });
+    await mkdir(path.join(root, "outside", "deep"), { recursive: true });
+    await symlink("deep", path.join(repo, "alias"));
+    await symlink("../pivot/../new.txt", path.join(repo, "deep", "link"));
+    await symlink("../outside/deep", path.join(repo, "pivot"));
+    return path.join(repo, "alias", "link");
+  },
+  "symlinked-parent dangling": async (repo, root) => {
+    await mkdir(path.join(repo, "a", "b"), { recursive: true });
+    await symlink("../../..", path.join(repo, "a", "b", "s"));
+    await symlink("../../ESCAPED", path.join(repo, "dangle"));
+    return path.join(repo, "a", "b", "s", path.basename(repo), "dangle");
+  },
+  "absolute dangling target": async (repo, root) => {
+    await mkdir(path.join(root, "elsewhere"));
+    await symlink(path.join(root, "elsewhere", "new.txt"), path.join(repo, "abs"));
+    return path.join(repo, "abs");
+  },
+  "chain of two dangling links": async (repo, root) => {
+    await mkdir(path.join(root, "elsewhere"));
+    await symlink("second", path.join(repo, "first"));
+    await symlink(path.join(root, "elsewhere", "chain.txt"), path.join(repo, "second"));
+    return path.join(repo, "first");
+  },
+  "internal dangling link to missing file": async (repo) => {
+    await symlink("missing.txt", path.join(repo, "internal"));
+    return path.join(repo, "internal");
+  },
+  "plain missing leaf under real dir": async (repo) => {
+    await mkdir(path.join(repo, "dir"));
+    return path.join(repo, "dir", "leaf.txt");
+  },
+};
+
+for (const [name, mod] of Object.entries(modules)) {
+  test(`resolveThroughSymlinks matches where writeFile lands (${name})`, async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pi-ground-truth-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    let i = 0;
+    for (const [layout, build] of Object.entries(groundTruthLayouts)) {
+      const repo = path.join(root, `case${i++}`, "repo");
+      await mkdir(repo, { recursive: true });
+      const target = await build(repo, path.dirname(repo));
+      const resolved = await mod.resolveThroughSymlinks(target);
+      await writeFile(target, "x");
+      assert.equal(resolved, await realpath(target), layout);
+    }
+  });
+}
+
+for (const [name, mod] of Object.entries(modules)) {
+  test(`resolveThroughSymlinks fails closed on '..' after a missing component (${name})`, async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pi-missing-dotdot-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const repo = path.join(root, "repo");
+    await mkdir(path.join(root, "outside"), { recursive: true });
+    await mkdir(repo);
+    await symlink("missing/../pivot/f.txt", path.join(repo, "L"));
+    await symlink("../outside", path.join(repo, "pivot"));
+    await symlink("missing/x.txt", path.join(repo, "L2"));
+    const L = path.join(repo, "L");
+
+    // Resolve, then another call in the batch creates `missing`, then the write runs.
+    let resolved;
+    try {
+      resolved = await mod.resolveThroughSymlinks(L);
+    } catch {
+      resolved = undefined;
+    }
+    await mkdir(path.join(repo, "missing"));
+    await writeFile(L, "x");
+    if (resolved !== undefined) assert.equal(resolved, await realpath(L));
+    assert.equal(resolved, undefined, "must reject");
+
+    // No `..`: lexical append stays exact once `missing` exists.
+    const L2 = path.join(repo, "L2");
+    const resolved2 = await mod.resolveThroughSymlinks(L2);
+    await writeFile(L2, "y");
+    assert.equal(resolved2, await realpath(L2));
+  });
+}

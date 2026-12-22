@@ -26,7 +26,7 @@
  *
  * Errors from resolution (non-local file host, encoded `/`) propagate so callers fail closed.
  */
-import { readlink, realpath, stat } from "node:fs/promises";
+import { lstat, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -155,45 +155,91 @@ export function toolPathCandidates(
   return { strict: [...strict], fallbacks: [...fallbacks] };
 }
 
+const MAX_SYMLINK_HOPS = 40;
+
 /**
- * Realpath of the nearest existing ancestor with the remainder re-appended. Dangling symlinks
- * are followed (max 40 hops). Policy-free: callers decide what to do with the result.
+ * Where the kernel would actually create/open `absPath`, with symlinks (including dangling ones)
+ * followed. Policy-free: callers decide what to do with the result. Throws ELOOP-like after 40
+ * hops; callers treat a thrown error as blocked.
+ *
+ * This is a component-by-component walk because a link target cannot be collapsed with
+ * path.resolve: the kernel follows symlinked components inside the target before applying `..`
+ * (`link -> ../pivot/../new.txt` with `pivot` a symlink lands beside pivot's target, not beside
+ * `link`'s parent). `..` is only applied to the prefix, which is symlink-free, so dirname is exact.
  */
 export async function resolveThroughSymlinks(absPath: string): Promise<string> {
-  let existing = absPath;
-  const remainder: string[] = [];
+  // Windows (unvalidated): a drive-relative `\foo` target and `\\?\` junction targets fail
+  // closed or stay on the current drive.
+  const split = (p: string) => p.split(process.platform === "win32" ? /[\\/]+/ : "/");
+  const resolved = path.resolve(absPath);
+  let prefix = path.parse(resolved).root;
+  const pending = split(resolved.slice(prefix.length)).reverse();
   let hops = 0;
-  for (;;) {
-    try {
-      existing = await realpath(existing);
-      break;
-    } catch {
-      const linkTarget = await readlink(existing).catch(() => undefined);
-      if (linkTarget !== undefined && ++hops < 40) {
-        // Resolve against the real parent: an earlier symlinked component changes what `..` means.
-        existing = path.resolve(await realpath(path.dirname(existing)), linkTarget);
-        continue;
-      }
-      const parent = path.dirname(existing);
-      if (parent === existing) break;
-      remainder.unshift(path.basename(existing));
-      existing = parent;
+  while (pending.length > 0) {
+    const name = pending.pop()!;
+    if (name === "" || name === ".") continue;
+    if (name === "..") {
+      prefix = path.dirname(prefix);
+      continue;
     }
+    const joined = path.join(prefix, name);
+    let info;
+    try {
+      info = await lstat(joined);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+      // Tool calls in one batch are guarded before any runs, so this component may exist by write
+      // time and a later `..` could then be redirected through a symlink: fail closed. Without
+      // `..`, later directories are real, so the lexical append is exact.
+      if (pending.includes("..")) {
+        throw Object.assign(
+          new Error(`ENOENT: unresolved '..' after missing component: ${absPath}`),
+          { code: "ENOENT" },
+        );
+      }
+      return path.resolve(await realpath(prefix), name, ...pending.reverse());
+    }
+    if (!info.isSymbolicLink()) {
+      prefix = joined;
+      continue;
+    }
+    if (++hops > MAX_SYMLINK_HOPS) {
+      throw Object.assign(new Error(`ELOOP: too many symbolic links: ${absPath}`), {
+        code: "ELOOP",
+      });
+    }
+    const target = await readlink(joined);
+    if (path.isAbsolute(target)) prefix = path.parse(target).root;
+    pending.push(...split(target.slice(path.isAbsolute(target) ? prefix.length : 0)).reverse());
   }
-  return path.join(existing, ...remainder);
+  // Canonicalise roots and on-disk casing (e.g. /private/tmp) to match realpath(cwd).
+  return realpath(prefix);
 }
 
-/** First of the strict then legacy resolutions that is an existing directory (for subagent `cwd` params). */
+/**
+ * The existing directory a subagent `cwd` param names: the first strict or legacy resolution that
+ * is a directory. Undefined when none exists. Throws when candidates are distinct directories
+ * (deduped by realpath), so the cwd never silently moves between checkouts.
+ */
 export async function resolveExistingDirectory(
   raw: string,
   base: string,
 ): Promise<string | undefined> {
+  const matches = new Map<string, string>();
   for (const candidate of [resolveToCwd(raw, base), ...legacyResolutions(raw, base)]) {
     try {
-      if ((await stat(candidate)).isDirectory()) return candidate;
+      if (!(await stat(candidate)).isDirectory()) continue;
+      const real = await realpath(candidate);
+      if (!matches.has(real)) matches.set(real, candidate);
     } catch {
-      // try next
+      // not an existing directory
     }
   }
-  return undefined;
+  if (matches.size > 1) {
+    throw new Error(
+      `cwd ${JSON.stringify(raw)} is ambiguous: it matches ${[...matches.values()].join(", ")}; refusing to guess`,
+    );
+  }
+  return matches.values().next().value;
 }
