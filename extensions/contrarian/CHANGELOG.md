@@ -2,6 +2,12 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.29] - 2026-12-22
+
+- Refreshed the model ladders for Pi 1.11.0: Claude Opus 5.6 now ranks directly above Opus 5.5 on `anthropic`, `opencode`, `openrouter` and `vercel-ai-gateway`, and Sonnet 5.6 above Sonnet 5.5 on `anthropic` and `vercel-ai-gateway`. Both are also ranked in the generic fallback list. Opus 5.6 is now the top pick on `anthropic`, `opencode`, `openrouter` and `vercel-ai-gateway`.
+- GPT-6.3 Astra now ranks above GPT-6.2 Astra on `amazon-bedrock`, `cloudflare-ai-gateway`, `github-copilot` and `radius`, and is now the top pick on `radius`.
+- Model ids removed from Pi's catalog are dropped from the ladders.
+
 ## [0.1.28] - 2026-12-19
 
 - Requires Node.js `>=22.19.0 <26 || >=26.15.1`: Node 22.19+ and below 26 remain supported, while Node 26 must be 26.15.1 or later because earlier Node 26 releases have a critical JSON parser vulnerability. Users on Node 26 should update Node and fully restart Pi (`/reload` keeps the existing process's Node version).
