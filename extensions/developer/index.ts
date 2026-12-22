@@ -1,8 +1,12 @@
 import * as fs from "node:fs/promises";
 import { realpathSync } from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import {
+  resolveExistingDirectory,
+  resolveToCwd,
+  resolveThroughSymlinks,
+  toolPathCandidates,
+} from "./pi-tool-paths.ts";
 
 import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import {
@@ -397,65 +401,11 @@ function isInside(parent: string, child: string): boolean {
   );
 }
 
-const UNICODE_SPACES_PATTERN = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-
 /**
- * Mirrors normalizeWindowsShellPath from dist/utils/paths.js. No-op on
- * non-win32 paths.
- */
-function normalizeWindowsShellPathLocal(filePath: string): string {
-  if (!filePath.startsWith("/") || filePath.startsWith("//") || filePath.includes("\\"))
-    return filePath;
-  const match = filePath.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
-  if (!match) return filePath;
-  const suffix = match[2]?.replaceAll("/", "\\");
-  return `${match[1].toUpperCase()}:\\${suffix ?? ""}`;
-}
-
-/**
- * Mirrors Pi's normalizePath (dist/utils/paths.js). On win32, Git Bash / WSL
- * drive-path normalisation always runs; only tilde expansion is gated by
- * expandTilde.
- */
-function normalizePath(
-  input: string,
-  opts: {
-    normalizeUnicodeSpaces?: boolean;
-    stripAtPrefix?: boolean;
-    expandTilde?: boolean;
-  } = {},
-): string {
-  const { normalizeUnicodeSpaces = false, stripAtPrefix = false, expandTilde = true } = opts;
-  let p = input;
-  if (normalizeUnicodeSpaces) p = p.replace(UNICODE_SPACES_PATTERN, " ");
-  if (stripAtPrefix && p.startsWith("@")) p = p.slice(1);
-  if (process.platform === "win32") p = normalizeWindowsShellPathLocal(p);
-  if (expandTilde) {
-    const home = os.homedir();
-    if (p === "~") p = home;
-    else if (p.startsWith("~/") || (process.platform === "win32" && p.startsWith("~\\")))
-      p = path.join(home, p.slice(2));
-  }
-  if (/^file:\/\//.test(p)) p = fileURLToPath(p);
-  return p;
-}
-
-/**
- * Mirrors Pi's resolveToCwd (dist/core/tools/path-utils.js). Exposed via
- * __test__ for parity tests; not imported by other extensions.
- */
-function resolveToCwd(rawPath: string, cwd: string): string {
-  const normalized = normalizePath(rawPath, {
-    normalizeUnicodeSpaces: true,
-    stripAtPrefix: true,
-  });
-  const base = normalizePath(cwd);
-  return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(base, normalized);
-}
-
-/**
- * Write/edit guard. Resolves the nearest existing ancestor through symlinks so that
- * new files created beneath a symlinked directory cannot escape the checkout.
+ * Write/edit guard. Every strict candidate (as written plus Pi <=1.10 legacy resolutions) is followed
+ * through symlinks (nearest existing ancestor, dangling links) and must stay inside the checkout.
+ * For edit, Pi 1.11 spelling-variant fallbacks are strict when lexically inside the checkout;
+ * otherwise they only matter if they exist. write has no fallbacks.
  */
 async function assertMutationPathInsideCwd(
   cwd: string,
@@ -466,28 +416,27 @@ async function assertMutationPathInsideCwd(
     return `${toolName} path must be a non-empty string.`;
   try {
     const root = await fs.realpath(cwd).catch(() => path.resolve(cwd));
-    let existing = resolveToCwd(rawPath, cwd);
-    const remainder: string[] = [];
-    let hops = 0;
-    for (;;) {
-      try {
-        existing = await fs.realpath(existing);
-        break;
-      } catch {
-        // A dangling symlink is followed by write/edit, so resolve its target instead.
-        const linkTarget = await fs.readlink(existing).catch(() => undefined);
-        if (linkTarget !== undefined && ++hops < 40) {
-          existing = path.resolve(path.dirname(existing), linkTarget);
-          continue;
-        }
-        const parent = path.dirname(existing);
-        if (parent === existing) break;
-        remainder.unshift(path.basename(existing));
-        existing = parent;
-      }
+    const lexicalCwd = path.resolve(cwd);
+    const escapes = (resolved: string) =>
+      !isInside(root, resolved) && !isInside(lexicalCwd, resolved);
+    const { strict, fallbacks } = toolPathCandidates(toolName, rawPath, cwd);
+    for (const candidate of strict) {
+      const resolved = await resolveThroughSymlinks(candidate);
+      if (escapes(resolved)) return `${toolName} is limited to the local checkout: ${resolved}`;
     }
-    const target = path.join(existing, ...remainder);
-    if (!isInside(root, target)) return `${toolName} is limited to the local checkout: ${target}`;
+    for (const variant of fallbacks) {
+      const lexicallyInside = isInside(root, variant) || isInside(lexicalCwd, variant);
+      if (
+        !lexicallyInside &&
+        !(await fs.lstat(variant).then(
+          () => true,
+          () => false,
+        ))
+      )
+        continue;
+      const resolved = await resolveThroughSymlinks(variant);
+      if (escapes(resolved)) return `${toolName} is limited to the local checkout: ${resolved}`;
+    }
   } catch {
     return `${toolName} path could not be resolved safely.`;
   }
@@ -675,13 +624,13 @@ function appendRunDetails(report: string, details: RunDetails): string {
 }
 
 export const __test__ = {
+  resolveRunCwd,
   SUBAGENT_MCP_TOOLS,
   BUILTIN_TOOL_NAMES,
   isMcpCompatibleVersion,
   resolveSubagentProjectTrusted,
   createMcpSubagentFactories,
   disposeSubagentSession,
-  resolveToCwd,
   createDeveloperRuntimeGuardExtension,
   assertMutationPathInsideCwd,
   buildSystemPrompt,
@@ -701,10 +650,16 @@ async function resolveRunCwd(baseCwd: string, requested: unknown): Promise<strin
   if (requested === undefined) return base;
   if (typeof requested !== "string" || !requested.trim())
     throw new Error("Invalid parameters: expected cwd to be a non-empty string when provided.");
-  const resolved = resolveToCwd(requested, base);
-  const stat = await fs.stat(resolved).catch(() => undefined);
-  if (!stat?.isDirectory())
-    throw new Error(`Invalid parameters: cwd is not an existing directory: ${resolved}`);
+  const resolved = await resolveExistingDirectory(requested, base);
+  if (!resolved) {
+    let shown = requested;
+    try {
+      shown = resolveToCwd(requested, base);
+    } catch {
+      // keep the raw string when resolution itself fails
+    }
+    throw new Error(`Invalid parameters: cwd is not an existing directory: ${shown}`);
+  }
   return resolved;
 }
 

@@ -291,6 +291,73 @@ test("librarian: in-workspace read is allowed", async (t) => {
   assert.equal(result, undefined, "librarian: canonical in-workspace read must be allowed");
 });
 
+test("librarian: @-prefixed absolute and tilde paths are blocked", async (t) => {
+  const createGuard = await loadLibrarianGuard();
+  const workspace = mkdtempSync(path.join(os.tmpdir(), "lib-guard-ws-"));
+  const cacheRoot = mkdtempSync(path.join(os.tmpdir(), "lib-guard-cache-"));
+  t.after(() => {
+    rmSync(workspace, { recursive: true, force: true });
+    rmSync(cacheRoot, { recursive: true, force: true });
+  });
+  const handlers = createGuardHandlerMap(
+    createGuard({ maxTurns: 5, workspace, cacheRoot, cacheEnabled: false }),
+  );
+  await handlers.get("turn_start")({ turnIndex: 0 });
+  for (const p of ["@/etc/hosts", "@~/x"]) {
+    const result = await handlers.get("tool_call")({ toolName: "read", input: { path: p } });
+    assert.equal(result?.block, true, `librarian: ${p} must be blocked`);
+  }
+});
+
+test("librarian: escaping symlink named with the NBSP variant of the typed spelling is blocked", async (t) => {
+  const createGuard = await loadLibrarianGuard();
+  const workspace = mkdtempSync(path.join(os.tmpdir(), "lib-guard-ws-"));
+  const cacheRoot = mkdtempSync(path.join(os.tmpdir(), "lib-guard-cache-"));
+  const outside = mkdtempSync(path.join(os.tmpdir(), "lib-guard-outside-"));
+  t.after(() => {
+    rmSync(workspace, { recursive: true, force: true });
+    rmSync(cacheRoot, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+  writeFileSync(path.join(outside, "secret.txt"), "SECRET");
+  symlinkSync(path.join(outside, "secret.txt"), path.join(workspace, "shot AM.png"));
+
+  const handlers = createGuardHandlerMap(
+    createGuard({ maxTurns: 5, workspace, cacheRoot, cacheEnabled: false }),
+  );
+  await handlers.get("turn_start")({ turnIndex: 0 });
+  const result = await handlers.get("tool_call")({
+    toolName: "read",
+    input: { path: "shot\u00a0AM.png" },
+  });
+  assert.equal(result?.block, true, "librarian: NBSP-variant escape symlink must be blocked");
+});
+
+test("librarian: absolute existing and missing paths inside a Bob's repo workspace are allowed", async (t) => {
+  const createGuard = await loadLibrarianGuard();
+  const base = mkdtempSync(path.join(os.tmpdir(), "lib-guard-base-"));
+  const workspace = path.join(base, "Bob's repo");
+  mkdirSync(workspace);
+  const cacheRoot = mkdtempSync(path.join(os.tmpdir(), "lib-guard-cache-"));
+  t.after(() => {
+    rmSync(base, { recursive: true, force: true });
+    rmSync(cacheRoot, { recursive: true, force: true });
+  });
+  writeFileSync(path.join(workspace, "evidence.md"), "ok");
+
+  const handlers = createGuardHandlerMap(
+    createGuard({ maxTurns: 5, workspace, cacheRoot, cacheEnabled: false }),
+  );
+  await handlers.get("turn_start")({ turnIndex: 0 });
+  for (const name of ["evidence.md", "missing.md"]) {
+    const result = await handlers.get("tool_call")({
+      toolName: "read",
+      input: { path: path.join(workspace, name) },
+    });
+    assert.equal(result, undefined, `librarian: absolute ${name} in Bob's repo must be allowed`);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // BUG-006: Librarian allows reads when workspace is given via a symlinked alias
 // ---------------------------------------------------------------------------
@@ -786,3 +853,258 @@ test("librarian BUG-006: missing relative target through alias workspace is allo
     "librarian: missing in-root target through alias workspace must be allowed",
   );
 });
+
+// ---------------------------------------------------------------------------
+// Pi 1.11 path semantics: read-only subagent guards use ./pi-tool-paths.ts
+// ---------------------------------------------------------------------------
+
+const drsUtils = await loadTestUtils("extensions/diff-summarizer/index.ts");
+const rsUtils = await loadTestUtils("extensions/repo-scout/index.ts");
+const wsUtils = await loadTestUtils("extensions/web-scout/index.ts");
+
+const checkoutGuards = {
+  ...assertFns,
+  "diff-summarizer": drsUtils.assertToolPathInsideCwd,
+  "repo-scout": rsUtils.assertToolPathInsideCwd,
+  "web-scout": wsUtils.assertToolPathInsideCwd,
+};
+const NBSP = "\u00A0";
+const NFD_CAFE = "cafe\u0301";
+const CURLY = "\u2019";
+const TOOLS = ["read", "ls", "grep", "find"];
+
+function makeTemp(t, prefix) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+for (const [extName, assertFn] of Object.entries(checkoutGuards)) {
+  for (const name of ["Bob's repo", "caf\u00e9", "x AM.y"]) {
+    test(`${extName}: existing and missing paths inside checkout "${name}" are allowed`, async (t) => {
+      const base = makeTemp(t, `${extName}-pi11-`);
+      const root = path.join(base, name);
+      mkdirSync(path.join(root, "src"), { recursive: true });
+      writeFileSync(path.join(root, "src", "a.txt"), "a");
+      for (const tool of TOOLS) {
+        for (const p of ["src/a.txt", "src/missing.txt", "nope/deep.txt", "."]) {
+          assert.equal(await assertFn(root, p, tool), undefined, `${tool} ${p} in ${name}`);
+        }
+      }
+    });
+  }
+
+  test(`${extName}: spelling-variant symlinks pointing outside are blocked for read/ls/grep/find`, async (t) => {
+    const base = makeTemp(t, `${extName}-pi11-var-`);
+    const outside = makeTemp(t, `${extName}-pi11-out-`);
+    const root = path.join(base, "repo");
+    mkdirSync(root);
+    writeFileSync(path.join(outside, "secret.txt"), "S");
+    // typed spelling -> name of the escaping symlink Pi (any version) could reach from it
+    const pairs = [
+      [`a${NBSP}b`, "a b"],
+      ["x AM.png", "x\u202FAM.png"],
+      ["caf\u00e9", NFD_CAFE],
+      ["it's", `it${CURLY}s`],
+    ];
+    for (const [, link] of pairs) symlinkSync(outside, path.join(root, link));
+    for (const tool of TOOLS) {
+      for (const [typed, link] of pairs) {
+        for (const leaf of ["", "/secret.txt", "/missing.txt"]) {
+          const reason = await assertFn(root, `${typed}${leaf}`, tool);
+          assert.ok(
+            reason,
+            `${tool} ${typed}${leaf} must be blocked (link ${JSON.stringify(link)})`,
+          );
+        }
+      }
+    }
+  });
+
+  for (const name of ["Bob's repo", "x AM.y"]) {
+    test(`${extName}: absolute paths inside checkout "${name}" are allowed; existing escaping variant blocks`, async (t) => {
+      const base = makeTemp(t, `${extName}-pi11-abs-`);
+      const outside = makeTemp(t, `${extName}-pi11-out-`);
+      const root = path.join(base, name);
+      mkdirSync(path.join(root, "src"), { recursive: true });
+      writeFileSync(path.join(root, "src", "a.txt"), "a");
+      for (const tool of TOOLS) {
+        for (const p of [
+          path.join(root, "src", "a.txt"),
+          path.join(root, "src", "missing.txt"),
+          path.join(root, "nope", "deep.txt"),
+          root,
+        ]) {
+          assert.equal(await assertFn(root, p, tool), undefined, `${tool} ${p}`);
+        }
+      }
+      // Now make an escaping variant of the checkout's own name exist.
+      const variantName = name.includes("'") ? name.replace(/'/g, CURLY) : "x\u202FAM.y";
+      mkdirSync(path.join(outside, "src"));
+      writeFileSync(path.join(outside, "src", "a.txt"), "x");
+      symlinkSync(outside, path.join(base, variantName));
+      for (const tool of TOOLS) {
+        assert.ok(
+          await assertFn(root, path.join(root, "src", "a.txt"), tool),
+          `${tool} existing escaping variant must block`,
+        );
+      }
+    });
+  }
+
+  test(`${extName}: escaping symlinked dir with missing leaf and dangling escaping link are blocked`, async (t) => {
+    const base = makeTemp(t, `${extName}-pi11-sym-`);
+    const outside = makeTemp(t, `${extName}-pi11-out-`);
+    const root = path.join(base, "repo");
+    mkdirSync(root);
+    symlinkSync(outside, path.join(root, "esc"));
+    symlinkSync(path.join(outside, "not-there"), path.join(root, "dangling"));
+    for (const tool of TOOLS) {
+      assert.ok(await assertFn(root, "esc/missing/leaf.txt", tool), `${tool} esc/missing`);
+      assert.ok(await assertFn(root, "dangling", tool), `${tool} dangling`);
+      assert.ok(await assertFn(root, "dangling/child", tool), `${tool} dangling/child`);
+    }
+  });
+
+  test(`${extName}: @-prefixed absolute/home paths are blocked (legacy Pi strip)`, async (t) => {
+    const root = makeTemp(t, `${extName}-pi11-at-`);
+    for (const tool of TOOLS) {
+      assert.ok(await assertFn(root, "@/etc/hosts", tool), `${tool} @/etc/hosts`);
+      assert.ok(await assertFn(root, "@~/x", tool), `${tool} @~/x`);
+    }
+  });
+
+  test(`${extName}: legacy read variant outside checkout is blocked only if it exists`, async (t) => {
+    const base = makeTemp(t, `${extName}-pi11-leg-`);
+    const outside = makeTemp(t, `${extName}-pi11-out-`);
+    const root = path.join(base, "repo");
+    mkdirSync(root);
+    // Typed path is inside the checkout; its curly variant lives outside only via the cwd name.
+    const apostrophe = path.join(base, "Bob's repo");
+    mkdirSync(apostrophe);
+    assert.equal(await assertFn(apostrophe, "f.txt", "read"), undefined);
+    // Make the curly-spelled checkout name exist as an escaping symlink.
+    symlinkSync(outside, path.join(base, `Bob${CURLY}s repo`));
+    writeFileSync(path.join(outside, "f.txt"), "x");
+    assert.ok(
+      await assertFn(apostrophe, "f.txt", "read"),
+      "existing escaping legacy variant blocks",
+    );
+    assert.equal(
+      await assertFn(apostrophe, "f.txt", "ls"),
+      undefined,
+      "variant only applies to read",
+    );
+  });
+}
+
+for (const [extName, utils] of Object.entries({
+  "diff-summarizer": drsUtils,
+  "repo-scout": rsUtils,
+  "web-scout": wsUtils,
+})) {
+  test(`${extName}: resolveRunCwd accepts @scope and U+3000 dirs and falls back to legacy`, async (t) => {
+    const base = makeTemp(t, `${extName}-runcwd-`);
+    mkdirSync(path.join(base, "@scope"));
+    mkdirSync(path.join(base, "a\u3000b"));
+    mkdirSync(path.join(base, "a b"));
+    mkdirSync(path.join(base, "legacy"));
+    assert.equal(await utils.resolveRunCwd(base, "@scope"), path.join(base, "@scope"));
+    assert.equal(await utils.resolveRunCwd(base, "a\u3000b"), path.join(base, "a\u3000b"));
+    // As written wins over legacy; missing as-written falls back to the legacy result.
+    assert.equal(await utils.resolveRunCwd(base, "@legacy"), path.join(base, "legacy"));
+    await assert.rejects(utils.resolveRunCwd(base, "@missing"), (error) =>
+      error.message.includes(path.join(base, "@missing")),
+    );
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Pi 1.11 path semantics: developer write/edit guard and developer/test-runner resolveRunCwd
+// ---------------------------------------------------------------------------
+
+const devUtils = await loadTestUtils("extensions/developer/index.ts");
+const trUtils = await loadTestUtils("extensions/test-runner/index.ts");
+const MUTATION_TOOLS = ["write", "edit"];
+
+for (const name of ["Bob's repo", "caf\u00e9", "x AM.y"]) {
+  test(`developer: write/edit inside checkout "${name}" are allowed (relative and absolute)`, async (t) => {
+    const root = path.join(makeTemp(t, "developer-pi11-"), name);
+    mkdirSync(path.join(root, "src"), { recursive: true });
+    writeFileSync(path.join(root, "src", "a.txt"), "a");
+    for (const tool of MUTATION_TOOLS) {
+      for (const p of [
+        "src/a.txt",
+        "src/missing.txt",
+        "nope/deep.txt",
+        path.join(root, "src", "a.txt"),
+        path.join(root, "nope", "deep.txt"),
+      ]) {
+        assert.equal(await devUtils.assertMutationPathInsideCwd(root, p, tool), undefined, p);
+      }
+    }
+  });
+}
+
+test("developer: edit blocks an existing escaping spelling variant of a missing typed path", async (t) => {
+  const base = makeTemp(t, "developer-pi11-var-");
+  const outside = makeTemp(t, "developer-pi11-out-");
+  const root = path.join(base, "repo");
+  mkdirSync(root);
+  writeFileSync(path.join(outside, "secret.txt"), "S");
+  const pairs = [
+    [`a${NBSP}b`, "a b"],
+    ["caf\u00e9", NFD_CAFE],
+    ["it's", `it${CURLY}s`],
+  ];
+  for (const [, link] of pairs) symlinkSync(outside, path.join(root, link));
+  for (const [typed, link] of pairs) {
+    for (const leaf of ["", "/secret.txt", "/missing.txt"]) {
+      const reason = await devUtils.assertMutationPathInsideCwd(root, `${typed}${leaf}`, "edit");
+      assert.ok(reason, `edit ${typed}${leaf} must be blocked (link ${JSON.stringify(link)})`);
+    }
+  }
+});
+
+test("developer: write/edit block escaping dangling links, symlinked parents and @-prefixed paths", async (t) => {
+  const base = makeTemp(t, "developer-pi11-sym-");
+  const outside = makeTemp(t, "developer-pi11-out-");
+  const root = path.join(base, "repo");
+  mkdirSync(root);
+  symlinkSync(outside, path.join(root, "esc"));
+  symlinkSync(path.join(outside, "not-there"), path.join(root, "dangling"));
+  // a/b/s -> ../../.. (the base dir); dangle -> ../../ESCAPED must resolve via real parent
+  mkdirSync(path.join(root, "a", "b"), { recursive: true });
+  symlinkSync("../../..", path.join(root, "a", "b", "s"));
+  symlinkSync("../../ESCAPED", path.join(root, "dangle"));
+  for (const tool of MUTATION_TOOLS) {
+    for (const p of [
+      "esc/missing/leaf.txt",
+      "dangling",
+      "dangling/child",
+      "@/etc/x",
+      "@~/x",
+      "a/b/s/repo/dangle",
+    ]) {
+      assert.ok(await devUtils.assertMutationPathInsideCwd(root, p, tool), `${tool} ${p}`);
+    }
+  }
+});
+
+for (const [extName, utils] of Object.entries({
+  developer: devUtils,
+  "test-runner": trUtils,
+})) {
+  test(`${extName}: resolveRunCwd accepts @scope and U+3000 dirs and falls back to legacy`, async (t) => {
+    const base = makeTemp(t, `${extName}-runcwd-`);
+    mkdirSync(path.join(base, "@scope"));
+    mkdirSync(path.join(base, "a\u3000b"));
+    mkdirSync(path.join(base, "legacy"));
+    assert.equal(await utils.resolveRunCwd(base, "@scope"), path.join(base, "@scope"));
+    assert.equal(await utils.resolveRunCwd(base, "a\u3000b"), path.join(base, "a\u3000b"));
+    assert.equal(await utils.resolveRunCwd(base, "@legacy"), path.join(base, "legacy"));
+    await assert.rejects(utils.resolveRunCwd(base, "@missing"), (error) =>
+      error.message.includes(path.join(base, "@missing")),
+    );
+  });
+}

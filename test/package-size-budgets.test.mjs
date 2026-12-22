@@ -51,7 +51,8 @@ async function readImageAttachment(relativePath) {
     2,
     `${relativePath} should return a text note and an image attachment`,
   );
-  assert.deepEqual(result.content[0], { type: "text", text: "Read image file [image/webp]" });
+  assert.equal(result.content[0].type, "text");
+  assert.match(result.content[0].text, /^Read image file .+ \[image\/webp\]$/);
   assert.equal(
     result.content[1].type,
     "image",

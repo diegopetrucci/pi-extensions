@@ -55,7 +55,7 @@ test("Pi 0.87.1 Meta and Radius ladders prefer their current frontier models", (
   for (const role of ["oracle", "contrarian"]) {
     const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
     assert.equal(firstCatalogMatchId("meta", preferences.meta), "muse-spark-1.3");
-    assert.equal(firstCatalogMatchId("radius", preferences.radius), "gpt-6.2-astra");
+    assert.equal(firstCatalogMatchId("radius", preferences.radius), "gpt-6.3-astra");
     assert.ok(preferences.radius.includes("kimi-k3"));
     assert.equal(preferences.radius.includes("gpt-5.4-mini"), false);
   }
@@ -364,6 +364,51 @@ test("Pi 1.10.0 GPT-6.3 Astra, GLM-5.4, Kimi K3.1 Pro and MiniMax M4 sit above t
   }
 });
 
+test("Pi 1.11.0 Opus/Sonnet 5.6 and GPT-6.3 Astra sit directly above their predecessors", () => {
+  const above = (list, top, below) => {
+    assert.ok(list.includes(top) && list.includes(below), `${top} / ${below} missing`);
+    assert.equal(
+      list.indexOf(top) + 1,
+      list.indexOf(below),
+      `${top} must directly precede ${below}`,
+    );
+  };
+  for (const role of ["oracle", "contrarian", "code-reviewer"]) {
+    const prefs = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    assert.equal(firstCatalogMatchId("anthropic", prefs.anthropic), "claude-opus-5-6");
+    above(prefs.anthropic, "claude-opus-5-6 ", "claude-opus-5-5 ");
+    above(prefs.opencode, "claude-opus-5-6 ", "claude-opus-5-5 ");
+    for (const provider of ["openrouter", "vercel-ai-gateway"]) {
+      above(prefs[provider], "anthropic/claude-opus-5.6 ", "anthropic/claude-opus-5.5 ");
+    }
+    for (const provider of ["anthropic", "vercel-ai-gateway"]) {
+      const sonnet = provider === "anthropic" ? "claude-sonnet-5-" : "anthropic/claude-sonnet-5.";
+      above(prefs[provider], `${sonnet}6 `, `${sonnet}5 `);
+    }
+    for (const provider of ["cloudflare-ai-gateway", "github-copilot", "radius"]) {
+      above(prefs[provider], "gpt-6.3-astra ", "gpt-6.2-astra ");
+      assert.match(
+        firstCatalogMatchId(provider, prefs[provider]) ?? "",
+        /^(?:claude-fable|gpt-6\.3-astra|claude-opus)/,
+      );
+    }
+    for (const prefix of ["global.", "us.", ""]) {
+      above(
+        prefs["amazon-bedrock"],
+        `${prefix}openai.gpt-6.3-astra `,
+        `${prefix}openai.gpt-6.2-astra `,
+      );
+    }
+    for (const list of Object.values(prefs)) {
+      assert.equal(
+        list.some((p) => /-batch|:batch/.test(p)),
+        false,
+        "batch ids stay unranked",
+      );
+    }
+  }
+});
+
 test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => {
   const expected = {
     fireworks: [
@@ -392,6 +437,7 @@ test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => 
       "grok-4.7",
     ],
     radius: [
+      "gpt-6.3-astra ",
       "gpt-6.2-astra ",
       "gpt-6-astra ",
       "gpt-6-astra",
@@ -428,9 +474,6 @@ test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => 
       "zai-org/GLM-5.3 ",
       "zai-org/GLM-5.3-Flash",
       "zai-org/GLM-5.2",
-      "Qwen/Qwen4-Max",
-      "Qwen/Qwen3.7-Max",
-      "Qwen/Qwen3.6-Plus",
       "MiniMaxAI/MiniMax-M3",
     ],
   };
@@ -502,7 +545,7 @@ test("Pi 1.4.0 Xiaomi preference ladders use the published 2.6 tiers in order", 
 
 const FRONTIER_CATALOG_CASES = [
   {
-    kind: "opus-5.5",
+    kind: "opus-5.6",
     providers: [
       "amazon-bedrock",
       "anthropic",
@@ -515,12 +558,12 @@ const FRONTIER_CATALOG_CASES = [
     catalogPattern: /claude-opus-5/i,
     expected: {
       "amazon-bedrock": /^(?:(?:global|au|eu|jp|us)\.)?anthropic\.claude-opus-5-5$/,
-      anthropic: "claude-opus-5-5",
+      anthropic: "claude-opus-5-6",
       "github-copilot": "claude-opus-5.5",
-      opencode: "claude-opus-5-5",
-      openrouter: "anthropic/claude-opus-5.5",
+      opencode: "claude-opus-5-6",
+      openrouter: "anthropic/claude-opus-5.6",
       radius: "claude-opus-5-5",
-      "vercel-ai-gateway": "anthropic/claude-opus-5.5",
+      "vercel-ai-gateway": "anthropic/claude-opus-5.6",
     },
     codeReviewerProviders: [
       "amazon-bedrock",
@@ -920,16 +963,16 @@ const CROSS_PROVIDER_ALIAS_CATALOG_CASES = [
     expected: /^(?:(?:global|au|eu|jp|us)\.)?anthropic\.claude-opus-5-5$/,
   },
   {
-    kind: "Opus 5.5",
+    kind: "Opus 5.6",
     provider: "openrouter",
     pattern: /claude-opus-5/i,
-    expected: "anthropic/claude-opus-5.5",
+    expected: "anthropic/claude-opus-5.6",
   },
   {
-    kind: "Opus 5.5",
+    kind: "Opus 5.6",
     provider: "vercel-ai-gateway",
     pattern: /claude-opus-5/i,
-    expected: "anthropic/claude-opus-5.5",
+    expected: "anthropic/claude-opus-5.6",
   },
   {
     kind: "GPT-6 frontier",

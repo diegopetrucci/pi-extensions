@@ -32,6 +32,46 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/glimpse/glimpseui.d.ts",
     destination: "extensions/annotate-last-message/glimpseui.d.ts",
   }),
+  Object.freeze({
+    source: "shared/pi-tool-paths/pi-tool-paths.ts",
+    destination: "extensions/agent-workflow-audit/pi-tool-paths.ts",
+  }),
+  Object.freeze({
+    source: "shared/pi-tool-paths/pi-tool-paths.ts",
+    destination: "extensions/code-reviewer/pi-tool-paths.ts",
+  }),
+  Object.freeze({
+    source: "shared/pi-tool-paths/pi-tool-paths.ts",
+    destination: "extensions/developer/pi-tool-paths.ts",
+  }),
+  Object.freeze({
+    source: "shared/pi-tool-paths/pi-tool-paths.ts",
+    destination: "extensions/diff-summarizer/pi-tool-paths.ts",
+  }),
+  Object.freeze({
+    source: "shared/pi-tool-paths/pi-tool-paths.ts",
+    destination: "extensions/librarian/pi-tool-paths.ts",
+  }),
+  Object.freeze({
+    source: "shared/pi-tool-paths/pi-tool-paths.ts",
+    destination: "extensions/permission-gate/pi-tool-paths.ts",
+  }),
+  Object.freeze({
+    source: "shared/pi-tool-paths/pi-tool-paths.ts",
+    destination: "extensions/repo-scout/pi-tool-paths.ts",
+  }),
+  Object.freeze({
+    source: "shared/pi-tool-paths/pi-tool-paths.ts",
+    destination: "extensions/test-runner/pi-tool-paths.ts",
+  }),
+  Object.freeze({
+    source: "shared/pi-tool-paths/pi-tool-paths.ts",
+    destination: "extensions/triage-comments/pi-tool-paths.ts",
+  }),
+  Object.freeze({
+    source: "shared/pi-tool-paths/pi-tool-paths.ts",
+    destination: "extensions/web-scout/pi-tool-paths.ts",
+  }),
 ]);
 
 function generatedHeader(source) {
