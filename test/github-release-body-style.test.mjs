@@ -15,9 +15,21 @@ function compareVersions(a, b) {
   return 0;
 }
 
+/** Strips HTML comments; the result never contains "<!--". */
+export function stripHtmlComments(text) {
+  let previous;
+  let result = text;
+  do {
+    previous = result;
+    result = result.replace(/<!--[\s\S]*?-->/g, "");
+  } while (result !== previous);
+  const open = result.indexOf("<!--");
+  return open === -1 ? result : result.slice(0, open);
+}
+
 /** Returns a list of style problems for a public GitHub release body. */
 export function checkReleaseBodyStyle(rawBody) {
-  const body = rawBody.replace(/<!--[\s\S]*?-->/g, "");
+  const body = stripHtmlComments(rawBody);
   const problems = [];
   const headings = [];
   let inFence = false;
@@ -64,8 +76,16 @@ test("checker rejects bad release bodies", () => {
   bad(goodBody.replace("Summary.", "## Highlights"), "summary prose");
   bad(goodBody.replace("Summary.", "<!-- Write summary. -->"), "summary prose");
   bad(goodBody.replace("Summary.", "<!-- Write summary. -->\n\n## Highlights"), "summary prose");
+  bad(goodBody.replace("Summary.", "<!-<!-- x -->- y -->"), "summary prose");
+  bad(goodBody.replace("Summary.", "<!-- summary"), "summary prose");
   bad(goodBody.replace("## Packages", "## Pkgs"), "## Packages");
   bad("Summary.\n\n## Install\n\nx\n\n## Highlights\n\n## Packages\n", "out-of-order");
+});
+
+test("stripHtmlComments never leaves a comment opener", () => {
+  for (const input of ["<!-<!-- x -->- y -->", "a <!-- b", "<!<!-- -->-- x -->", "<!--<!--"]) {
+    assert.ok(!stripHtmlComments(input).includes("<!--"), input);
+  }
 });
 
 test("current and newer release docs follow the public body style", () => {
