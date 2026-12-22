@@ -582,7 +582,7 @@ test("changed inputs cannot reuse stale managed document evidence or mutate mani
   );
   assert.match(
     checklist,
-    /## Agent-safe follow-up actions\n\n- \[ \] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- \[ \] tag the release outside this tool\n- \[ \] push the branch and tag outside this tool\n- \[ \] after tagging, run `npm run release:contributors -- --from v1\.0\.0 --to v1\.1\.0` and fix any missing credits before dispatching publish\.yml\n- \[ \] create the GitHub release outside this tool/,
+    /## Agent-safe follow-up actions\n\n- \[ \] run `npm run release:contributors -- --from v1\.0\.0 --to HEAD "docs\/github-release-v1\.1\.0\.md"` and fix any missing credits before committing and tagging\n- \[ \] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- \[ \] tag the release outside this tool\n- \[ \] push the branch and tag outside this tool\n- \[ \] after tagging, re-run `npm run release:contributors -- --from v1\.0\.0 --to v1\.1\.0 "docs\/github-release-v1\.1\.0\.md"` as final verification before dispatching publish\.yml\n- \[ \] create the GitHub release outside this tool/,
   );
   assert.match(
     checklist,
@@ -834,4 +834,23 @@ test("missing args print usage to stderr and exit 1", () => {
       }),
     (error) => error.status === 1 && /Usage: prepare-release/.test(error.stderr),
   );
+});
+
+test("publish checklist credit audit uses the body path under a custom docsDir", async (t) => {
+  const { root, input } = await fixture(t);
+  await json(path.join(root, "release.json"), { ...input, docsDir: "notes/rel" });
+  await prepareRelease({
+    cwd: root,
+    inputPath: "release.json",
+    write: true,
+    run: mockRunner(root, { local: changedHashes }),
+  });
+  const checklist = await readFile(
+    path.join(root, "notes/rel/publish-checklist-v1.1.0.md"),
+    "utf8",
+  );
+  const body = '"notes/rel/github-release-v1.1.0.md"';
+  assert.ok(checklist.includes(`--from v1.0.0 --to HEAD ${body}`));
+  assert.ok(checklist.includes(`--to v1.1.0 ${body}`));
+  assert.ok(checklist.indexOf("--to HEAD") < checklist.indexOf("commit release prep changes"));
 });

@@ -16,7 +16,8 @@ function compareVersions(a, b) {
 }
 
 /** Returns a list of style problems for a public GitHub release body. */
-export function checkReleaseBodyStyle(body) {
+export function checkReleaseBodyStyle(rawBody) {
+  const body = rawBody.replace(/<!--[\s\S]*?-->/g, "");
   const problems = [];
   const headings = [];
   let inFence = false;
@@ -61,6 +62,8 @@ test("checker rejects bad release bodies", () => {
   bad(`Summary.\n\n# v1.0.0\n\n${goodBody.slice(10)}`, "H1");
   bad(`${goodBody}\n## Included docs\n\n- x\n`, "Included docs");
   bad(goodBody.replace("Summary.", "## Highlights"), "summary prose");
+  bad(goodBody.replace("Summary.", "<!-- Write summary. -->"), "summary prose");
+  bad(goodBody.replace("Summary.", "<!-- Write summary. -->\n\n## Highlights"), "summary prose");
   bad(goodBody.replace("## Packages", "## Pkgs"), "## Packages");
   bad("Summary.\n\n## Install\n\nx\n\n## Highlights\n\n## Packages\n", "out-of-order");
 });

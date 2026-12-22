@@ -146,6 +146,41 @@ test("Cursor Agent co-author is non-human and needs no Contributors entry", asyn
   assert.equal(code, 0);
 });
 
+test("tool footers make no search calls and external emails are searched once", async () => {
+  let log = "";
+  for (let i = 0; i < 31; i++) {
+    log += `sha${i}\x1fcursoragent@cursor.com\x1fchange\n\nCo-authored-by: TLH <hi@thelastharness.com>\nCo-authored-by: Cursor Agent <cursoragent@cursor.com>\n\x1e`;
+  }
+  let searches = 0;
+  const makeRun = (extra) => async (file, args) => {
+    if (file === "git") return { code: 0, stdout: log + extra, stderr: "" };
+    const url = args[1] ?? args[0];
+    if (url.startsWith("search/users")) {
+      searches++;
+      return { code: 0, stdout: '{"items":[{"login":"dave"}]}', stderr: "" };
+    }
+    if (url.endsWith("/pulls")) return { code: 0, stdout: "[]", stderr: "" };
+    return {
+      code: 0,
+      stdout: JSON.stringify({ author: { login: "diegopetrucci" } }),
+      stderr: "",
+    };
+  };
+  let result = await collectContributors({
+    from: "a",
+    to: "b",
+    run: makeRun(""),
+  });
+  assert.equal(searches, 0);
+  assert.deepEqual([...result.contributors.keys()], ["diegopetrucci"]);
+  assert.deepEqual(result.unresolved, []);
+  const ext =
+    "x1\x1fo@x.com\x1fc\n\nCo-authored-by: D <Dave@ext.com>\n\x1ex2\x1fo@x.com\x1fc\n\nCo-authored-by: D <dave@ext.com>\n\x1e";
+  result = await collectContributors({ from: "a", to: "b", run: makeRun(ext) });
+  assert.equal(searches, 1);
+  assert.ok(result.contributors.has("dave"));
+});
+
 test("script source contains no private owner identifiers", async () => {
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(
