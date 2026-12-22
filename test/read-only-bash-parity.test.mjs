@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+const ROLES = [
+  {
+    name: "code-reviewer",
+    modulePath: "extensions/code-reviewer/index.ts",
+    roleLabel: "Code Reviewer bash",
+  },
+  {
+    name: "triage-comments",
+    modulePath: "extensions/triage-comments/index.ts",
+    roleLabel: "Triage bash",
+  },
+  {
+    name: "repo-scout",
+    modulePath: "extensions/repo-scout/index.ts",
+    roleLabel: "Repo scout bash",
+  },
+  {
+    name: "diff-summarizer",
+    modulePath: "extensions/diff-summarizer/index.ts",
+    roleLabel: "Diff summarizer bash",
+  },
+];
+
+// Historical drift cases: triage allowed `git remote show` while code-reviewer
+// blocked it before #178, and later copies missed grouped `gh` browser flags.
+const CORPUS = [
+  "git status --short",
+  "git branch --show-current",
+  "git branch --contains abc123def",
+  "git remote",
+  "git remote -v",
+  "git remote get-url origin",
+  "git remote show origin",
+  "git remote show -n origin",
+  "git checkout main",
+  "git blame --contents=.git/config src/index.ts",
+  "git diff --ext-diff",
+  "gh pr view 18",
+  "gh pr view 123 --web",
+  "gh repo view -w",
+  "gh pr view 123 -cw",
+  "gh pr view 123 -cw=true",
+  "gh repo view -wb",
+  "gh api repos/acme/widgets/pulls/18",
+  "gh api repos/o/r --cache 1h",
+  "gh api graphql",
+  "pwd -P",
+  "pwd src",
+  "git -C .. status",
+  "git diff | cat",
+  "echo hi",
+  "git status && rm -rf .",
+];
+
+async function loadGuard(modulePath) {
+  const moduleUrl = pathToFileURL(path.join(repoRoot, modulePath)).href;
+  const extensionModule = await import(moduleUrl);
+  return extensionModule.__test__;
+}
+
+function decision(reason) {
+  return reason === undefined ? "allow" : "block";
+}
+
+test("read-only bash guards share one allow/block policy across copied consumers", async () => {
+  const loaded = [];
+  for (const role of ROLES) {
+    loaded.push({ ...role, utils: await loadGuard(role.modulePath) });
+  }
+
+  for (const command of CORPUS) {
+    const decisions = loaded.map((role) => ({
+      name: role.name,
+      decision: decision(role.utils.getBlockedBashReason(command)),
+      reason: role.utils.getBlockedBashReason(command),
+    }));
+    const unique = new Set(decisions.map((entry) => entry.decision));
+    assert.equal(
+      unique.size,
+      1,
+      `${command} drifted across read-only bash guards: ${JSON.stringify(decisions)}`,
+    );
+  }
+});
+
+test("read-only bash guards keep role-specific block messages", async () => {
+  for (const role of ROLES) {
+    const { getBlockedBashReason } = await loadGuard(role.modulePath);
+    assert.match(getBlockedBashReason("git remote show origin") ?? "", new RegExp(role.roleLabel));
+    assert.match(getBlockedBashReason("gh pr view 123 -cw") ?? "", /gh --web/);
+  }
+});
+
+test("canonical read-only bash module matches each consumer on the shared corpus", async () => {
+  const canonical = await import(
+    pathToFileURL(path.join(repoRoot, "shared/read-only-bash/read-only-bash.ts")).href
+  );
+
+  for (const role of ROLES) {
+    const consumer = await loadGuard(role.modulePath);
+    const generated = canonical.createReadOnlyBash(role.roleLabel);
+    for (const command of CORPUS) {
+      assert.equal(
+        consumer.getBlockedBashReason(command),
+        generated.getBlockedBashReason(command),
+        `${role.name} drifted from the canonical guard for: ${command}`,
+      );
+    }
+  }
+});

@@ -144,6 +144,10 @@ export function __setCreateAgentSessionBehaviors(nextBehaviors) {
     path.resolve("extensions/code-reviewer/pi-tool-paths.ts"),
     path.join(path.dirname(compiledPath), "pi-tool-paths.ts"),
   );
+  await copyFile(
+    path.resolve("extensions/code-reviewer/read-only-bash.ts"),
+    path.join(path.dirname(compiledPath), "read-only-bash.ts"),
+  );
   const extensionModule = await import(`${pathToFileURL(compiledPath).href}?t=${Date.now()}`);
   const piModule = await import(
     `${pathToFileURL(path.join(packageDir, "index.js")).href}?t=${Date.now()}`

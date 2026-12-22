@@ -28,6 +28,10 @@ async function loadExtensionTestUtils(name) {
     path.resolve(`extensions/${name}/pi-tool-paths.ts`),
     path.join(dir, "pi-tool-paths.ts"),
   ).catch(() => undefined);
+  await copyFile(
+    path.resolve(`extensions/${name}/read-only-bash.ts`),
+    path.join(dir, "read-only-bash.ts"),
+  ).catch(() => undefined);
   return (await import(pathToFileURL(file).href)).__test__;
 }
 
