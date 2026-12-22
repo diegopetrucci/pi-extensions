@@ -186,7 +186,7 @@ function packageEvidence(ordered, versions) {
   return JSON.stringify(ordered.map((pkg) => [pkg.name, versions[pkg.name]]));
 }
 
-function scaffolds(version, ordered, versions) {
+function scaffolds(version, ordered, versions, previousVersion) {
   const packages = packageLines(ordered, versions);
   const marker = `<!-- prepare-release:packages ${packageEvidence(ordered, versions)} -->`;
   return new Map([
@@ -204,7 +204,7 @@ function scaffolds(version, ordered, versions) {
     ],
     [
       `publish-checklist-v${version}.md`,
-      `# Publish checklist — v${version}\n\n## Target package versions\n\n${ordered.map((pkg) => `- [ ] \`${pkg.name}@${versions[pkg.name]}\``).join("\n")}\n\n## Validation evidence\n\n- [ ] record completed checks here\n- [ ] replace changelog placeholders in each package CHANGELOG.md\n- [ ] confirm no staged files\n\n## Agent-safe follow-up actions\n\n- [ ] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- [ ] tag the release outside this tool\n- [ ] push the branch and tag outside this tool\n- [ ] create the GitHub release outside this tool\n\n## Authorized trusted OIDC release actions\n\n- [ ] with an explicit user release request, run \`scripts/publish-release.mjs v${version} --dry-run\` and review the exact tag, body, package, and tarball evidence\n- [ ] dispatch the trusted \`publish.yml\` workflow only when the authenticated GitHub identity is permitted, from verified \`main\`, with the exact release tag in both \`release_tag\` and \`confirmation\` fields\n- [ ] inspect the verified package plan and confirm the audited contributor evidence and exact public-body/package evidence before approval\n- [ ] approve the protected \`npm-release\` environment deployment only with an eligible authenticated GitHub identity; required reviewers and the \`main\` deployment-branch restriction remain enforced and must never be bypassed or disabled; because the repository has a single maintainer, \`npm-release\` has \`prevent_self_review\` off, so record which identity dispatched and which approved, and note any self-approval explicitly in the release checklist\n- [ ] if GitHub rejects the identity's dispatch or approval, escalate to an eligible human; never bypass or disable protection\n- [ ] let the workflow publish through npm OIDC only; never run local \`npm publish\` or use legacy npm token/OTP credentials\n- [ ] after verified workflow publication success, wait five minutes before post-publish registry/package-page or npm-install verification\n\n${marker}\n`,
+      `# Publish checklist — v${version}\n\n## Target package versions\n\n${ordered.map((pkg) => `- [ ] \`${pkg.name}@${versions[pkg.name]}\``).join("\n")}\n\n## Validation evidence\n\n- [ ] record completed checks here\n- [ ] replace changelog placeholders in each package CHANGELOG.md\n- [ ] confirm no staged files\n\n## Agent-safe follow-up actions\n\n- [ ] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- [ ] tag the release outside this tool\n- [ ] push the branch and tag outside this tool\n- [ ] after tagging, run \`npm run release:contributors -- --from v${previousVersion} --to v${version}\` and fix any missing credits before dispatching publish.yml\n- [ ] create the GitHub release outside this tool\n\n## Authorized trusted OIDC release actions\n\n- [ ] with an explicit user release request, run \`scripts/publish-release.mjs v${version} --dry-run\` and review the exact tag, body, package, and tarball evidence\n- [ ] dispatch the trusted \`publish.yml\` workflow only when the authenticated GitHub identity is permitted, from verified \`main\`, with the exact release tag in both \`release_tag\` and \`confirmation\` fields\n- [ ] inspect the verified package plan and confirm the audited contributor evidence and exact public-body/package evidence before approval\n- [ ] approve the protected \`npm-release\` environment deployment only with an eligible authenticated GitHub identity; required reviewers and the \`main\` deployment-branch restriction remain enforced and must never be bypassed or disabled; because the repository has a single maintainer, \`npm-release\` has \`prevent_self_review\` off, so record which identity dispatched and which approved, and note any self-approval explicitly in the release checklist\n- [ ] if GitHub rejects the identity's dispatch or approval, escalate to an eligible human; never bypass or disable protection\n- [ ] let the workflow publish through npm OIDC only; never run local \`npm publish\` or use legacy npm token/OTP credentials\n- [ ] after verified workflow publication success, wait five minutes before post-publish registry/package-page or npm-install verification\n\n${marker}\n`,
     ],
   ]);
 }
@@ -320,7 +320,14 @@ export async function prepareRelease({
   if (!releaseVersion || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(releaseVersion))
     throw new Error("Input needs an exact releaseVersion when the root package is unchanged");
   const docsDir = path.resolve(root, input.docsDir ?? "docs");
-  const scaffoldEntries = [...scaffolds(releaseVersion, selected, input.versions)];
+  const scaffoldEntries = [
+    ...scaffolds(
+      releaseVersion,
+      selected,
+      input.versions,
+      allPackages.find((pkg) => pkg.umbrella).manifest.version,
+    ),
+  ];
   const expectedEvidence = packageEvidence(selected, input.versions);
   const documentStatus = [];
   for (const [name] of scaffoldEntries) {
@@ -440,10 +447,36 @@ export async function prepareRelease({
   };
 }
 
+export const USAGE = `Usage: prepare-release --input <input.json> [--write]
+       prepare-release --help
+
+Deterministic release bookkeeping: dry-run by default, --write updates manifests,
+lockfile, changelogs, and release-document scaffolds. It never publishes.
+
+Input JSON (explicit path required):
+{
+  "releaseVersion": "0.1.58",
+  "versions": {
+    "@diegopetrucci/pi-extensions": "0.1.58",
+    "pi-dynamic-context-pruning": "0.1.2"
+  },
+  "fleetMarkers": {
+    "pi-dynamic-context-pruning": "0.80.6"
+  }
+}
+
+- versions: required; exact target version for every changed package. Unknown
+  package names and already-published versions are rejected.
+- releaseVersion: optional when the changed root package is selected (derived
+  from its target, or must equal it); required when the root is unchanged.
+- fleetMarkers: optional; only applied in --write mode.
+- docsDir: optional; release-document directory (default "docs").`;
+
 function parseArgs(argv) {
   let inputPath;
   let write = false;
   for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === "--help" || argv[index] === "-h") return { help: true };
     if (argv[index] === "--input") inputPath = argv[++index];
     else if (argv[index] === "--write") write = true;
     else throw new Error(`Unknown argument: ${argv[index]}`);
@@ -453,10 +486,20 @@ function parseArgs(argv) {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  prepareRelease(parseArgs(process.argv.slice(2)))
-    .then((summary) => console.log(`${JSON.stringify(summary, null, 2)}\n`))
-    .catch((error) => {
-      console.error(`prepare-release: ${error.message}`);
-      process.exitCode = 1;
-    });
+  let args;
+  try {
+    args = parseArgs(process.argv.slice(2));
+    if (!args.help && !args.inputPath) throw new Error("An explicit JSON input path is required");
+  } catch (error) {
+    console.error(`prepare-release: ${error.message}\n\n${USAGE}`);
+    process.exit(1);
+  }
+  if (args.help) console.log(USAGE);
+  else
+    prepareRelease(args)
+      .then((summary) => console.log(`${JSON.stringify(summary, null, 2)}\n`))
+      .catch((error) => {
+        console.error(`prepare-release: ${error.message}`);
+        process.exitCode = 1;
+      });
 }

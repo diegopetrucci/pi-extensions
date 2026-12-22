@@ -1,0 +1,199 @@
+#!/usr/bin/env node
+import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+export const REPO = "diegopetrucci/pi-extensions";
+export const OWNER_LOGINS = ["diegopetrucci"];
+// TLH tool attribution footer address; a non-human co-author with no GitHub login.
+export const TLH_TOOL_EMAIL = "hi@thelastharness.com";
+export const CURSOR_AGENT_EMAIL = "cursoragent@cursor.com";
+const IGNORED_EMAILS = new Set([TLH_TOOL_EMAIL, CURSOR_AGENT_EMAIL]);
+const BOT_NAMES = new Set([
+  "dependabot",
+  "github-actions",
+  "copilot",
+  "renovate",
+  "web-flow",
+  "cursoragent",
+]);
+
+async function defaultRun(file, args) {
+  try {
+    const { stdout } = await execFileAsync(file, args, {
+      encoding: "utf8",
+      maxBuffer: 20 * 1024 * 1024,
+    });
+    return { code: 0, stdout, stderr: "" };
+  } catch (error) {
+    return {
+      code: error.code ?? 1,
+      stdout: error.stdout ?? "",
+      stderr: error.stderr ?? String(error),
+    };
+  }
+}
+
+export function isExcludedLogin(login) {
+  const lower = login.toLowerCase();
+  return lower.endsWith("[bot]") || BOT_NAMES.has(lower) || OWNER_LOGINS.includes(lower);
+}
+
+/** Parses `git log --format=%H%x1f%ae%x1f%B%x1e` output. */
+export function parseCommits(output) {
+  return output
+    .split("\x1e")
+    .map((record) => record.trim())
+    .filter(Boolean)
+    .map((record) => {
+      const [sha, email, ...rest] = record.split("\x1f");
+      const body = rest.join("\x1f");
+      const coAuthors = [...body.matchAll(/^Co-authored-by:\s*.*?<([^>]+)>\s*$/gim)].map(
+        (match) => match[1],
+      );
+      return { sha, email, coAuthors };
+    });
+}
+
+export function loginFromNoreplyEmail(email) {
+  const match = /^(?:\d+\+)?([^@+]+)@users\.noreply\.github\.com$/i.exec(email);
+  return match ? match[1] : undefined;
+}
+
+/** Returns the lines of the "## Contributors" section, or undefined if absent. */
+export function extractContributorsSection(markdown) {
+  const lines = markdown.replaceAll("\r\n", "\n").split("\n");
+  const start = lines.findIndex((line) => /^## Contributors\s*$/.test(line));
+  if (start === -1) return undefined;
+  const end = lines.findIndex((line, index) => index > start && /^## /.test(line));
+  return lines.slice(start + 1, end === -1 ? undefined : end);
+}
+
+/**
+ * @param contributors Map<login, string[]> of external-candidate logins to evidence (ignored if excluded)
+ * @param markdown release body
+ * @returns array of error strings (empty when OK)
+ */
+export function checkContributors(contributors, markdown) {
+  const external = [...contributors.keys()].filter((login) => !isExcludedLogin(login)).sort();
+  const section = extractContributorsSection(markdown);
+  const errors = [];
+  if (external.length === 0) {
+    if (section !== undefined)
+      errors.push("## Contributors section exists but there are no external contributors");
+    return errors;
+  }
+  if (section === undefined) {
+    return [`Missing ## Contributors section for: ${external.map((l) => `@${l}`).join(", ")}`];
+  }
+  const bullets = section.filter((line) => /^\s*[-*]\s/.test(line));
+  for (const login of external) {
+    const profile = `](https://github.com/${login})`;
+    const bullet = bullets.find((line) => line.toLowerCase().includes(profile.toLowerCase()));
+    if (!bullet) {
+      errors.push(`@${login} is not linked as https://github.com/${login} in ## Contributors`);
+    } else if (
+      !new RegExp(`https://github\\.com/${REPO}/(?:pull/\\d+|commit/[0-9a-f]{7,40})`, "i").test(
+        bullet,
+      )
+    ) {
+      errors.push(`@${login} has no pull request or commit link in ## Contributors`);
+    }
+  }
+  return errors;
+}
+
+async function ghJson(run, args) {
+  const result = await run("gh", ["api", ...args]);
+  if (result.code !== 0) throw new Error(`gh api ${args[0]} failed: ${result.stderr.trim()}`);
+  return JSON.parse(result.stdout);
+}
+
+async function loginForEmail(run, email) {
+  const noreply = loginFromNoreplyEmail(email);
+  if (noreply) return noreply;
+  const found = await ghJson(run, [`search/users?q=${encodeURIComponent(`${email} in:email`)}`]);
+  return found.items?.length === 1 ? found.items[0].login : undefined;
+}
+
+/** Collects Map<login, evidence[]> plus emails that could not be mapped to a login. */
+export async function collectContributors({ from, to, run = defaultRun }) {
+  const log = await run("git", ["log", "--format=%H%x1f%ae%x1f%B%x1e", `${from}..${to}`]);
+  if (log.code !== 0) throw new Error(`git log failed: ${log.stderr.trim()}`);
+  const contributors = new Map();
+  const unresolved = new Set();
+  const add = (login, evidence) => {
+    contributors.set(login, [...(contributors.get(login) ?? []), evidence]);
+  };
+  const commits = parseCommits(log.stdout);
+  // Emails of range commit authors whose resolved login is the owner; derived, never hardcoded.
+  const ownerEmails = new Set();
+  for (const commit of commits) {
+    const detail = await ghJson(run, [`repos/${REPO}/commits/${commit.sha}`]);
+    let author = detail.author?.login;
+    if (!author) author = await loginForEmail(run, commit.email);
+    if (author) {
+      add(author, `commit ${commit.sha}`);
+      if (OWNER_LOGINS.includes(author.toLowerCase())) ownerEmails.add(commit.email.toLowerCase());
+    } else unresolved.add(commit.email);
+    const prs = await ghJson(run, [`repos/${REPO}/commits/${commit.sha}/pulls`]);
+    for (const pr of prs) {
+      if (pr.merged_at && pr.user?.login) add(pr.user.login, `PR #${pr.number}`);
+    }
+  }
+  for (const commit of commits) {
+    for (const email of commit.coAuthors) {
+      if (ownerEmails.has(email.toLowerCase())) continue;
+      const login = await loginForEmail(run, email);
+      if (login) add(login, `co-author of ${commit.sha}`);
+      else unresolved.add(email);
+    }
+  }
+  for (const email of [...unresolved]) {
+    if (ownerEmails.has(email.toLowerCase())) unresolved.delete(email);
+    if (IGNORED_EMAILS.has(email.toLowerCase()) || /\[bot\]@|^noreply@github\.com$/i.test(email))
+      unresolved.delete(email);
+  }
+  return { contributors, unresolved: [...unresolved].sort() };
+}
+
+export async function main(argv = process.argv.slice(2), { run = defaultRun, log = console } = {}) {
+  const get = (flag) => {
+    const index = argv.indexOf(flag);
+    return index === -1 ? undefined : argv[index + 1];
+  };
+  const from = get("--from");
+  const to = get("--to");
+  if (!from || !to)
+    throw new Error("Usage: check-release-contributors --from <prev-tag> --to <tag> [file]");
+  const file =
+    argv.find((arg, i) => !arg.startsWith("--") && !["--from", "--to"].includes(argv[i - 1])) ??
+    `docs/github-release-${to}.md`;
+  const markdown = await readFile(file, "utf8");
+  const { contributors, unresolved } = await collectContributors({
+    from,
+    to,
+    run,
+  });
+  const errors = checkContributors(contributors, markdown);
+  for (const email of unresolved)
+    errors.push(`Could not map ${email} to a GitHub login; verify manually`);
+  if (errors.length > 0) {
+    for (const error of errors) log.error(`✗ ${error}`);
+    return 1;
+  }
+  log.log(`Contributor credits OK for ${from}..${to}`);
+  return 0;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().then(
+    (code) => process.exit(code),
+    (error) => {
+      console.error(error.message);
+      process.exit(1);
+    },
+  );
+}

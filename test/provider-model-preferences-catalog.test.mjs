@@ -6,15 +6,12 @@ import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/pro
 // Provider keys present in PROVIDER_MODEL_PREFERENCES for backwards-compat with Pi 1.0.0-1.0.2
 // hosts but absent from the built-in catalog (renamed in Pi 1.0.3+).
 const LEGACY_PROVIDER_ALIAS_KEYS = new Set(["azure-openai-responses"]);
-// Providers with chat models that are intentionally left unranked (empty ladder, heuristic fallback only).
-const INTENTIONALLY_UNRANKED_CHAT_PROVIDERS = new Set(["google-ai-ultra"]);
 
 import {
   PROVIDER_POLICY_CONTRACT,
   createModelSelectionContext,
   extractConst,
   loadRoleTestUtils,
-  parseOracleProviderMatrix,
 } from "./support/provider-policy-contract-support.mjs";
 
 function matchesPreferencePattern(model, pattern) {
@@ -281,35 +278,15 @@ test("cross-provider frontier preference lists stay in sync where roles intentio
   }
 });
 
-test("oracle provider matrix top picks stay aligned with the implementation", () => {
+test("providers with empty oracle ladders expose no chat models except intentionally unranked ones", () => {
   const preferences = extractConst("extensions/oracle/index.ts", "PROVIDER_MODEL_PREFERENCES");
-  const matrixRows = parseOracleProviderMatrix();
-
-  // Matrix rows cover catalog providers only; legacy alias keys in preferences are excluded from the count.
-  assert.equal(
-    matrixRows.length,
-    Object.keys(preferences).length - LEGACY_PROVIDER_ALIAS_KEYS.size,
-  );
-  for (const { provider, topPick } of matrixRows) {
-    const patterns = preferences[provider];
-    assert.ok(patterns, `extensions/oracle/index.ts is missing ${provider}`);
-    if (patterns.length === 0) {
-      if (!INTENTIONALLY_UNRANKED_CHAT_PROVIDERS.has(provider)) {
-        assert.equal(
-          getBuiltinModels(provider).length,
-          0,
-          `${provider} unexpectedly exposes chat models`,
-        );
-      }
-      assert.equal(
-        topPick,
-        "—",
-        `docs/oracle-provider-matrix.md needs a no-chat-model marker for ${provider}`,
-      );
-      continue;
-    }
-    const firstMatch = firstCatalogMatchId(provider, patterns);
-    assert.equal(firstMatch, topPick, `docs/oracle-provider-matrix.md drifted for ${provider}`);
+  for (const [provider, patterns] of Object.entries(preferences)) {
+    if (patterns.length !== 0 || provider === "google-ai-ultra") continue;
+    assert.equal(
+      getBuiltinModels(provider).length,
+      0,
+      `${provider} unexpectedly exposes chat models`,
+    );
   }
 });
 

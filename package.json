@@ -22,7 +22,8 @@
     "sync:shared:check": "node scripts/sync-shared.mjs --check",
     "test": "node --test test/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json",
-    "prepare-release": "node scripts/prepare-release.mjs"
+    "prepare-release": "node scripts/prepare-release.mjs",
+    "release:contributors": "node scripts/check-release-contributors.mjs"
   },
   "files": [
     "extensions",
