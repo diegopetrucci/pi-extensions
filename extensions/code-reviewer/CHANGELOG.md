@@ -2,6 +2,14 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.26] - 2026-12-22
+
+- Refreshed the model ladders for Pi 1.11.0: Claude Opus 5.6 ranks directly above Opus 5.5 on `anthropic`, `opencode`, `openrouter` and `vercel-ai-gateway`, and Sonnet 5.6 above Sonnet 5.5 on `anthropic` and `vercel-ai-gateway`. Both are also ranked in the generic fallback list. Opus 5.6 is now the top pick on `anthropic` and `vercel-ai-gateway`.
+- GPT-6.3 Astra now ranks above GPT-6.2 Astra on `amazon-bedrock`, `cloudflare-ai-gateway`, `github-copilot` and `radius`, and is now the top pick on `github-copilot` and `radius`. The unanchored `gpt-5` and `o3` `openai` entries are removed.
+- Model ids removed from Pi's catalog are dropped from the ladders.
+- Read-only path guards now handle Pi 1.11's path reading: Pi 1.11 reads paths as written, without stripping a leading `@` or mapping Unicode spaces, and also tries spelling variants. The guards check both the Pi 1.11 and older Pi interpretations and block the read if either leaves the checkout. Symlinks are resolved the way the filesystem follows them.
+- Fixed reads being blocked in checkouts whose path contains an apostrophe. Tests now cover checkouts named `Bob's repo`, `café` and `x AM.y`.
+
 ## [0.1.25] - 2026-12-19
 
 - Requires Node.js `>=22.19.0 <26 || >=26.15.1`: Node 22.19+ and below 26 remain supported, while Node 26 must be 26.15.1 or later because earlier Node 26 releases have a critical JSON parser vulnerability. Users on Node 26 should update Node and fully restart Pi (`/reload` keeps the existing process's Node version).
