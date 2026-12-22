@@ -60,6 +60,10 @@ async function loadExtension(relativeSource) {
     path.join(path.dirname(sourcePath), "pi-tool-paths.ts"),
     path.join(dir, "pi-tool-paths.ts"),
   ).catch(() => undefined);
+  await copyFile(
+    path.join(path.dirname(sourcePath), "read-only-bash.ts"),
+    path.join(dir, "read-only-bash.ts"),
+  ).catch(() => undefined);
   const mod = await import(pathToFileURL(mjs).href);
   moduleCache.set(relativeSource, mod);
   return mod;

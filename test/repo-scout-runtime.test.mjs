@@ -26,6 +26,10 @@ async function loadRuntime() {
     path.resolve("extensions/repo-scout/pi-tool-paths.ts"),
     path.join(path.dirname(compiledPath), "pi-tool-paths.ts"),
   );
+  await copyFile(
+    path.resolve("extensions/repo-scout/read-only-bash.ts"),
+    path.join(path.dirname(compiledPath), "read-only-bash.ts"),
+  );
   runtime = await import(pathToFileURL(compiledPath).href);
   return runtime;
 }
