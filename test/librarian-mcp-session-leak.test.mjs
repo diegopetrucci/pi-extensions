@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -8,6 +8,7 @@ import test from "node:test";
 import ts from "typescript";
 
 import { createExtensionHarness } from "./extension-test-helpers.mjs";
+import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -61,7 +62,8 @@ export async function createAgentSession(options) {
     "utf8",
   );
 
-  const source = await readFile(path.join(repoRoot, "extensions/librarian/index.ts"), "utf8");
+  const sourcePath = path.join(repoRoot, "extensions/librarian/index.ts");
+  const source = await readFile(sourcePath, "utf8");
   const compiled = ts
     .transpileModule(source, {
       compilerOptions: {
@@ -75,10 +77,7 @@ export async function createAgentSession(options) {
     );
   const compiledPath = path.join(root, "librarian.mjs");
   await writeFile(compiledPath, compiled, "utf8");
-  await copyFile(
-    path.resolve("extensions/librarian/pi-tool-paths.ts"),
-    path.join(path.dirname(compiledPath), "pi-tool-paths.ts"),
-  );
+  await copyExtensionSiblingRuntimeFiles(sourcePath, path.dirname(compiledPath));
 
   const [librarian, sessionMock] = await Promise.all([
     import(pathToFileURL(compiledPath).href),

@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import ts from "typescript";
+import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
 import { accumulateAssistantMessages } from "./support/usage-accumulator.mjs";
 
 let tempDir;
@@ -24,14 +25,7 @@ async function loadRuntime() {
   tempDir = await mkdtemp(path.join(path.resolve("test"), ".tmp-code-reviewer-"));
   const compiledPath = path.join(tempDir, "index.mjs");
   await writeFile(compiledPath, compiled, "utf8");
-  await copyFile(
-    path.resolve("extensions/code-reviewer/pi-tool-paths.ts"),
-    path.join(path.dirname(compiledPath), "pi-tool-paths.ts"),
-  );
-  await copyFile(
-    path.resolve("extensions/code-reviewer/read-only-bash.ts"),
-    path.join(path.dirname(compiledPath), "read-only-bash.ts"),
-  );
+  await copyExtensionSiblingRuntimeFiles(sourcePath, path.dirname(compiledPath));
   runtime = await import(pathToFileURL(compiledPath).href);
   return runtime;
 }

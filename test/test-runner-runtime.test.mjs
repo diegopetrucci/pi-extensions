@@ -1,17 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import ts from "typescript";
+import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
 
 let tempDir;
 let runtime;
 
 async function loadRuntime() {
   if (runtime) return runtime;
-  const source = await readFile(path.resolve("extensions/test-runner/index.ts"), "utf8");
+  const sourcePath = path.resolve("extensions/test-runner/index.ts");
+  const source = await readFile(sourcePath, "utf8");
   const compiled = ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.ES2022,
@@ -21,10 +23,7 @@ async function loadRuntime() {
   tempDir = await mkdtemp(path.join(path.resolve("test"), ".tmp-test-runner-"));
   const compiledPath = path.join(tempDir, "index.mjs");
   await writeFile(compiledPath, compiled, "utf8");
-  await copyFile(
-    path.resolve("extensions/test-runner/pi-tool-paths.ts"),
-    path.join(tempDir, "pi-tool-paths.ts"),
-  );
+  await copyExtensionSiblingRuntimeFiles(sourcePath, tempDir);
   runtime = await import(pathToFileURL(compiledPath).href);
   return runtime;
 }
