@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
@@ -8,6 +8,7 @@ import ts from "typescript";
 
 import { accumulateAssistantMessages } from "./support/usage-accumulator.mjs";
 import { loadRoleTestUtils } from "./support/provider-policy-contract-support.mjs";
+import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
 
 const tempDirs = [];
 
@@ -16,7 +17,8 @@ test.after(async () => {
 });
 
 async function loadExtensionTestUtils(name) {
-  const source = await readFile(path.resolve(`extensions/${name}/index.ts`), "utf8");
+  const sourcePath = path.resolve(`extensions/${name}/index.ts`);
+  const source = await readFile(sourcePath, "utf8");
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -24,14 +26,7 @@ async function loadExtensionTestUtils(name) {
   tempDirs.push(dir);
   const file = path.join(dir, "index.mjs");
   await writeFile(file, compiled, "utf8");
-  await copyFile(
-    path.resolve(`extensions/${name}/pi-tool-paths.ts`),
-    path.join(dir, "pi-tool-paths.ts"),
-  ).catch(() => undefined);
-  await copyFile(
-    path.resolve(`extensions/${name}/read-only-bash.ts`),
-    path.join(dir, "read-only-bash.ts"),
-  ).catch(() => undefined);
+  await copyExtensionSiblingRuntimeFiles(sourcePath, dir);
   return (await import(pathToFileURL(file).href)).__test__;
 }
 

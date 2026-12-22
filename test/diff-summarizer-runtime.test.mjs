@@ -1,18 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import ts from "typescript";
+import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
 
 let tempDir;
 let runtime;
 
 async function loadRuntime() {
   if (runtime) return runtime;
-  const source = await readFile(path.resolve("extensions/diff-summarizer/index.ts"), "utf8");
+  const sourcePath = path.resolve("extensions/diff-summarizer/index.ts");
+  const source = await readFile(sourcePath, "utf8");
   const compiled = ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.ES2022,
@@ -22,14 +24,7 @@ async function loadRuntime() {
   tempDir = await mkdtemp(path.join(path.resolve("test"), ".tmp-diff-summarizer-"));
   const compiledPath = path.join(tempDir, "index.mjs");
   await writeFile(compiledPath, compiled, "utf8");
-  await copyFile(
-    path.resolve("extensions/diff-summarizer/pi-tool-paths.ts"),
-    path.join(path.dirname(compiledPath), "pi-tool-paths.ts"),
-  );
-  await copyFile(
-    path.resolve("extensions/diff-summarizer/read-only-bash.ts"),
-    path.join(path.dirname(compiledPath), "read-only-bash.ts"),
-  );
+  await copyExtensionSiblingRuntimeFiles(sourcePath, path.dirname(compiledPath));
   runtime = await import(pathToFileURL(compiledPath).href);
   return runtime;
 }
