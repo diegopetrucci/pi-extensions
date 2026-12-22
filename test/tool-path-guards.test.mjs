@@ -1007,11 +1007,10 @@ for (const [extName, utils] of Object.entries({
     const base = makeTemp(t, `${extName}-runcwd-`);
     mkdirSync(path.join(base, "@scope"));
     mkdirSync(path.join(base, "a\u3000b"));
-    mkdirSync(path.join(base, "a b"));
     mkdirSync(path.join(base, "legacy"));
     assert.equal(await utils.resolveRunCwd(base, "@scope"), path.join(base, "@scope"));
     assert.equal(await utils.resolveRunCwd(base, "a\u3000b"), path.join(base, "a\u3000b"));
-    // As written wins over legacy; missing as-written falls back to the legacy result.
+    // Missing as-written falls back to the legacy result.
     assert.equal(await utils.resolveRunCwd(base, "@legacy"), path.join(base, "legacy"));
     await assert.rejects(utils.resolveRunCwd(base, "@missing"), (error) =>
       error.message.includes(path.join(base, "@missing")),
@@ -1091,6 +1090,57 @@ test("developer: write/edit block escaping dangling links, symlinked parents and
   }
 });
 
+test("developer: write/edit block the CodeRabbit alias/link -> ../pivot/../new.txt escape", async (t) => {
+  const base = makeTemp(t, "developer-pi11-pivot-");
+  const root = path.join(base, "repo");
+  mkdirSync(path.join(root, "deep"), { recursive: true });
+  mkdirSync(path.join(base, "outside", "deep"), { recursive: true });
+  symlinkSync("deep", path.join(root, "alias"));
+  symlinkSync("../pivot/../new.txt", path.join(root, "deep", "link"));
+  symlinkSync("../outside/deep", path.join(root, "pivot"));
+  for (const tool of MUTATION_TOOLS) {
+    const reason = await devUtils.assertMutationPathInsideCwd(root, "alias/link", tool);
+    assert.match(String(reason), /limited to the local checkout/, tool);
+  }
+});
+
+test("developer: write/edit block a link whose target has `..` after a missing component", async (t) => {
+  const base = makeTemp(t, "developer-pi11-missing-dotdot-");
+  const root = path.join(base, "repo");
+  mkdirSync(root);
+  mkdirSync(path.join(base, "outside"));
+  symlinkSync("missing/../pivot/f.txt", path.join(root, "L"));
+  symlinkSync("../outside", path.join(root, "pivot"));
+  for (const tool of MUTATION_TOOLS) {
+    const reason = await devUtils.assertMutationPathInsideCwd(root, "L", tool);
+    assert.match(String(reason), /limited to|could not be resolved safely/, tool);
+  }
+});
+
+test("developer: write/edit allow internal symlink traversal to a missing file", async (t) => {
+  const root = path.join(makeTemp(t, "developer-pi11-internal-"), "repo");
+  mkdirSync(path.join(root, "real"), { recursive: true });
+  symlinkSync("real", path.join(root, "alias"));
+  for (const tool of MUTATION_TOOLS) {
+    for (const p of ["alias/missing.txt", "alias/sub/missing.txt"]) {
+      assert.equal(await devUtils.assertMutationPathInsideCwd(root, p, tool), undefined, p);
+    }
+  }
+});
+
+test("developer: write/edit block symlink loops as unresolvable", async (t) => {
+  const root = path.join(makeTemp(t, "developer-pi11-loop-"), "repo");
+  mkdirSync(root, { recursive: true });
+  symlinkSync("loop2", path.join(root, "loop1"));
+  symlinkSync("loop1", path.join(root, "loop2"));
+  for (const tool of MUTATION_TOOLS) {
+    for (const p of ["loop1", "loop1/x.txt"]) {
+      const reason = await devUtils.assertMutationPathInsideCwd(root, p, tool);
+      assert.match(String(reason), /could not be resolved safely/, `${tool} ${p}`);
+    }
+  }
+});
+
 for (const [extName, utils] of Object.entries({
   developer: devUtils,
   "test-runner": trUtils,
@@ -1106,5 +1156,27 @@ for (const [extName, utils] of Object.entries({
     await assert.rejects(utils.resolveRunCwd(base, "@missing"), (error) =>
       error.message.includes(path.join(base, "@missing")),
     );
+  });
+}
+
+for (const [extName, utils] of Object.entries({
+  developer: devUtils,
+  "test-runner": trUtils,
+  "diff-summarizer": drsUtils,
+  "repo-scout": rsUtils,
+  "web-scout": wsUtils,
+})) {
+  test(`${extName}: resolveRunCwd rejects an ambiguous cwd as Invalid parameters`, async (t) => {
+    const base = makeTemp(t, `${extName}-ambiguous-`);
+    mkdirSync(path.join(base, "@scope"));
+    mkdirSync(path.join(base, "scope"));
+    await assert.rejects(
+      utils.resolveRunCwd(base, "@scope"),
+      /^Error: Invalid parameters: cwd "@scope" is ambiguous: it matches .*@scope, .*scope; refusing to guess$/,
+    );
+    // A symlink to the same directory is not ambiguous.
+    mkdirSync(path.join(base, "real"));
+    symlinkSync("real", path.join(base, "@real"));
+    assert.equal(await utils.resolveRunCwd(base, "@real"), path.join(base, "@real"));
   });
 }

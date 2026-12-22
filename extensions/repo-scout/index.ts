@@ -1301,7 +1301,14 @@ async function resolveRunCwd(baseCwd: string, requested: unknown): Promise<strin
   if (requested === undefined) return base;
   if (typeof requested !== "string" || !requested.trim())
     throw new Error("Invalid parameters: expected cwd to be a non-empty string when provided.");
-  const resolved = await resolveExistingDirectory(requested, base);
+  let resolved: string | undefined;
+  try {
+    resolved = await resolveExistingDirectory(requested, base);
+  } catch (error) {
+    throw new Error(
+      `Invalid parameters: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
   if (!resolved) {
     let shown = requested;
     try {
