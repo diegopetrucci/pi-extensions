@@ -72,6 +72,22 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/pi-tool-paths/pi-tool-paths.ts",
     destination: "extensions/web-scout/pi-tool-paths.ts",
   }),
+  Object.freeze({
+    source: "shared/read-only-bash/read-only-bash.ts",
+    destination: "extensions/code-reviewer/read-only-bash.ts",
+  }),
+  Object.freeze({
+    source: "shared/read-only-bash/read-only-bash.ts",
+    destination: "extensions/diff-summarizer/read-only-bash.ts",
+  }),
+  Object.freeze({
+    source: "shared/read-only-bash/read-only-bash.ts",
+    destination: "extensions/repo-scout/read-only-bash.ts",
+  }),
+  Object.freeze({
+    source: "shared/read-only-bash/read-only-bash.ts",
+    destination: "extensions/triage-comments/read-only-bash.ts",
+  }),
 ]);
 
 function generatedHeader(source) {

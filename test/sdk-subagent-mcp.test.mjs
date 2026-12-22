@@ -20,7 +20,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +28,8 @@ import { realpathSync } from "node:fs";
 import test from "node:test";
 
 import ts from "typescript";
+
+import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -56,10 +58,7 @@ async function loadExtension(relativeSource) {
   compiledDirs.push(dir);
   const mjs = path.join(dir, "index.mjs");
   await writeFile(mjs, compiled, "utf8");
-  await copyFile(
-    path.join(path.dirname(sourcePath), "pi-tool-paths.ts"),
-    path.join(dir, "pi-tool-paths.ts"),
-  ).catch(() => undefined);
+  await copyExtensionSiblingRuntimeFiles(sourcePath, dir);
   const mod = await import(pathToFileURL(mjs).href);
   moduleCache.set(relativeSource, mod);
   return mod;
