@@ -58,6 +58,27 @@ function calleeName(node) {
   return null;
 }
 
+function propertyNameText(name) {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text;
+  return null;
+}
+
+function optionsHaveTimeout(node) {
+  if (!node) return false;
+  if (ts.isParenthesizedExpression(node)) return optionsHaveTimeout(node.expression);
+  if (ts.isConditionalExpression(node)) {
+    return optionsHaveTimeout(node.whenTrue) && optionsHaveTimeout(node.whenFalse);
+  }
+  if (!ts.isObjectLiteralExpression(node)) return false;
+
+  return node.properties.some((property) => {
+    if (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) {
+      return propertyNameText(property.name) === "timeout";
+    }
+    return false;
+  });
+}
+
 export function findHelperCommandsMissingTimeout(filePath, sourceText) {
   const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ES2022, true);
   const aliases = collectHelperAliases(sourceFile);
@@ -67,16 +88,13 @@ export function findHelperCommandsMissingTimeout(filePath, sourceText) {
     if (ts.isCallExpression(node)) {
       const name = calleeName(node);
       const isHelper = isPiExecCall(node) || (name !== null && aliases.has(name));
-      if (isHelper) {
-        const callText = node.getText(sourceFile);
-        if (!/\btimeout\b/.test(callText)) {
-          const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-          missing.push({
-            filePath,
-            line: line + 1,
-            call: callText.replace(/\s+/g, " ").slice(0, 160),
-          });
-        }
+      if (isHelper && !optionsHaveTimeout(node.arguments[2])) {
+        const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+        missing.push({
+          filePath,
+          line: line + 1,
+          call: node.getText(sourceFile).replace(/\s+/g, " ").slice(0, 160),
+        });
       }
     }
     ts.forEachChild(node, visit);

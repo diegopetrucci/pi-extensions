@@ -55,7 +55,8 @@ test("timeout scanner catches helper calls that omit timeout", () => {
       await pi.exec("git", ["status", "--porcelain"]);
       execFile(command, args, (error) => resolve(!error));
       spawnSync(command, args, options);
+      execFile("tool", args, (error) => console.error("timeout", error));
     `,
   );
-  assert.equal(missing.length, 3);
+  assert.equal(missing.length, 4);
 });
