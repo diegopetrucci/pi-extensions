@@ -39,7 +39,56 @@ async function loadConsumerBuilders() {
 }
 
 function stripComments(sourceText) {
-  return sourceText.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  let stripped = "";
+  let index = 0;
+  let quote = null;
+  while (index < sourceText.length) {
+    const char = sourceText[index];
+    const next = sourceText[index + 1];
+    if (quote) {
+      stripped += char;
+      if (char === "\\" && index + 1 < sourceText.length) {
+        stripped += sourceText[index + 1];
+        index += 2;
+        continue;
+      }
+      if (char === quote) quote = null;
+      index += 1;
+      continue;
+    }
+    if (char === "'" || char === '"' || char === "`") {
+      quote = char;
+      stripped += char;
+      index += 1;
+      continue;
+    }
+    if (char === "/" && next === "/") {
+      while (index < sourceText.length && sourceText[index] !== "\n") {
+        stripped += " ";
+        index += 1;
+      }
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      stripped += "  ";
+      index += 2;
+      while (
+        index < sourceText.length &&
+        !(sourceText[index] === "*" && sourceText[index + 1] === "/")
+      ) {
+        stripped += sourceText[index] === "\n" ? "\n" : " ";
+        index += 1;
+      }
+      if (index < sourceText.length) {
+        stripped += "  ";
+        index += 2;
+      }
+      continue;
+    }
+    stripped += char;
+    index += 1;
+  }
+  return stripped;
 }
 
 function findCmdStartOpeners(relativePath, sourceText) {
@@ -159,5 +208,30 @@ test("cmd /c start scanner catches the pre-#261 context-inspector opener", () =>
       "/** `cmd /c start` would let metacharacters through. */\nexport const ok = true;\n",
     ),
     [],
+  );
+  assert.deepEqual(
+    findCmdStartOpeners(
+      "extensions/context-inspector/index.ts",
+      [
+        'const pattern = "reports/*.html";',
+        'await pi.exec("cmd", ["/c", "start", "", url]);',
+        "/* Next section */",
+      ].join("\n"),
+    ),
+    ["extensions/context-inspector/index.ts:2"],
+  );
+  assert.deepEqual(
+    findCmdStartOpeners(
+      "extensions/token-report/report.ts",
+      [
+        "/*",
+        " * opener notes",
+        " */",
+        "",
+        "// keep scanning",
+        'await exec("cmd.exe /c start report.html");',
+      ].join("\n"),
+    ),
+    ["extensions/token-report/report.ts:6"],
   );
 });
