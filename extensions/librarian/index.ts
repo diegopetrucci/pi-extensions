@@ -6,6 +6,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
+import { isInside } from "./is-inside.ts";
 
 import type {
   ExtensionAPI,
@@ -332,14 +333,6 @@ async function safeReadDir(dir: string): Promise<Dirent[]> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
-}
-
-function isInside(parent: string, child: string): boolean {
-  const parentResolved = path.resolve(parent);
-  const childResolved = path.resolve(child);
-  return (
-    childResolved === parentResolved || childResolved.startsWith(`${parentResolved}${path.sep}`)
-  );
 }
 
 function parseLastUsedAt(value: unknown): number | undefined {

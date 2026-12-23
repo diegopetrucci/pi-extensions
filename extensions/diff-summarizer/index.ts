@@ -7,6 +7,7 @@ import {
   resolveThroughSymlinks,
   toolPathCandidates,
 } from "./pi-tool-paths.ts";
+import { isInside } from "./is-inside.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 
 import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
@@ -387,14 +388,6 @@ function classifyRunFailure(
     message,
     error: aborted ? undefined : message,
   };
-}
-
-function isInside(parent: string, child: string): boolean {
-  const parentResolved = path.resolve(parent);
-  const childResolved = path.resolve(child);
-  return (
-    childResolved === parentResolved || childResolved.startsWith(`${parentResolved}${path.sep}`)
-  );
 }
 
 async function assertToolPathInsideCwd(

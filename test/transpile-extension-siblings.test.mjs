@@ -27,8 +27,12 @@ test("copyExtensionSiblingRuntimeFiles copies local sibling TypeScript modules",
   try {
     const sourcePath = path.join(repoRoot, "extensions/code-reviewer/index.ts");
     const copied = await copyExtensionSiblingRuntimeFiles(sourcePath, destDir);
-    assert.deepEqual(copied.sort(), ["pi-tool-paths.ts", "read-only-bash.ts"]);
-    assert.deepEqual((await readdir(destDir)).sort(), ["pi-tool-paths.ts", "read-only-bash.ts"]);
+    assert.deepEqual(copied.sort(), ["is-inside.ts", "pi-tool-paths.ts", "read-only-bash.ts"]);
+    assert.deepEqual((await readdir(destDir)).sort(), [
+      "is-inside.ts",
+      "pi-tool-paths.ts",
+      "read-only-bash.ts",
+    ]);
   } finally {
     await rm(destDir, { recursive: true, force: true });
   }

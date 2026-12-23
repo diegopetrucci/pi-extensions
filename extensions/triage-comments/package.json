@@ -19,6 +19,7 @@
   "files": [
     "index.ts",
     "pi-tool-paths.ts",
+    "is-inside.ts",
     "read-only-bash.ts",
     "README.md",
     "CHANGELOG.md",
