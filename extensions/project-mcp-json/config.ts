@@ -76,7 +76,33 @@ const ALL_KNOWN_FIELDS = new Set([
 ]);
 
 /** Fields that are always rejected regardless of server type. */
-const REJECTED_FIELDS = new Set(["auth", "headersHelper"]);
+const REJECTED_FIELDS = new Set(["headersHelper"]);
+
+/** pi-mcp-adapter fields with no Pi equivalent; dropped (with one warning per server). */
+const DROPPED_FIELDS = [
+  "lifecycle",
+  "idleTimeout",
+  "searchKeywords",
+  "debug",
+  "trace",
+  "directTools",
+];
+
+/**
+ * pi-mcp-adapter tool-access restrictions. These skip the server instead of
+ * being dropped: dropping would silently widen access, and the adapter's name
+ * matching is broader than Pi's toolExposure hidden, so they can't be translated.
+ */
+const RESTRICTING_FIELDS = ["includeTools", "excludeTools", "approveTools"];
+
+/** Fields handled explicitly in parseMcpJson (not "unknown"). */
+const ADAPTER_HANDLED_FIELDS = new Set([
+  "disabled",
+  "auth",
+  "requestTimeoutMs",
+  ...DROPPED_FIELDS,
+  ...RESTRICTING_FIELDS,
+]);
 
 /** Claude-side type values that map to Pi stdio. */
 const STDIO_TYPE_VALUES = new Set(["stdio"]);
@@ -249,6 +275,20 @@ export function parseMcpJson(text: string, env: Record<string, string> = {}): Pa
     return { servers, warnings };
   }
 
+  // The adapter applies top-level settings.approveTools to every server.
+  const settings = root["settings"];
+  if (
+    isRecord(settings) &&
+    "approveTools" in settings &&
+    settings["approveTools"] !== false &&
+    !(Array.isArray(settings["approveTools"]) && settings["approveTools"].length === 0)
+  ) {
+    warnings.push(
+      "project-mcp-json: settings.approveTools restricts tool access and cannot be applied; skipping all servers",
+    );
+    return { servers, warnings };
+  }
+
   for (const [name, rawEntry] of Object.entries(mcpServers)) {
     const safeName = sanitizeStringForWarning(name);
     const warn = (msg: string) => warnings.push(`project-mcp-json: server "${safeName}": ${msg}`);
@@ -260,6 +300,26 @@ export function parseMcpJson(text: string, env: Record<string, string> = {}): Pa
 
     if (!isRecord(rawEntry)) {
       warn("entry must be an object; skipping");
+      continue;
+    }
+
+    const rawDisabled = rawEntry["disabled"];
+    if (rawDisabled === true) continue;
+    if (rawDisabled !== undefined && rawDisabled !== false) {
+      warn("disabled must be a boolean; skipping");
+      continue;
+    }
+
+    if ("auth" in rawEntry && rawEntry["auth"] !== "oauth" && rawEntry["auth"] !== false) {
+      warn('field "auth" is not allowed; skipping');
+      continue;
+    }
+
+    const restricting = RESTRICTING_FIELDS.filter((f) => f in rawEntry);
+    if (restricting.length > 0) {
+      warn(
+        `field(s) "${restricting.join('", "')}" restrict tool access and cannot be applied; skipping`,
+      );
       continue;
     }
 
@@ -275,7 +335,9 @@ export function parseMcpJson(text: string, env: Record<string, string> = {}): Pa
       continue;
     }
 
-    const unknownFields = Object.keys(rawEntry).filter((k) => !ALL_KNOWN_FIELDS.has(k));
+    const unknownFields = Object.keys(rawEntry).filter(
+      (k) => !ALL_KNOWN_FIELDS.has(k) && !ADAPTER_HANDLED_FIELDS.has(k),
+    );
     if (unknownFields.length > 0) {
       warn(
         `unknown field(s) "${unknownFields.map(sanitizeStringForWarning).join('", "')}" are not allowed; skipping`,
@@ -324,13 +386,29 @@ export function parseMcpJson(text: string, env: Record<string, string> = {}): Pa
       continue;
     }
 
-    if (kind === "stdio") {
-      const parsed = parseStdioEntry(rawEntry, env, warn);
-      if (parsed !== null) servers.push({ name, config: parsed });
-    } else {
-      const parsed = parseHttpEntry(rawEntry, env, warn);
-      if (parsed !== null) servers.push({ name, config: parsed });
+    const parsed =
+      kind === "stdio" ? parseStdioEntry(rawEntry, env, warn) : parseHttpEntry(rawEntry, env, warn);
+    if (parsed === null) continue;
+
+    const dropped = DROPPED_FIELDS.filter((f) => f in rawEntry);
+    const rawRequestTimeout = rawEntry["requestTimeoutMs"];
+    let config = parsed;
+    if ("requestTimeoutMs" in rawEntry) {
+      if (
+        !("timeout" in rawEntry) &&
+        typeof rawRequestTimeout === "number" &&
+        Number.isFinite(rawRequestTimeout) &&
+        rawRequestTimeout > 0
+      ) {
+        config = { ...parsed, timeout: rawRequestTimeout / 1000 };
+      } else {
+        dropped.push("requestTimeoutMs");
+      }
     }
+    if (dropped.length > 0) {
+      warn(`unsupported field(s) "${dropped.join('", "')}" ignored`);
+    }
+    servers.push({ name, config });
   }
 
   return { servers, warnings };

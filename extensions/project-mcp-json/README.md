@@ -129,13 +129,34 @@ Features and fields that are **not** imported:
 | `sse` server type | Not part of Pi's `McpServerConfig` |
 | `ws` / `websocket` server type | Not part of Pi's `McpServerConfig` |
 | `headersHelper` field | Rejected by strict field allowlist |
-| `auth` field | Rejected by strict field allowlist |
+| `auth` other than `"oauth"` / `false` | Rejected (skips the server with a warning) |
 | Claude Code approvals (`.claude/settings.json`) | Not read; Pi manages its own trust |
 | Claude Code OAuth tokens | Not imported; Pi manages its own OAuth state |
 
+pi-mcp-adapter fields are handled per server:
+
+- `disabled: true` — the server is not registered, silently. `disabled: false`
+  is ignored. Any non-boolean value skips the server with a warning.
+- `auth: "oauth"` or `auth: false` — ignored silently. Any other value
+  (e.g. `{ "provider": ... }`, `"bearer"`) skips the server with a warning.
+- `lifecycle`, `idleTimeout`, `searchKeywords`, `debug`, `trace`,
+  `directTools` — dropped; one warning per loaded server names the dropped
+  fields (never their values).
+- `requestTimeoutMs` — mapped to `timeout` in seconds when it is a finite
+  number > 0 and the entry has no `timeout` (no warning). Otherwise it is
+  dropped and named in the dropped-fields warning; an existing `timeout`
+  keeps its normal validation and wins.
+- `includeTools`, `excludeTools`, `approveTools` — the server is skipped with
+  a warning, because these restrict tool access and cannot be applied.
+  They are not translated to `toolExposure`; dropping them would widen access.
+- Top-level `settings.approveTools` (applied by the adapter to all servers):
+  unless it is `false` or an empty array, every server in the file is skipped
+  with a single warning. Other top-level `settings` are ignored.
+- `headersHelper` and any other unknown field skip the server with a warning.
+
 Unknown top-level fields cause the individual server entry to be skipped with a
-warning (not the whole file). `sse` and `ws` type strings and `auth`/`headersHelper`
-fields always produce a skip warning.
+warning (not the whole file). `sse` and `ws` type strings and `headersHelper`
+always produce a skip warning.
 
 ## Secrets caveat
 
