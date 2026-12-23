@@ -62,9 +62,21 @@ export function loginFromNoreplyEmail(email) {
   return match ? match[1] : undefined;
 }
 
-/** Returns the lines of the "## Contributors" section, or undefined if absent. */
+/** Strips HTML comments; the result never contains "<!--". */
+export function stripHtmlComments(text) {
+  let previous;
+  let result = text;
+  do {
+    previous = result;
+    result = result.replace(/<!--[\s\S]*?-->/g, "");
+  } while (result !== previous);
+  const open = result.indexOf("<!--");
+  return open === -1 ? result : result.slice(0, open);
+}
+
+/** Returns the lines of the visible "## Contributors" section, or undefined if absent. */
 export function extractContributorsSection(markdown) {
-  const lines = markdown.replaceAll("\r\n", "\n").split("\n");
+  const lines = stripHtmlComments(markdown).replaceAll("\r\n", "\n").split("\n");
   const start = lines.findIndex((line) => /^## Contributors\s*$/.test(line));
   if (start === -1) return undefined;
   const end = lines.findIndex((line, index) => index > start && /^## /.test(line));

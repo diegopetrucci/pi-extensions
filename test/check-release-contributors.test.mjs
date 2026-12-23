@@ -190,3 +190,14 @@ test("script source contains no private owner identifiers", async () => {
   assert.doesNotMatch(source, /@icloud\.com/);
   assert.doesNotMatch(source, /baulei/);
 });
+
+test("a fully HTML-commented Contributors section does not count; visible one does", () => {
+  const map = new Map([["alice", []]]);
+  const hidden = doc(`<!--\n${SECTION}-->\n`);
+  assert.match(checkContributors(map, hidden)[0], /Missing/);
+  const hiddenInline = doc(
+    `<!-- ## Contributors -->\n- [@alice](https://github.com/alice) ([#1](https://github.com/diegopetrucci/pi-extensions/pull/1))\n\n`,
+  );
+  assert.match(checkContributors(map, hiddenInline)[0], /Missing/);
+  assert.deepEqual(checkContributors(map, doc(SECTION)), []);
+});

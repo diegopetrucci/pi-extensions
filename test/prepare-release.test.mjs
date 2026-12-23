@@ -838,7 +838,10 @@ test("missing args print usage to stderr and exit 1", () => {
 
 test("publish checklist credit audit uses the body path under a custom docsDir", async (t) => {
   const { root, input } = await fixture(t);
-  await json(path.join(root, "release.json"), { ...input, docsDir: "notes/rel" });
+  await json(path.join(root, "release.json"), {
+    ...input,
+    docsDir: "notes/rel",
+  });
   await prepareRelease({
     cwd: root,
     inputPath: "release.json",
@@ -853,4 +856,62 @@ test("publish checklist credit audit uses the body path under a custom docsDir",
   assert.ok(checklist.includes(`--from v1.0.0 --to HEAD ${body}`));
   assert.ok(checklist.includes(`--to v1.1.0 ${body}`));
   assert.ok(checklist.indexOf("--to HEAD") < checklist.indexOf("commit release prep changes"));
+});
+
+test("explicit previousTag is used for the checklist --from ref", async (t) => {
+  const { root, input } = await fixture(t);
+  await json(path.join(root, "release.json"), {
+    ...input,
+    previousTag: "v0.9.0-rc.1",
+  });
+  await prepareRelease({
+    cwd: root,
+    inputPath: "release.json",
+    write: true,
+    run: mockRunner(root, { local: changedHashes }),
+  });
+  const checklist = await readFile(path.join(root, "docs/publish-checklist-v1.1.0.md"), "utf8");
+  assert.ok(checklist.includes("--from v0.9.0-rc.1 --to HEAD"));
+  assert.ok(checklist.includes("--from v0.9.0-rc.1 --to v1.1.0"));
+});
+
+test("previous tag resolves from git tags, not the root manifest version", async (t) => {
+  const { root, input } = await fixture(t);
+  const git = (...args) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+      cwd: root,
+      stdio: "pipe",
+    });
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-q", "-m", "init", "--no-gpg-sign");
+  git("tag", "v4.5.6");
+  git("tag", "v1.1.0");
+  await json(path.join(root, "release.json"), input);
+  await prepareRelease({
+    cwd: root,
+    inputPath: "release.json",
+    write: true,
+    run: mockRunner(root, { local: changedHashes }),
+  });
+  const checklist = await readFile(path.join(root, "docs/publish-checklist-v1.1.0.md"), "utf8");
+  assert.ok(checklist.includes("--from v4.5.6 --to HEAD"));
+  assert.ok(checklist.includes("--from v4.5.6 --to v1.1.0"));
+  assert.ok(!checklist.includes("--from v1.0.0"));
+});
+
+test("invalid previousTag is rejected", async (t) => {
+  const { root, input } = await fixture(t);
+  await json(path.join(root, "release.json"), {
+    ...input,
+    previousTag: "4.5.6",
+  });
+  await assert.rejects(
+    prepareRelease({
+      cwd: root,
+      inputPath: "release.json",
+      run: mockRunner(root, { local: changedHashes }),
+    }),
+    /previousTag must look like v<semver>/,
+  );
 });
