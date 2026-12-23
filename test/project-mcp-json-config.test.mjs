@@ -823,3 +823,166 @@ test("parseMcpJson: long server name is capped in warning (no overflow)", () => 
     assert.ok(w.includes("a".repeat(80)), "truncated prefix should appear");
   }
 });
+
+// ---------------------------------------------------------------------------
+// pi-mcp-adapter fields
+// ---------------------------------------------------------------------------
+
+test("adapter: auth oauth + lifecycle registers with one warning naming lifecycle only", () => {
+  const { servers, warnings } = parseMcpJson(
+    json({ s: { url: "https://x.com", auth: "oauth", lifecycle: "lazy" } }),
+  );
+  assert.equal(servers.length, 1);
+  assert.deepEqual(servers[0].config, { type: "http", url: "https://x.com" });
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes("lifecycle"));
+  assert.ok(!warnings[0].includes("auth"));
+  assert.ok(!warnings[0].includes("lazy"));
+});
+
+test("adapter: auth false is dropped silently", () => {
+  const { servers, warnings } = parseMcpJson(json({ s: { command: "x", auth: false } }));
+  assert.equal(servers.length, 1);
+  assert.deepEqual(warnings, []);
+});
+
+test("adapter: auth { provider } and 'bearer' are still rejected", () => {
+  for (const auth of [{ provider: "secretprov" }, "bearer"]) {
+    const { servers, warnings } = parseMcpJson(json({ s: { command: "x", auth } }));
+    assert.equal(servers.length, 0);
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes('"auth"'));
+    assert.ok(!warnings[0].includes("secretprov") && !warnings[0].includes("bearer"));
+  }
+});
+
+test("adapter: disabled true skips silently, even with unknown/restricting fields", () => {
+  const { servers, warnings } = parseMcpJson(
+    json({
+      a: { command: "x", disabled: true },
+      b: {
+        command: "x",
+        disabled: true,
+        bogus: 1,
+        includeTools: ["t"],
+        headersHelper: "h",
+      },
+    }),
+  );
+  assert.equal(servers.length, 0);
+  assert.deepEqual(warnings, []);
+});
+
+test("adapter: disabled false is dropped silently; non-boolean skips with warning", () => {
+  const ok = parseMcpJson(json({ s: { command: "x", disabled: false } }));
+  assert.equal(ok.servers.length, 1);
+  assert.deepEqual(ok.warnings, []);
+  assert.deepEqual(ok.servers[0].config, { type: "stdio", command: "x" });
+  for (const disabled of ["yes-secret", 1, null, {}]) {
+    const r = parseMcpJson(json({ s: { command: "x", disabled } }));
+    assert.equal(r.servers.length, 0);
+    assert.equal(r.warnings.length, 1);
+    assert.ok(!r.warnings[0].includes("yes-secret"));
+  }
+});
+
+test("adapter: all dropped fields yield exactly one warning naming them, no values", () => {
+  const { servers, warnings } = parseMcpJson(
+    json({
+      s: {
+        command: "x",
+        lifecycle: "SECRETVAL",
+        idleTimeout: 12345,
+        searchKeywords: ["SECRETVAL"],
+        debug: true,
+        trace: true,
+        directTools: ["SECRETVAL"],
+      },
+    }),
+  );
+  assert.equal(servers.length, 1);
+  assert.deepEqual(servers[0].config, { type: "stdio", command: "x" });
+  assert.equal(warnings.length, 1);
+  for (const f of ["lifecycle", "idleTimeout", "searchKeywords", "debug", "trace", "directTools"]) {
+    assert.ok(warnings[0].includes(f), f);
+  }
+  assert.ok(!warnings[0].includes("SECRETVAL") && !warnings[0].includes("12345"));
+});
+
+test("adapter: no dropped-field warning when server is skipped for another reason", () => {
+  const { servers, warnings } = parseMcpJson(
+    json({ s: { command: "x", lifecycle: "lazy", timeout: -1 } }),
+  );
+  assert.equal(servers.length, 0);
+  assert.equal(warnings.length, 1);
+  assert.ok(!warnings[0].includes("lifecycle"));
+});
+
+test("adapter: requestTimeoutMs maps to timeout seconds without warning", () => {
+  const { servers, warnings } = parseMcpJson(
+    json({ s: { url: "https://x.com", requestTimeoutMs: 2500 } }),
+  );
+  assert.equal(servers[0].config.timeout, 2.5);
+  assert.deepEqual(warnings, []);
+});
+
+test("adapter: invalid requestTimeoutMs is dropped and named in warning", () => {
+  for (const v of [0, -5, "1000", null, true]) {
+    const { servers, warnings } = parseMcpJson(json({ s: { command: "x", requestTimeoutMs: v } }));
+    assert.equal(servers.length, 1);
+    assert.equal(servers[0].config.timeout, undefined);
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes("requestTimeoutMs"));
+  }
+});
+
+test("adapter: existing timeout wins over requestTimeoutMs", () => {
+  const r = parseMcpJson(json({ s: { command: "x", timeout: 7, requestTimeoutMs: 2500 } }));
+  assert.equal(r.servers[0].config.timeout, 7);
+  assert.equal(r.warnings.length, 1);
+  assert.ok(r.warnings[0].includes("requestTimeoutMs"));
+  const bad = parseMcpJson(json({ s: { command: "x", timeout: -1, requestTimeoutMs: 2500 } }));
+  assert.equal(bad.servers.length, 0);
+});
+
+test("adapter: includeTools/excludeTools/approveTools skip only their server", () => {
+  for (const f of ["includeTools", "excludeTools", "approveTools"]) {
+    const { servers, warnings } = parseMcpJson(
+      json({
+        bad: { command: "x", [f]: ["SECRETTOOL"] },
+        good: { command: "y" },
+      }),
+    );
+    assert.deepEqual(
+      servers.map((s) => s.name),
+      ["good"],
+    );
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes(f) && warnings[0].includes("restrict"));
+    assert.ok(!warnings[0].includes("SECRETTOOL"));
+  }
+});
+
+test("adapter: settings.approveTools truthy skips all servers with one warning", () => {
+  for (const approveTools of [true, "destructive", ["t"]]) {
+    const { servers, warnings } = parseMcpJson(
+      JSON.stringify({
+        settings: { approveTools },
+        mcpServers: { a: { command: "x" }, b: { command: "y" } },
+      }),
+    );
+    assert.equal(servers.length, 0);
+    assert.equal(warnings.length, 1);
+    assert.ok(!warnings[0].includes("destructive"));
+  }
+});
+
+test("adapter: settings.approveTools false, [] or absent does not skip", () => {
+  for (const settings of [{ approveTools: false }, { approveTools: [] }, {}, { other: 1 }]) {
+    const { servers, warnings } = parseMcpJson(
+      JSON.stringify({ settings, mcpServers: { a: { command: "x" } } }),
+    );
+    assert.equal(servers.length, 1);
+    assert.deepEqual(warnings, []);
+  }
+});
