@@ -119,7 +119,7 @@ function isolatedNpmEnvironment(env, userConfig, globalConfig) {
   return clean;
 }
 
-function parseEvidence(content, filePath) {
+export function parseEvidence(content, filePath) {
   const match = content.match(/<!-- prepare-release:packages (\[[^\n]*\]) -->/);
   if (!match) throw new Error(`Release document lacks managed package evidence: ${filePath}`);
   let parsed;
@@ -472,7 +472,7 @@ async function verifyPublishedWithRetry(
   throw new Error(`Published package did not become visible: ${pkg.name}@${version}`);
 }
 
-export async function defaultCreateTagSnapshot(root, tag, run) {
+export async function defaultCreateTagSnapshot(root, tag, run = defaultRun) {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "publish-release-tag-"));
   const archivePath = path.join(tempRoot, "tag.tar");
   try {

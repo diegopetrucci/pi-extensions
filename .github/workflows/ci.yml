@@ -38,6 +38,12 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
 
+      - name: Check for package changes during a pending release
+        if: github.event_name == 'pull_request' && github.base_ref == 'main' && matrix.node-version == 24
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/check-pending-release.mjs "$BASE_SHA"
+
       - name: Provision search binaries
         run: |
           set -euo pipefail
