@@ -121,6 +121,14 @@ export const SYNC_PAIRS = Object.freeze([
     destination: "extensions/web-scout/is-inside.ts",
   }),
   Object.freeze({
+    source: "shared/windows-report-open/windows-report-open.ts",
+    destination: "extensions/context-inspector/windows-report-open.ts",
+  }),
+  Object.freeze({
+    source: "shared/windows-report-open/windows-report-open.ts",
+    destination: "extensions/token-report/windows-report-open.ts",
+  }),
+  Object.freeze({
     source: "shared/subagent-project-trust/subagent-project-trust.ts",
     destination: "extensions/agent-workflow-audit/subagent-project-trust.ts",
   }),
