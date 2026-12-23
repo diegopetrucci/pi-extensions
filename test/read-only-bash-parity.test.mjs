@@ -1,32 +1,22 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+import { REPO_ROOT as repoRoot } from "../scripts/sync-shared.mjs";
+import { sharedConsumers } from "./support/shared-consumers.mjs";
 
-const ROLES = [
-  {
-    name: "code-reviewer",
-    modulePath: "extensions/code-reviewer/index.ts",
-    roleLabel: "Code Reviewer bash",
-  },
-  {
-    name: "triage-comments",
-    modulePath: "extensions/triage-comments/index.ts",
-    roleLabel: "Triage bash",
-  },
-  {
-    name: "repo-scout",
-    modulePath: "extensions/repo-scout/index.ts",
-    roleLabel: "Repo scout bash",
-  },
-  {
-    name: "diff-summarizer",
-    modulePath: "extensions/diff-summarizer/index.ts",
-    roleLabel: "Diff summarizer bash",
-  },
-];
+const source = "shared/read-only-bash/read-only-bash.ts";
+const labelOverrides = {
+  "code-reviewer": "Code Reviewer bash",
+  "triage-comments": "Triage bash",
+};
+const ROLES = sharedConsumers(source).map(({ name, destination }) => ({
+  name,
+  modulePath: path.join(path.dirname(destination), "index.ts"),
+  roleLabel:
+    labelOverrides[name] ?? `${name[0].toUpperCase()}${name.slice(1).replaceAll("-", " ")} bash`,
+}));
 
 // Historical drift cases: triage allowed `git remote show` while code-reviewer
 // blocked it before #178, and later copies missed grouped `gh` browser flags.
@@ -99,9 +89,7 @@ test("read-only bash guards keep role-specific block messages", async () => {
 });
 
 test("canonical read-only bash module matches each consumer on the shared corpus", async () => {
-  const canonical = await import(
-    pathToFileURL(path.join(repoRoot, "shared/read-only-bash/read-only-bash.ts")).href
-  );
+  const canonical = await import(pathToFileURL(path.join(repoRoot, source)).href);
 
   for (const role of ROLES) {
     const consumer = await loadGuard(role.modulePath);
