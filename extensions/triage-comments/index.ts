@@ -1,8 +1,8 @@
 import * as fs from "node:fs/promises";
-import { realpathSync } from "node:fs";
 import * as path from "node:path";
 import { resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
 import { isInside } from "./is-inside.ts";
+import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 
 import type {
@@ -70,27 +70,6 @@ const SUBAGENT_MCP_TOOLS = [
   "list_mcp_resource_templates",
   "read_mcp_resource",
 ];
-
-// Derive project-trust for the isolated subagent session from the host tool context.
-// Fails closed: returns false if the host has not trusted the project, or if the subagent
-// runs in a different directory, preventing an untrusted project's .pi/mcp.json from
-// being loaded by the MCP extension.
-function resolveSubagentProjectTrusted(
-  ctx: { cwd: string; isProjectTrusted(): boolean },
-  subagentCwd: string,
-): boolean {
-  // Feature-detected for older Pi hosts that may lack isProjectTrusted.
-  const hostTrusted =
-    typeof (ctx as { isProjectTrusted?: unknown }).isProjectTrusted === "function"
-      ? ctx.isProjectTrusted()
-      : false;
-  if (!hostTrusted) return false;
-  try {
-    return realpathSync(subagentCwd) === realpathSync(ctx.cwd);
-  } catch {
-    return false; // fail closed if realpath resolution fails
-  }
-}
 
 function isSubagentMcpTool(toolName: string): boolean {
   return (

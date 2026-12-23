@@ -19,6 +19,7 @@
     "index.ts",
     "pi-tool-paths.ts",
     "is-inside.ts",
+    "subagent-project-trust.ts",
     "read-only-bash.ts",
     "README.md",
     "CHANGELOG.md",

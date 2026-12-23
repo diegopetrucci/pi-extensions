@@ -120,6 +120,42 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/is-inside/is-inside.ts",
     destination: "extensions/web-scout/is-inside.ts",
   }),
+  Object.freeze({
+    source: "shared/subagent-project-trust/subagent-project-trust.ts",
+    destination: "extensions/agent-workflow-audit/subagent-project-trust.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-project-trust/subagent-project-trust.ts",
+    destination: "extensions/code-reviewer/subagent-project-trust.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-project-trust/subagent-project-trust.ts",
+    destination: "extensions/developer/subagent-project-trust.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-project-trust/subagent-project-trust.ts",
+    destination: "extensions/diff-summarizer/subagent-project-trust.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-project-trust/subagent-project-trust.ts",
+    destination: "extensions/librarian/subagent-project-trust.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-project-trust/subagent-project-trust.ts",
+    destination: "extensions/repo-scout/subagent-project-trust.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-project-trust/subagent-project-trust.ts",
+    destination: "extensions/test-runner/subagent-project-trust.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-project-trust/subagent-project-trust.ts",
+    destination: "extensions/triage-comments/subagent-project-trust.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-project-trust/subagent-project-trust.ts",
+    destination: "extensions/web-scout/subagent-project-trust.ts",
+  }),
 ]);
 
 function generatedHeader(source) {
