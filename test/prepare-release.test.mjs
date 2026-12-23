@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { prepareRelease, PUBLIC_REGISTRY } from "../scripts/prepare-release.mjs";
 
@@ -576,7 +578,11 @@ test("changed inputs cannot reuse stale managed document evidence or mutate mani
   const checklist = await readFile(path.join(root, "docs/publish-checklist-v1.1.0.md"), "utf8");
   assert.match(
     checklist,
-    /## Agent-safe follow-up actions\n\n- \[ \] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- \[ \] tag the release outside this tool\n- \[ \] push the branch and tag outside this tool\n- \[ \] create the GitHub release outside this tool/,
+    /## Validation evidence\n\n- \[ \] record completed checks here\n- \[ \] replace changelog/,
+  );
+  assert.match(
+    checklist,
+    /## Agent-safe follow-up actions\n\n- \[ \] run `npm run release:contributors -- --from v1\.0\.0 --to HEAD "docs\/github-release-v1\.1\.0\.md"` and fix any missing credits before committing and tagging\n- \[ \] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- \[ \] tag the release outside this tool\n- \[ \] push the branch and tag outside this tool\n- \[ \] after tagging, re-run `npm run release:contributors -- --from v1\.0\.0 --to v1\.1\.0 "docs\/github-release-v1\.1\.0\.md"` as final verification before dispatching publish\.yml\n- \[ \] create the GitHub release outside this tool/,
   );
   assert.match(
     checklist,
@@ -799,4 +805,52 @@ test("changelog failure rolls back CHANGELOG.md byte-for-byte", async (t) => {
     /install exploded/,
   );
   assert.deepEqual(await readFile(file), before);
+});
+
+test("--help prints the input JSON format and exits 0", () => {
+  const script = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../scripts/prepare-release.mjs",
+  );
+  const out = execFileSync(process.execPath, [script, "--help"], {
+    encoding: "utf8",
+  });
+  assert.match(out, /Usage: prepare-release --input/);
+  assert.match(out, /"releaseVersion"/);
+  assert.match(out, /"versions"/);
+  assert.match(out, /"fleetMarkers"/);
+});
+
+test("missing args print usage to stderr and exit 1", () => {
+  const script = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../scripts/prepare-release.mjs",
+  );
+  assert.throws(
+    () =>
+      execFileSync(process.execPath, [script], {
+        encoding: "utf8",
+        stdio: "pipe",
+      }),
+    (error) => error.status === 1 && /Usage: prepare-release/.test(error.stderr),
+  );
+});
+
+test("publish checklist credit audit uses the body path under a custom docsDir", async (t) => {
+  const { root, input } = await fixture(t);
+  await json(path.join(root, "release.json"), { ...input, docsDir: "notes/rel" });
+  await prepareRelease({
+    cwd: root,
+    inputPath: "release.json",
+    write: true,
+    run: mockRunner(root, { local: changedHashes }),
+  });
+  const checklist = await readFile(
+    path.join(root, "notes/rel/publish-checklist-v1.1.0.md"),
+    "utf8",
+  );
+  const body = '"notes/rel/github-release-v1.1.0.md"';
+  assert.ok(checklist.includes(`--from v1.0.0 --to HEAD ${body}`));
+  assert.ok(checklist.includes(`--to v1.1.0 ${body}`));
+  assert.ok(checklist.indexOf("--to HEAD") < checklist.indexOf("commit release prep changes"));
 });

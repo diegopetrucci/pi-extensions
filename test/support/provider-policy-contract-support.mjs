@@ -107,16 +107,6 @@ export function extractConst(relativeFilePath, constName) {
   throw new Error(`Could not find ${constName} in ${filePath}`);
 }
 
-export function parseOracleProviderMatrix() {
-  const markdown = fs.readFileSync(path.join(repoRoot, "docs/oracle-provider-matrix.md"), "utf8");
-  const rows = [];
-  for (const line of markdown.split("\n")) {
-    const match = /^\| `([^`]+)` \| `([^`]+)` \|/.exec(line.trim());
-    if (match) rows.push({ provider: match[1], topPick: match[2] });
-  }
-  return rows;
-}
-
 export const PROVIDER_POLICY_CONTRACT = {
   catalogParity: {
     providerPreferenceConstants: [

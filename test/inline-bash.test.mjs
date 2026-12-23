@@ -180,7 +180,11 @@ async function runWithResult(result) {
 }
 
 test("inline-bash reports nonzero exit with empty stderr as failure", async () => {
-  const { out, notes } = await runWithResult({ stdout: "partial\n", stderr: "", code: 2 });
+  const { out, notes } = await runWithResult({
+    stdout: "partial\n",
+    stderr: "",
+    code: 2,
+  });
   assert.equal(out.text, "x partial y");
   assert.match(notes[0], /\(exit code 2\)/);
 });
@@ -198,7 +202,11 @@ test("inline-bash reports truncated output as failure", async () => {
 });
 
 test("inline-bash success and older-host result shape are not failures", async () => {
-  const { out, notes } = await runWithResult({ stdout: "ok\n", stderr: "", code: 0 });
+  const { out, notes } = await runWithResult({
+    stdout: "ok\n",
+    stderr: "",
+    code: 0,
+  });
   assert.equal(out.text, "x ok y");
   assert.doesNotMatch(notes[0], /\(exit code|exceeded/);
 });
@@ -374,7 +382,10 @@ test("inline-bash stops scanning after an unmatched opener and keeps its suffix 
   });
 
   const result = await handler(
-    { text: '!{echo a} then !{echo "oops !{printf nested} then !{echo after}', source: "rpc" },
+    {
+      text: '!{echo a} then !{echo "oops !{printf nested} then !{echo after}',
+      source: "rpc",
+    },
     { hasUI: false },
   );
 
@@ -400,4 +411,53 @@ test("inline-bash leaves an unmatched nested opener unchanged and executes nothi
   assert.deepEqual(result, { action: "continue" });
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].level, "warning");
+});
+
+test("inline-bash decides stderr fallback on raw stdout: whitespace-only stdout wins and expands to empty", async () => {
+  const { handler } = await loadInputHandler(async () => ({
+    stdout: "  \n",
+    stderr: "real diagnostic",
+    code: 0,
+  }));
+
+  assert.deepEqual(await handler({ text: "A[!{cmd}]B", source: "rpc" }, { hasUI: false }), {
+    action: "transform",
+    text: "A[]B",
+    images: undefined,
+  });
+});
+
+test("inline-bash falls back to stderr only when stdout is completely empty", async () => {
+  const { handler } = await loadInputHandler(async () => ({
+    stdout: "",
+    stderr: "  warn \n",
+    code: 0,
+  }));
+
+  assert.deepEqual(await handler({ text: "A[!{cmd}]B", source: "rpc" }, { hasUI: false }), {
+    action: "transform",
+    text: "A[warn]B",
+    images: undefined,
+  });
+});
+
+test("inline-bash skips only a truly empty command; a whitespace-only command is executed", async () => {
+  const { handler, harness } = await loadInputHandler(async () => ({
+    stdout: "",
+    stderr: "",
+    code: 0,
+  }));
+
+  assert.deepEqual(await handler({ text: "x !{} y", source: "rpc" }, { hasUI: false }), {
+    action: "continue",
+  });
+  assert.deepEqual(harness.execCalls, []);
+
+  assert.deepEqual(await handler({ text: "x !{ } y", source: "rpc" }, { hasUI: false }), {
+    action: "transform",
+    text: "x  y",
+    images: undefined,
+  });
+  assert.equal(harness.execCalls.length, 1);
+  assert.deepEqual(harness.execCalls[0][1], ["-c", " "]);
 });

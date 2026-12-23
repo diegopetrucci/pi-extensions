@@ -43,7 +43,6 @@ Yes — the extension explicitly sets the oracle reasoning level.
 Use `/oracle-model` inside pi to see what it would pick right now.
 
 See also:
-- [Oracle provider matrix](../../docs/oracle-provider-matrix.md)
 - [v0.1.12 release notes](../../docs/release-notes-v0.1.12.md)
 
 ## Install

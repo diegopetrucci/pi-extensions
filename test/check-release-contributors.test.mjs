@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  checkContributors,
+  collectContributors,
+  main,
+  parseCommits,
+} from "../scripts/check-release-contributors.mjs";
+
+const doc = (section) => `# Release\n\n${section}## Packages\n\n- x\n`;
+const SECTION = `## Contributors\n\n- [@alice](https://github.com/alice) fixed it ([#1](https://github.com/diegopetrucci/pi-extensions/pull/1)).\n\n`;
+
+test("no externals and no section passes", () => {
+  assert.deepEqual(checkContributors(new Map(), doc("")), []);
+});
+
+test("no externals with a section fails", () => {
+  assert.equal(checkContributors(new Map([["diegopetrucci", []]]), doc(SECTION)).length, 1);
+});
+
+test("missing external fails, linked external passes", () => {
+  const map = new Map([
+    ["alice", []],
+    ["bob", []],
+  ]);
+  const errors = checkContributors(map, doc(SECTION));
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /@bob/);
+  assert.deepEqual(checkContributors(new Map([["alice", []]]), doc(SECTION)), []);
+  assert.match(checkContributors(map, doc(""))[0], /Missing/);
+});
+
+test("external without PR or commit link fails", () => {
+  const section = "## Contributors\n\n- [@alice](https://github.com/alice) did stuff.\n\n";
+  assert.match(checkContributors(new Map([["alice", []]]), doc(section))[0], /no pull request/);
+});
+
+test("bots and owner are excluded", () => {
+  const map = new Map([
+    ["dependabot[bot]", []],
+    ["Diegopetrucci", []],
+    ["github-actions", []],
+  ]);
+  assert.deepEqual(checkContributors(map, doc("")), []);
+});
+
+test("parseCommits reads co-author trailers", () => {
+  const out = "abc\x1fa@x.com\x1ffix\n\nCo-authored-by: Bob <1+bob@users.noreply.github.com>\n\x1e";
+  assert.deepEqual(parseCommits(out), [
+    {
+      sha: "abc",
+      email: "a@x.com",
+      coAuthors: ["1+bob@users.noreply.github.com"],
+    },
+  ]);
+});
+
+function fixtureRun() {
+  const log =
+    "abc123\x1fdiego@x.com\x1fchange\n\nCo-authored-by: Bob <7+bob@users.noreply.github.com>\n\x1e";
+  return async (file, args) => {
+    if (file === "git") return { code: 0, stdout: log, stderr: "" };
+    const url = args[1] ?? args[0];
+    if (url.endsWith("/pulls"))
+      return {
+        code: 0,
+        stdout: JSON.stringify([{ number: 5, merged_at: "2026-01-01", user: { login: "carol" } }]),
+        stderr: "",
+      };
+    return {
+      code: 0,
+      stdout: JSON.stringify({ author: { login: "diegopetrucci" } }),
+      stderr: "",
+    };
+  };
+}
+
+test("collectContributors counts co-authors and PR authors", async () => {
+  const { contributors, unresolved } = await collectContributors({
+    from: "a",
+    to: "b",
+    run: fixtureRun(),
+  });
+  assert.deepEqual([...contributors.keys()].sort(), ["bob", "carol", "diegopetrucci"]);
+  assert.deepEqual(unresolved, []);
+});
+
+test("main fails when co-author is not credited", async () => {
+  const errors = [];
+  const code = await main(["--from", "a", "--to", "b", "docs/github-release-v0.1.92.md"], {
+    run: fixtureRun(),
+    log: { log() {}, error: (m) => errors.push(m) },
+  });
+  assert.equal(code, 1);
+  assert.ok(errors.some((e) => e.includes("@bob")));
+});
+
+test("owner emails are derived from range commits, not hardcoded", async () => {
+  const log =
+    "abc123\x1fowner@private.example\x1fchange\n\nCo-authored-by: Me <OWNER@private.example>\nCo-authored-by: TLH <hi@thelastharness.com>\n\x1e";
+  const run = async (file, args) => {
+    if (file === "git") return { code: 0, stdout: log, stderr: "" };
+    const url = args[1];
+    if (url.startsWith("search/users")) return { code: 0, stdout: '{"items":[]}', stderr: "" };
+    if (url.endsWith("/pulls")) return { code: 0, stdout: "[]", stderr: "" };
+    return {
+      code: 0,
+      stdout: JSON.stringify({ author: { login: "diegopetrucci" } }),
+      stderr: "",
+    };
+  };
+  const { contributors, unresolved } = await collectContributors({
+    from: "a",
+    to: "b",
+    run,
+  });
+  assert.deepEqual([...contributors.keys()], ["diegopetrucci"]);
+  assert.deepEqual(unresolved, []);
+});
+
+test("Cursor Agent co-author is non-human and needs no Contributors entry", async () => {
+  const log =
+    "abc123\x1fowner@private.example\x1fchange\n\nCo-authored-by: Cursor Agent <cursoragent@cursor.com>\n\x1e";
+  const run = async (file, args) => {
+    if (file === "git") return { code: 0, stdout: log, stderr: "" };
+    const url = args[1] ?? args[0];
+    if (url.endsWith("/pulls")) return { code: 0, stdout: "[]", stderr: "" };
+    return {
+      code: 0,
+      stdout: JSON.stringify({ author: { login: "diegopetrucci" } }),
+      stderr: "",
+    };
+  };
+  const dir = await mkdtemp(path.join(tmpdir(), "contributors-"));
+  const file = path.join(dir, "body.md");
+  await writeFile(file, doc(""));
+  const errors = [];
+  const code = await main(["--from", "a", "--to", "b", file], {
+    run,
+    log: { log() {}, error: (m) => errors.push(m) },
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(code, 0);
+});
+
+test("tool footers make no search calls and external emails are searched once", async () => {
+  let log = "";
+  for (let i = 0; i < 31; i++) {
+    log += `sha${i}\x1fcursoragent@cursor.com\x1fchange\n\nCo-authored-by: TLH <hi@thelastharness.com>\nCo-authored-by: Cursor Agent <cursoragent@cursor.com>\n\x1e`;
+  }
+  let searches = 0;
+  const makeRun = (extra) => async (file, args) => {
+    if (file === "git") return { code: 0, stdout: log + extra, stderr: "" };
+    const url = args[1] ?? args[0];
+    if (url.startsWith("search/users")) {
+      searches++;
+      return { code: 0, stdout: '{"items":[{"login":"dave"}]}', stderr: "" };
+    }
+    if (url.endsWith("/pulls")) return { code: 0, stdout: "[]", stderr: "" };
+    return {
+      code: 0,
+      stdout: JSON.stringify({ author: { login: "diegopetrucci" } }),
+      stderr: "",
+    };
+  };
+  let result = await collectContributors({
+    from: "a",
+    to: "b",
+    run: makeRun(""),
+  });
+  assert.equal(searches, 0);
+  assert.deepEqual([...result.contributors.keys()], ["diegopetrucci"]);
+  assert.deepEqual(result.unresolved, []);
+  const ext =
+    "x1\x1fo@x.com\x1fc\n\nCo-authored-by: D <Dave@ext.com>\n\x1ex2\x1fo@x.com\x1fc\n\nCo-authored-by: D <dave@ext.com>\n\x1e";
+  result = await collectContributors({ from: "a", to: "b", run: makeRun(ext) });
+  assert.equal(searches, 1);
+  assert.ok(result.contributors.has("dave"));
+});
+
+test("script source contains no private owner identifiers", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(
+    new URL("../scripts/check-release-contributors.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(source, /@icloud\.com/);
+  assert.doesNotMatch(source, /baulei/);
+});
