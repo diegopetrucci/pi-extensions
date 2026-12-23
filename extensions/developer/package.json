@@ -18,6 +18,7 @@
   "files": [
     "index.ts",
     "pi-tool-paths.ts",
+    "subagent-project-trust.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"
