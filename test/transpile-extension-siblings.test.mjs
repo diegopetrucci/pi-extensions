@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -22,23 +22,29 @@ async function transpileIndex(extensionName, destDir) {
   return { sourcePath, compiledPath };
 }
 
-test("copyExtensionSiblingRuntimeFiles copies local sibling TypeScript modules", async () => {
-  const destDir = await mkdtemp(path.join(testDir, ".tmp-sibling-copy-"));
-  try {
-    const sourcePath = path.join(repoRoot, "extensions/code-reviewer/index.ts");
-    const copied = await copyExtensionSiblingRuntimeFiles(sourcePath, destDir);
-    assert.deepEqual(copied.sort(), [
-      "pi-tool-paths.ts",
-      "read-only-bash.ts",
-      "subagent-project-trust.ts",
-    ]);
-    assert.deepEqual((await readdir(destDir)).sort(), [
-      "pi-tool-paths.ts",
-      "read-only-bash.ts",
-      "subagent-project-trust.ts",
-    ]);
-  } finally {
-    await rm(destDir, { recursive: true, force: true });
+test("copyExtensionSiblingRuntimeFiles copies only sibling runtime TypeScript files", async (t) => {
+  const sourceDir = await mkdtemp(path.join(testDir, ".tmp-sibling-copy-"));
+  t.after(() => rm(sourceDir, { recursive: true, force: true }));
+  const destDir = path.join(sourceDir, "output");
+  await mkdir(destDir);
+  await mkdir(path.join(sourceDir, "directory.ts"));
+  const sourcePath = path.join(sourceDir, "entry.ts");
+  await writeFile(sourcePath, "export {};");
+  await writeFile(path.join(sourceDir, "types.d.ts"), "declare const value: number;");
+  await writeFile(path.join(sourceDir, "README.md"), "Notes");
+  const siblings = {
+    "first.ts": "export const first = 1;",
+    "second.ts": "export const second = 2;",
+  };
+  for (const [name, content] of Object.entries(siblings)) {
+    await writeFile(path.join(sourceDir, name), content);
+  }
+
+  const copied = await copyExtensionSiblingRuntimeFiles(sourcePath, destDir);
+  assert.deepEqual(copied.sort(), Object.keys(siblings));
+  assert.deepEqual((await readdir(destDir)).sort(), Object.keys(siblings));
+  for (const [name, content] of Object.entries(siblings)) {
+    assert.equal(await readFile(path.join(destDir, name), "utf8"), content);
   }
 });
 
@@ -50,7 +56,10 @@ test("transpiled extension loaders fail without sibling runtime files and succee
     await assert.rejects(
       () => import(pathToFileURL(missing.compiledPath).href),
       (error) => {
-        assert.match(String(error), /pi-tool-paths\.ts|read-only-bash\.ts/);
+        assert.equal(error.code, "ERR_MODULE_NOT_FOUND");
+        const missingPath = fileURLToPath(error.url);
+        assert.equal(path.dirname(missingPath), missingDir);
+        assert.equal(path.extname(missingPath), ".ts");
         return true;
       },
     );
