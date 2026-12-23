@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, win32 as win32Path } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -18,6 +18,7 @@ import {
   type UsageTimelineTurn,
   type UsageTotals,
 } from "./tokens-analyzer.ts";
+import { windowsReportOpenCommand } from "./windows-report-open.ts";
 
 const TOKENS_COMMAND_HELP = "Usage: /tokens";
 const REPORT_FILE_NAME = "tokens-report.html";
@@ -639,25 +640,14 @@ export async function openLocalReport(
   throw normalizeOpenError(lastError);
 }
 
-// Windows uses rundll32 (no shell, like pi's own opener): cmd.exe /c start expands %VAR% inside
-// quotes. The absolute System32 path and neutral cwd stop a workspace-local rundll32.exe from
-// being resolved (libuv searches the cwd before PATH for bare names on Windows).
 function buildOpenReportCommands(
   path: string,
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): OpenCommand[] {
   switch (platform) {
-    case "win32": {
-      const system32 = win32Path.join(env.SystemRoot || env.windir || "C:\\Windows", "System32");
-      return [
-        {
-          command: win32Path.join(system32, "rundll32.exe"),
-          args: ["url.dll,FileProtocolHandler", path],
-          cwd: system32,
-        },
-      ];
-    }
+    case "win32":
+      return [windowsReportOpenCommand(path, env)];
     case "darwin":
       return [{ command: "open", args: [path] }];
     default:

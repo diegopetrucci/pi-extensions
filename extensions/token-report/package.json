@@ -18,6 +18,7 @@
   "files": [
     "index.ts",
     "report.ts",
+    "windows-report-open.ts",
     "tokens-analyzer.ts",
     "tool-pairing.ts",
     "mcp-tools.ts",

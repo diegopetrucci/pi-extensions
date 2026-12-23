@@ -1,7 +1,8 @@
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 as win32Path } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { windowsReportOpenCommand } from "./windows-report-open.ts";
 import {
   CONFIG_DIR_NAME,
   type ExtensionAPI,
@@ -1285,23 +1286,13 @@ function reportPath(ctx: ExtensionCommandContext, options: CommandOptions): stri
   return join(dir, fileName);
 }
 
-// Windows uses rundll32 (no shell), like pi's own browser opener: `cmd /c start` would let
-// & | ^ % in the path be reinterpreted by cmd.exe. The absolute System32 path (and a neutral
-// cwd) stops libuv from resolving a bare name to a repo-local rundll32.exe in the workspace.
 function buildOpenReportCommand(
   platform: NodeJS.Platform,
   url: string,
   env: NodeJS.ProcessEnv = process.env,
 ): { command: string; args: string[]; cwd?: string } {
   if (platform === "darwin") return { command: "open", args: [url] };
-  if (platform === "win32") {
-    const system32 = win32Path.join(env.SystemRoot || env.windir || "C:\\Windows", "System32");
-    return {
-      command: win32Path.join(system32, "rundll32.exe"),
-      args: ["url.dll,FileProtocolHandler", url],
-      cwd: system32,
-    };
-  }
+  if (platform === "win32") return windowsReportOpenCommand(url, env);
   return { command: "xdg-open", args: [url] };
 }
 

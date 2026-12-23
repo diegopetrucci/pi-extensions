@@ -88,6 +88,14 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/read-only-bash/read-only-bash.ts",
     destination: "extensions/triage-comments/read-only-bash.ts",
   }),
+  Object.freeze({
+    source: "shared/windows-report-open/windows-report-open.ts",
+    destination: "extensions/context-inspector/windows-report-open.ts",
+  }),
+  Object.freeze({
+    source: "shared/windows-report-open/windows-report-open.ts",
+    destination: "extensions/token-report/windows-report-open.ts",
+  }),
 ]);
 
 function generatedHeader(source) {
