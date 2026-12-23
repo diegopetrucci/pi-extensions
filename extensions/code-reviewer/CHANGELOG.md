@@ -2,6 +2,10 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.27] - 2026-12-23
+
+- The read-only bash guard now comes from a shared module. Internal refactor: allow/block decisions and block messages matched the previous release on all 458 commands compared.
+
 ## [0.1.26] - 2026-12-22
 
 - Refreshed the model ladders for Pi 1.11.0: Claude Opus 5.6 ranks directly above Opus 5.5 on `anthropic`, `opencode`, `openrouter` and `vercel-ai-gateway`, and Sonnet 5.6 above Sonnet 5.5 on `anthropic` and `vercel-ai-gateway`. Both are also ranked in the generic fallback list. Opus 5.6 is now the top pick on `anthropic` and `vercel-ai-gateway`.

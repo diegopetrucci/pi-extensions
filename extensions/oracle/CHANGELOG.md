@@ -2,6 +2,10 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.45] - 2026-12-23
+
+- README only: removes a link to the provider matrix doc. No behavior change.
+
 ## [0.1.44] - 2026-12-22
 
 - Refreshed the model ladders for Pi 1.11.0: Claude Opus 5.6 now ranks directly above Opus 5.5 on `anthropic`, `opencode`, `openrouter` and `vercel-ai-gateway`, and Sonnet 5.6 above Sonnet 5.5 on `anthropic` and `vercel-ai-gateway`. Opus 5.6 is now the top pick on `anthropic`, `opencode`, `openrouter` and `vercel-ai-gateway`.
