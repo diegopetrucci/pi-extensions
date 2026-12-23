@@ -62,10 +62,42 @@ export function loginFromNoreplyEmail(email) {
   return match ? match[1] : undefined;
 }
 
-/** Strips HTML comments; the result never contains "<!--". */
+const escapeOpener = (text) => text.replaceAll("<!--", "&lt;!--");
+
+/** Escapes "<!--" inside fenced code blocks and inline code spans so literal markers survive. */
+function neutralizeCodeOpeners(text) {
+  const out = [];
+  let prose = [];
+  let fence;
+  const flushProse = () => {
+    const chunk = prose
+      .join("\n")
+      .replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (m, _t, inner) => escapeOpener(m));
+    if (prose.length) out.push(chunk);
+    prose = [];
+  };
+  for (const line of text.split("\n")) {
+    if (fence) {
+      out.push(escapeOpener(line));
+      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = undefined;
+      continue;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (open) {
+      flushProse();
+      fence = { char: open[1][0], length: open[1].length };
+      out.push(escapeOpener(line));
+    } else prose.push(line);
+  }
+  flushProse();
+  return out.join("\n");
+}
+
+/** Strips HTML comments (keeping literal markers in code); the result never contains "<!--". */
 export function stripHtmlComments(text) {
   let previous;
-  let result = text;
+  let result = neutralizeCodeOpeners(text);
   do {
     previous = result;
     result = result.replace(/<!--[\s\S]*?-->/g, "");

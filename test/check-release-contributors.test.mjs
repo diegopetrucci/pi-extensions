@@ -201,3 +201,13 @@ test("a fully HTML-commented Contributors section does not count; visible one do
   assert.match(checkContributors(map, hiddenInline)[0], /Missing/);
   assert.deepEqual(checkContributors(map, doc(SECTION)), []);
 });
+
+test("literal comment markers in code do not hide a visible Contributors section", () => {
+  const map = new Map([["alice", []]]);
+  const inline = `Fixed handling of \`<!--\`.\n\n${SECTION}## Packages\n`;
+  assert.deepEqual(checkContributors(map, inline), []);
+  const fenced = `~~~md\n<!--\n\`\`\`\n<!--\n~~~\n\n${SECTION}## Packages\n`;
+  assert.deepEqual(checkContributors(map, fenced), []);
+  const hidden = `Fixed \`<!--\`.\n\n<!--\n${SECTION}-->\n`;
+  assert.match(checkContributors(map, hidden)[0], /Missing/);
+});

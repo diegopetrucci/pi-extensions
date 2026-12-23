@@ -72,7 +72,16 @@ test("checker rejects bad release bodies", () => {
 });
 
 test("stripHtmlComments never leaves a comment opener", () => {
-  for (const input of ["<!-<!-- x -->- y -->", "a <!-- b", "<!<!-- -->-- x -->", "<!--<!--"]) {
+  for (const input of [
+    "<!-<!-- x -->- y -->",
+    "a <!-- b",
+    "<!<!-- -->-- x -->",
+    "<!--<!--",
+    "`<!--` x",
+    "~~~\n```\n<!--\n~~~",
+    "```\n<!-- x",
+    "`` ` <!-- ``",
+  ]) {
     assert.ok(!stripHtmlComments(input).includes("<!--"), input);
   }
 });
