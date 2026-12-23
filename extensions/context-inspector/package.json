@@ -17,6 +17,7 @@
   },
   "files": [
     "index.ts",
+    "windows-report-open.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"
