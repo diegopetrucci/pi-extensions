@@ -8,10 +8,10 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
-const testDir = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(testDir, "..");
+import { REPO_ROOT as repoRoot } from "../scripts/sync-shared.mjs";
+import { sharedConsumers } from "./support/shared-consumers.mjs";
 
 const pi = await import(
   pathToFileURL(
@@ -22,28 +22,12 @@ const pi = await import(
   ).href
 );
 
-const EXTENSIONS = [
-  "agent-workflow-audit",
-  "code-reviewer",
-  "developer",
-  "diff-summarizer",
-  "librarian",
-  "permission-gate",
-  "repo-scout",
-  "test-runner",
-  "triage-comments",
-  "web-scout",
-];
-
+const source = "shared/pi-tool-paths/pi-tool-paths.ts";
 const modules = {
-  canonical: await import(
-    pathToFileURL(path.join(repoRoot, "shared/pi-tool-paths/pi-tool-paths.ts")).href
-  ),
+  canonical: await import(pathToFileURL(path.join(repoRoot, source)).href),
 };
-for (const ext of EXTENSIONS) {
-  modules[ext] = await import(
-    pathToFileURL(path.join(repoRoot, "extensions", ext, "pi-tool-paths.ts")).href
-  );
+for (const { name, destination } of sharedConsumers(source)) {
+  modules[name] = await import(pathToFileURL(path.join(repoRoot, destination)).href);
 }
 
 const CWD = "/some/project";
