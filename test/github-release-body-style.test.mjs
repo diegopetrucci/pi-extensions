@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
+import { stripHtmlComments } from "../scripts/check-release-contributors.mjs";
 
 const root = new URL("../", import.meta.url);
 const REQUIRED_SECTIONS = ["## Highlights", "## Packages", "## Install"];
@@ -13,18 +14,6 @@ function parseVersion(version) {
 function compareVersions(a, b) {
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
   return 0;
-}
-
-/** Strips HTML comments; the result never contains "<!--". */
-export function stripHtmlComments(text) {
-  let previous;
-  let result = text;
-  do {
-    previous = result;
-    result = result.replace(/<!--[\s\S]*?-->/g, "");
-  } while (result !== previous);
-  const open = result.indexOf("<!--");
-  return open === -1 ? result : result.slice(0, open);
 }
 
 /** Returns a list of style problems for a public GitHub release body. */
@@ -83,7 +72,16 @@ test("checker rejects bad release bodies", () => {
 });
 
 test("stripHtmlComments never leaves a comment opener", () => {
-  for (const input of ["<!-<!-- x -->- y -->", "a <!-- b", "<!<!-- -->-- x -->", "<!--<!--"]) {
+  for (const input of [
+    "<!-<!-- x -->- y -->",
+    "a <!-- b",
+    "<!<!-- -->-- x -->",
+    "<!--<!--",
+    "`<!--` x",
+    "~~~\n```\n<!--\n~~~",
+    "```\n<!-- x",
+    "`` ` <!-- ``",
+  ]) {
     assert.ok(!stripHtmlComments(input).includes("<!--"), input);
   }
 });

@@ -62,9 +62,53 @@ export function loginFromNoreplyEmail(email) {
   return match ? match[1] : undefined;
 }
 
-/** Returns the lines of the "## Contributors" section, or undefined if absent. */
+const escapeOpener = (text) => text.replaceAll("<!--", "&lt;!--");
+
+/** Escapes "<!--" inside fenced code blocks and inline code spans so literal markers survive. */
+function neutralizeCodeOpeners(text) {
+  const out = [];
+  let prose = [];
+  let fence;
+  const flushProse = () => {
+    const chunk = prose
+      .join("\n")
+      .replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (m, _t, inner) => escapeOpener(m));
+    if (prose.length) out.push(chunk);
+    prose = [];
+  };
+  for (const line of text.split("\n")) {
+    if (fence) {
+      out.push(escapeOpener(line));
+      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = undefined;
+      continue;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (open) {
+      flushProse();
+      fence = { char: open[1][0], length: open[1].length };
+      out.push(escapeOpener(line));
+    } else prose.push(line);
+  }
+  flushProse();
+  return out.join("\n");
+}
+
+/** Strips HTML comments (keeping literal markers in code); the result never contains "<!--". */
+export function stripHtmlComments(text) {
+  let previous;
+  let result = neutralizeCodeOpeners(text);
+  do {
+    previous = result;
+    result = result.replace(/<!--[\s\S]*?-->/g, "");
+  } while (result !== previous);
+  const open = result.indexOf("<!--");
+  return open === -1 ? result : result.slice(0, open);
+}
+
+/** Returns the lines of the visible "## Contributors" section, or undefined if absent. */
 export function extractContributorsSection(markdown) {
-  const lines = markdown.replaceAll("\r\n", "\n").split("\n");
+  const lines = stripHtmlComments(markdown).replaceAll("\r\n", "\n").split("\n");
   const start = lines.findIndex((line) => /^## Contributors\s*$/.test(line));
   if (start === -1) return undefined;
   const end = lines.findIndex((line, index) => index > start && /^## /.test(line));
