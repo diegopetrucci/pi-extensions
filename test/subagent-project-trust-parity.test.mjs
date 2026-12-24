@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 
 import { REPO_ROOT as repoRoot } from "../scripts/sync-shared.mjs";
 import { sharedConsumers } from "./support/shared-consumers.mjs";
+import { assertSharedHelperImports } from "./support/shared-helper-imports.mjs";
 
 const source = "shared/subagent-project-trust/subagent-project-trust.ts";
 const consumers = sharedConsumers(source);
@@ -89,34 +90,8 @@ test("subagent project-trust copies share one fail-closed policy", async (t) => 
   }
 });
 
-test("extension entry points import resolveSubagentProjectTrusted instead of redefining it", async () => {
-  const offenders = [];
-  for (const { name } of consumers) {
-    const relativePath = `extensions/${name}/index.ts`;
-    const text = await readFile(path.join(repoRoot, relativePath), "utf8");
-    if (!text.includes('from "./subagent-project-trust.ts"')) {
-      offenders.push(`${relativePath} does not import ./subagent-project-trust.ts`);
-    }
-    if (/function resolveSubagentProjectTrusted\s*\(/.test(text)) {
-      offenders.push(`${relativePath} redefines resolveSubagentProjectTrusted`);
-    }
-  }
-
-  const extensionDirs = await readdir(path.join(repoRoot, "extensions"), { withFileTypes: true });
-  for (const entry of extensionDirs) {
-    if (!entry.isDirectory()) continue;
-    const relativePath = `extensions/${entry.name}/index.ts`;
-    try {
-      const text = await readFile(path.join(repoRoot, relativePath), "utf8");
-      if (/function resolveSubagentProjectTrusted\s*\(/.test(text)) {
-        offenders.push(`${relativePath} redefines resolveSubagentProjectTrusted`);
-      }
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
-  }
-
-  assert.deepEqual([...new Set(offenders)], [], [...new Set(offenders)].join("\n"));
+test("extension entry points import resolveSubagentProjectTrusted instead of redefining it", () => {
+  assertSharedHelperImports(consumers, "resolveSubagentProjectTrusted");
 });
 
 test("lexical cwd comparison is rejected by the shared trust corpus", async (t) => {
