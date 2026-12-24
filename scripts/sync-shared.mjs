@@ -89,6 +89,38 @@ export const SYNC_PAIRS = Object.freeze([
     destination: "extensions/triage-comments/read-only-bash.ts",
   }),
   Object.freeze({
+    source: "shared/is-inside/is-inside.ts",
+    destination: "extensions/agent-workflow-audit/is-inside.ts",
+  }),
+  Object.freeze({
+    source: "shared/is-inside/is-inside.ts",
+    destination: "extensions/code-reviewer/is-inside.ts",
+  }),
+  Object.freeze({
+    source: "shared/is-inside/is-inside.ts",
+    destination: "extensions/developer/is-inside.ts",
+  }),
+  Object.freeze({
+    source: "shared/is-inside/is-inside.ts",
+    destination: "extensions/diff-summarizer/is-inside.ts",
+  }),
+  Object.freeze({
+    source: "shared/is-inside/is-inside.ts",
+    destination: "extensions/librarian/is-inside.ts",
+  }),
+  Object.freeze({
+    source: "shared/is-inside/is-inside.ts",
+    destination: "extensions/repo-scout/is-inside.ts",
+  }),
+  Object.freeze({
+    source: "shared/is-inside/is-inside.ts",
+    destination: "extensions/triage-comments/is-inside.ts",
+  }),
+  Object.freeze({
+    source: "shared/is-inside/is-inside.ts",
+    destination: "extensions/web-scout/is-inside.ts",
+  }),
+  Object.freeze({
     source: "shared/windows-report-open/windows-report-open.ts",
     destination: "extensions/context-inspector/windows-report-open.ts",
   }),

@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
+import { isInside } from "./is-inside.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 
 import type {
@@ -302,14 +303,6 @@ async function gitStatusShort(
   });
   if (result.killed || result.code !== 0) return undefined;
   return result.stdout.trim();
-}
-
-function isInside(parent: string, child: string): boolean {
-  const parentResolved = path.resolve(parent);
-  const childResolved = path.resolve(child);
-  return (
-    childResolved === parentResolved || childResolved.startsWith(`${parentResolved}${path.sep}`)
-  );
 }
 
 async function assertToolPathInsideCwd(
