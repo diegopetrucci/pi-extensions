@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
 import { REPO_ROOT as repoRoot } from "../scripts/sync-shared.mjs";
 import { sharedConsumers } from "./support/shared-consumers.mjs";
+import { assertSharedHelperImports } from "./support/shared-helper-imports.mjs";
 
 const source = "shared/is-inside/is-inside.ts";
 const consumers = sharedConsumers(source);
@@ -43,34 +43,8 @@ test("isInside copies share one containment policy, including the path-prefix ca
   }
 });
 
-test("extension entry points import isInside instead of redefining it", async () => {
-  const offenders = [];
-  for (const { name } of consumers) {
-    const relativePath = `extensions/${name}/index.ts`;
-    const text = await readFile(path.join(repoRoot, relativePath), "utf8");
-    if (!text.includes('from "./is-inside.ts"')) {
-      offenders.push(`${relativePath} does not import ./is-inside.ts`);
-    }
-    if (/function isInside\s*\(/.test(text)) {
-      offenders.push(`${relativePath} redefines isInside`);
-    }
-  }
-
-  const extensionDirs = await readdir(path.join(repoRoot, "extensions"), { withFileTypes: true });
-  for (const entry of extensionDirs) {
-    if (!entry.isDirectory()) continue;
-    const relativePath = `extensions/${entry.name}/index.ts`;
-    try {
-      const text = await readFile(path.join(repoRoot, relativePath), "utf8");
-      if (/function isInside\s*\(/.test(text)) {
-        offenders.push(`${relativePath} redefines isInside`);
-      }
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
-  }
-
-  assert.deepEqual([...new Set(offenders)], [], [...new Set(offenders)].join("\n"));
+test("extension entry points import isInside instead of redefining it", () => {
+  assertSharedHelperImports(consumers, "isInside");
 });
 
 test("prefix-without-separator isInside is rejected by the shared corpus", async () => {
