@@ -28,7 +28,10 @@ export function inspectSharedHelper(text, helper, modulePath) {
 
   function redefinesHelper(node) {
     if (
-      (ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node)) &&
+      (ts.isFunctionDeclaration(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isVariableDeclaration(node) ||
+        ts.isBindingElement(node)) &&
       node.name?.text === helper
     ) {
       return true;
