@@ -44,3 +44,24 @@ test("local functions and arrows cannot replace or shadow shared helpers", () =>
   `);
   assert.deepEqual(shadow, { imported: true, redefined: true });
 });
+
+for (const [helper, modulePath] of [
+  ["isInside", "./is-inside.ts"],
+  ["resolveSubagentProjectTrusted", "./subagent-project-trust.ts"],
+]) {
+  const header = `import { ${helper} } from "${modulePath}";`;
+
+  test(`named function expressions cannot redefine ${helper}`, () => {
+    const source = `${header} const local = function ${helper}() { return true; };`;
+    assert.equal(inspectSharedHelper(source, helper, modulePath).redefined, true);
+  });
+
+  test(`destructuring flags only local bindings named ${helper}`, () => {
+    for (const pattern of [`{ ${helper} }`, `[${helper}]`, `{ nested: [{ fn: ${helper} }] }`]) {
+      const source = `${header} function run(input) { const ${pattern} = input; }`;
+      assert.equal(inspectSharedHelper(source, helper, modulePath).redefined, true, pattern);
+    }
+    const renamed = `${header} const { ${helper}: local } = input;`;
+    assert.equal(inspectSharedHelper(renamed, helper, modulePath).redefined, false);
+  });
+}
