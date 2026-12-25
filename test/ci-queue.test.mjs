@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 const options = {
   timeout: 20_000,
@@ -56,7 +57,10 @@ function fixture(t) {
   const events = join(root, "events");
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
-  function launch(job, { waitSeconds = 12, stdin = "pipe", withParent = false } = {}) {
+  function launch(
+    job,
+    { waitSeconds = 12, stdin = "pipe", withParent = false, detached = false } = {},
+  ) {
     const cwd = join(root, job);
     mkdirSync(cwd);
     const args = ["--input-type=module", "-e", worker];
@@ -69,6 +73,7 @@ function fixture(t) {
     }
     const child = spawn(process.execPath, args, {
       cwd,
+      detached,
       env: {
         ...process.env,
         JOB: job,
@@ -221,6 +226,46 @@ test(
     next.release();
     assert.deepEqual(await next.exited, [0, null]);
     assert.deepEqual(log(), ["start holder", "end holder", "start next", "end next"]);
+  },
+);
+
+test(
+  "killing the caller's process group stops validation and admits the next waiter",
+  options,
+  async (t) => {
+    const { launch, log, lockPath } = fixture(t);
+    // A normal pipe would close with the wrapper and let an orphaned shell exit
+    // on its own, hiding the bug.
+    const gate = `${lockPath}.fifo`;
+    execFileSync("mkfifo", [gate]);
+    const stdin = openSync(gate, "r+");
+    t.after(() => {
+      writeSync(stdin, "99\n");
+      closeSync(stdin);
+    });
+    // Lead a separate group so the group kill cannot reach the test runner.
+    const holder = launch("holder", { stdin, detached: true });
+    const pid = await holder.ready();
+    const next = launch("next");
+    await next.waiting();
+    process.kill(-holder.child.pid, "SIGKILL");
+    assert.deepEqual(await holder.exited, [null, "SIGKILL"]);
+    // The orphaned shell may remain a zombie briefly until it is reaped.
+    const deadline = performance.now() + 2000;
+    const alive = () => {
+      try {
+        return process.kill(pid, 0);
+      } catch (error) {
+        if (error.code === "ESRCH") return false;
+        throw error;
+      }
+    };
+    while (alive() && performance.now() < deadline) await delay(20);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    await next.ready();
+    next.release();
+    assert.deepEqual(await next.exited, [0, null]);
+    assert.deepEqual(log(), ["start holder", "start next", "end next"]);
   },
 );
 

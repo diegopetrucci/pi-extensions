@@ -39,26 +39,18 @@ export async function runValidation(
   function cancel(signal) {
     if (cancelled) return;
     cancelled = 128 + osConstants.signals[signal];
-    if (!active?.child.pid) return;
-    try {
-      if (active.group) process.kill(-active.child.pid, signal);
-      else active.child.kill(signal);
-    } catch (error) {
-      if (error.code !== "ESRCH") throw error;
-    }
+    active?.kill(signal);
   }
 
   function run([file, ...args], shell = false) {
     if (cancelled) return cancelled;
     return new Promise((resolve, reject) => {
-      // Forward cancellation to the full validation group, including npm's workers.
-      const group = shell && process.platform !== "win32";
+      // Do not detach: a caller that SIGKILLs our process group must also stop validation.
       const child = spawn(file, args, {
         shell,
-        detached: group,
         stdio: fd === undefined ? "inherit" : ["inherit", "inherit", "inherit", fd],
       });
-      active = { child, group };
+      active = child;
       child.once("error", reject);
       child.once("exit", (code, signal) => {
         active = undefined;
