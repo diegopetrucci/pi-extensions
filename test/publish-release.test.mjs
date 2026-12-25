@@ -715,6 +715,43 @@ test("missing or malformed managed evidence fails before registry or publishing 
   );
 });
 
+for (const dryRun of [true, false]) {
+  test(`a stable release tag rejects a prerelease workspace before npm runs (dryRun=${dryRun})`, async (t) => {
+    const { root, snapshot } = await fixture(t);
+    const version = "1.2.3-beta.1";
+    const evidence = [
+      ["plain-addon", "1.2.3"],
+      ["@example/feature", version],
+    ];
+    for (const base of [root, snapshot]) {
+      const file = path.join(base, "packages/feature/package.json");
+      await json(file, { ...JSON.parse(await readFile(file, "utf8")), version });
+      await text(
+        path.join(base, "docs/github-release-v1.2.3.md"),
+        `<!-- prepare-release:packages ${JSON.stringify(evidence)} -->\n`,
+      );
+    }
+
+    const calls = [];
+    await assert.rejects(
+      publishRelease({
+        cwd: root,
+        version: "v1.2.3",
+        dryRun,
+        githubActions: true,
+        env: githubEnv(),
+        run: mockRunner({ root, snapshot, calls }),
+        createTagSnapshot: async () => cloneSnapshot(snapshot),
+      }),
+      /@example\/feature.*stable x\.y\.z.*1\.2\.3-beta\.1/,
+    );
+    assert.equal(
+      calls.some(({ file }) => file === "npm"),
+      false,
+    );
+  });
+}
+
 test("changed narrative, changed evidence, or omitted checkout evidence fails closed against the tagged release document", async (t) => {
   const { root: narrativeRoot, snapshot: narrativeSnapshot } = await fixture(t);
   const narrativePath = path.join(narrativeRoot, "docs/github-release-v1.2.3.md");

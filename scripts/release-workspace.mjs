@@ -95,6 +95,14 @@ export async function discoverPackages(root) {
   return packages;
 }
 
+export function assertStablePackageVersion(name, version) {
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) {
+    throw new Error(
+      `Changed package ${name} needs an exact target version (stable x.y.z), got ${version}`,
+    );
+  }
+}
+
 export function releaseOrder(selected) {
   const selectedNames = new Set(selected.map((pkg) => pkg.name));
   const outgoing = new Map(selected.map((pkg) => [pkg.name, new Set()]));

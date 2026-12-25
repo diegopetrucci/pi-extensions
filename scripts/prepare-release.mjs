@@ -12,7 +12,13 @@ import {
   parseChangelogEntries,
 } from "./changelog.mjs";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
-import { discoverPackages, findRoot, isExactNotFound, releaseOrder } from "./release-workspace.mjs";
+import {
+  assertStablePackageVersion,
+  discoverPackages,
+  findRoot,
+  isExactNotFound,
+  releaseOrder,
+} from "./release-workspace.mjs";
 
 const execFileAsync = promisify(execFile);
 export const PUBLIC_REGISTRY = "https://registry.npmjs.org";
@@ -324,8 +330,7 @@ export async function prepareRelease({
   if (changed.length === 0) throw new Error("No changed packages were detected");
   for (const pkg of changed) {
     const target = input.versions[pkg.name];
-    if (typeof target !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target))
-      throw new Error(`Changed package ${pkg.name} needs an exact target version`);
+    assertStablePackageVersion(pkg.name, target);
     await assertTargetUnpublished(pkg, target, run);
   }
   const selected = releaseOrder(changed);
@@ -381,13 +386,6 @@ export async function prepareRelease({
         content: null,
       });
       continue;
-    }
-    // Changelog headings carry only x.y.z (as Pi parses them) and CI requires the newest entry
-    // to equal the package version, so prerelease targets cannot be scaffolded.
-    if (!/^\d+\.\d+\.\d+$/.test(input.versions[pkg.name])) {
-      throw new Error(
-        `Changelog-enabled package ${pkg.name} requires a plain x.y.z target version; got ${input.versions[pkg.name]}`,
-      );
     }
     const filePath = path.join(pkg.root, CHANGELOG_FILE_NAME);
     if (!(await exists(filePath))) throw new Error(`Missing ${CHANGELOG_FILE_NAME}: ${filePath}`);
@@ -498,7 +496,7 @@ Input JSON (explicit path required):
   }
 }
 
-- versions: required; exact target version for every changed package. Unknown
+- versions: required; stable x.y.z target for every changed package. Unknown
   package names and already-published versions are rejected.
 - releaseVersion: optional when the changed root package is selected (derived
   from its target, or must equal it); required when the root is unchanged.

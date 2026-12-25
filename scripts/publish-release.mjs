@@ -6,7 +6,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
-import { discoverPackages, findRoot, isExactNotFound, releaseOrder } from "./release-workspace.mjs";
+import {
+  assertStablePackageVersion,
+  discoverPackages,
+  findRoot,
+  isExactNotFound,
+  releaseOrder,
+} from "./release-workspace.mjs";
 
 export { gzipPayloadEqual } from "./gzip-payload.mjs";
 
@@ -150,9 +156,10 @@ export function parseEvidence(content, filePath) {
 }
 
 function evidenceOrder(packagesByName, evidence) {
-  return evidence.map(({ name }) => {
+  return evidence.map(({ name, version }) => {
     const pkg = packagesByName.get(name);
     if (!pkg) throw new Error(`Release evidence references an unknown package: ${name}`);
+    assertStablePackageVersion(name, version);
     return pkg;
   });
 }
