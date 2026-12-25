@@ -1548,7 +1548,7 @@ async function runContrarian(
   const invocation = getPiInvocation(args);
   let wasAborted = false;
 
-  const exitCode = await new Promise<number>((resolve) => {
+  const exitStatus = await new Promise<number | NodeJS.Signals>((resolve) => {
     const proc = spawnImpl(invocation.command, invocation.args, {
       cwd,
       shell: false,
@@ -1641,13 +1641,13 @@ async function runContrarian(
       clearEscalation();
     });
 
-    proc.on("close", (code) => {
+    proc.on("close", (code, exitSignal) => {
       closed = true;
       cleanup();
       buffer += stdoutDecoder.end();
       stderr += stderrDecoder.end();
       if (buffer.trim()) processLine(buffer);
-      resolve(code ?? 0);
+      resolve(exitSignal ?? code ?? 1);
     });
 
     proc.on("error", (error) => {
@@ -1671,12 +1671,16 @@ async function runContrarian(
   });
 
   details.stderr = stderr.trim();
-  details.exitCode = exitCode;
+  details.exitCode = typeof exitStatus === "number" ? exitStatus : 1;
   details.durationMs = Date.now() - startedAt;
 
   if (wasAborted) {
     if (details.exitCode === 0) details.exitCode = 1;
     return { ok: false, error: "Contrarian was aborted.", details };
+  }
+
+  if (typeof exitStatus === "string") {
+    return { ok: false, error: `Contrarian subprocess terminated by ${exitStatus}.`, details };
   }
 
   // The pi subprocess in `--mode json` does not promote an errored assistant
@@ -1693,7 +1697,7 @@ async function runContrarian(
     };
   }
 
-  if (exitCode !== 0) {
+  if (exitStatus !== 0) {
     return {
       ok: false,
       error: details.stderr || finalOutput || "Contrarian subprocess failed.",

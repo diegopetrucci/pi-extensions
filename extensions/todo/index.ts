@@ -30,6 +30,23 @@ interface TodoDetails {
 
 const cloneTodos = (items: Todo[]): Todo[] => items.map((todo) => ({ ...todo }));
 
+function isTodoSnapshot(value: unknown): value is Pick<TodoDetails, "todos" | "nextId"> {
+  const details = value as Partial<TodoDetails> | undefined;
+  if (!Array.isArray(details?.todos) || details.error) return false;
+  const { todos, nextId } = details;
+  if (typeof nextId !== "number" || !Number.isSafeInteger(nextId) || nextId < 1) return false;
+
+  const ids = new Set<number>();
+  for (const todo of todos) {
+    if (!Number.isSafeInteger(todo?.id) || todo.id < 1 || todo.id >= nextId || ids.has(todo.id)) {
+      return false;
+    }
+    if (typeof todo.text !== "string" || typeof todo.done !== "boolean") return false;
+    ids.add(todo.id);
+  }
+  return true;
+}
+
 const TodoParams = Type.Object({
   action: StringEnum(["list", "add", "toggle", "clear"] as const),
   text: Type.Optional(Type.String({ description: "Todo text (for add)" })),
@@ -109,25 +126,21 @@ export default function (pi: ExtensionAPI) {
   let todos: Todo[] = [];
   let nextId = 1;
 
-  /**
-   * Reconstruct state from session entries.
-   * Scans tool results for this tool and applies them in order.
-   */
   const reconstructState = (ctx: ExtensionContext) => {
-    todos = [];
-    nextId = 1;
-
-    for (const entry of ctx.sessionManager.getBranch()) {
+    const branch = ctx.sessionManager.getBranch();
+    for (let i = branch.length - 1; i >= 0; i--) {
+      const entry = branch[i];
       if (entry.type !== "message") continue;
       const msg = entry.message;
-      if (msg.role !== "toolResult" || msg.toolName !== "todo") continue;
+      if (msg.role !== "toolResult" || msg.toolName !== "todo" || msg.isError) continue;
+      if (!isTodoSnapshot(msg.details)) continue;
 
-      const details = msg.details as TodoDetails | undefined;
-      if (details) {
-        todos = cloneTodos(details.todos);
-        nextId = details.nextId;
-      }
+      todos = cloneTodos(msg.details.todos);
+      nextId = msg.details.nextId;
+      return;
     }
+    todos = [];
+    nextId = 1;
   };
 
   pi.on("session_start", async (_event, ctx) => reconstructState(ctx));

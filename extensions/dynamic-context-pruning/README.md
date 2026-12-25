@@ -179,7 +179,8 @@ model context:
 - Lists active, pruned, and previously-restored tool results.
 - Selecting an active result shows a cost preview (predicted cache-bust
   penalty vs. recurring saving) before you confirm the prune.
-- Selecting a pruned result offers to restore it.
+- Selecting a pruned result offers to restore it. All automatic strategies leave
+  the restored result intact on this branch. Select it again to prune it manually.
 - Outside an interactive UI (no `ctx.hasUI`), prints a read-only report of
   prunable results instead.
 
