@@ -1,11 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import {
-  resolveExistingDirectory,
-  resolveToCwd,
-  resolveThroughSymlinks,
-  toolPathCandidates,
-} from "./pi-tool-paths.ts";
+import { resolveRunCwd, resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
 import { isInside } from "./is-inside.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 
@@ -616,31 +611,6 @@ export const __test__ = {
   classifyRunFailure,
   appendRunDetails,
 };
-
-async function resolveRunCwd(baseCwd: string, requested: unknown): Promise<string> {
-  const base = path.resolve(baseCwd);
-  if (requested === undefined) return base;
-  if (typeof requested !== "string" || !requested.trim())
-    throw new Error("Invalid parameters: expected cwd to be a non-empty string when provided.");
-  let resolved: string | undefined;
-  try {
-    resolved = await resolveExistingDirectory(requested, base);
-  } catch (error) {
-    throw new Error(
-      `Invalid parameters: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  if (!resolved) {
-    let shown = requested;
-    try {
-      shown = resolveToCwd(requested, base);
-    } catch {
-      // keep the raw string when resolution itself fails
-    }
-    throw new Error(`Invalid parameters: cwd is not an existing directory: ${shown}`);
-  }
-  return resolved;
-}
 
 export default function developerExtension(pi: ExtensionAPI) {
   pi.on("tool_result", async (event) => {

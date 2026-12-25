@@ -50,6 +50,7 @@ for (const [helper, modulePath] of [
   ["resolveSubagentProjectTrusted", "./subagent-project-trust.ts"],
   ["assertToolPathInsideCwd", "./checkout-path-guard.ts"],
   ["getUnsafePathPatternReason", "./checkout-path-guard.ts"],
+  ["resolveRunCwd", "./pi-tool-paths.ts"],
 ]) {
   const header = `import { ${helper} } from "${modulePath}";`;
 
