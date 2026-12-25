@@ -95,7 +95,7 @@ export async function discoverPackages(root) {
   return packages;
 }
 
-export function releaseOrder(selected) {
+export function releaseBatches(selected) {
   const selectedNames = new Set(selected.map((pkg) => pkg.name));
   const outgoing = new Map(selected.map((pkg) => [pkg.name, new Set()]));
   const indegree = new Map(selected.map((pkg) => [pkg.name, 0]));
@@ -110,6 +110,7 @@ export function releaseOrder(selected) {
       indegree.set(pkg.name, indegree.get(pkg.name) + 1);
     }
   }
+  const batches = [];
   const ordered = [];
   while (ordered.length < selected.length) {
     const available = selected
@@ -122,14 +123,19 @@ export function releaseOrder(selected) {
       if (!umbrella) throw new Error("Internal package dependency cycle detected");
       available.push(umbrella);
     }
+    batches.push(available);
     for (const pkg of available) {
       ordered.push(pkg);
       for (const dependent of outgoing.get(pkg.name) ?? [])
         indegree.set(dependent, indegree.get(dependent) - 1);
     }
   }
-  const umbrella = ordered.find((pkg) => pkg.umbrella);
-  return umbrella ? [...ordered.filter((pkg) => !pkg.umbrella), umbrella] : ordered;
+  // The umbrella always has a batch to itself, even without explicit dependencies.
+  return batches.sort((a, b) => Number(a[0].umbrella) - Number(b[0].umbrella));
+}
+
+export function releaseOrder(selected) {
+  return releaseBatches(selected).flat();
 }
 
 export function isExactNotFound(result) {
