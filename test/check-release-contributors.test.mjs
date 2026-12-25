@@ -58,23 +58,29 @@ test("parseCommits reads co-author trailers", () => {
   ]);
 });
 
+function metadata(args, nodes = [], hasNextPage = false) {
+  assert.equal(args[1], "graphql");
+  const repository = {};
+  for (const [, alias, oid] of args[3].matchAll(/(c\d+): object\(oid: "([^"]+)"\)/g)) {
+    repository[alias] = {
+      oid,
+      author: { user: { login: "diegopetrucci" } },
+      associatedPullRequests: { nodes, pageInfo: { hasNextPage } },
+    };
+  }
+  return { code: 0, stdout: JSON.stringify({ data: { repository } }), stderr: "" };
+}
+
 function fixtureRun() {
   const log =
     "abc123\x1fdiego@x.com\x1fchange\n\nCo-authored-by: Bob <7+bob@users.noreply.github.com>\n\x1e";
   return async (file, args) => {
     if (file === "git") return { code: 0, stdout: log, stderr: "" };
-    const url = args[1] ?? args[0];
-    if (url.endsWith("/pulls"))
-      return {
-        code: 0,
-        stdout: JSON.stringify([{ number: 5, merged_at: "2026-01-01", user: { login: "carol" } }]),
-        stderr: "",
-      };
-    return {
-      code: 0,
-      stdout: JSON.stringify({ author: { login: "diegopetrucci" } }),
-      stderr: "",
-    };
+    return metadata(args, [
+      { number: 5, mergedAt: "2026-01-01", author: { login: "carol" } },
+      { number: 6, mergedAt: null, author: { login: "not-merged" } },
+      { number: 7, mergedAt: "2026-01-01", author: { login: "robot", __typename: "Bot" } },
+    ]);
   };
 }
 
@@ -105,12 +111,7 @@ test("owner emails are derived from range commits, not hardcoded", async () => {
     if (file === "git") return { code: 0, stdout: log, stderr: "" };
     const url = args[1];
     if (url.startsWith("search/users")) return { code: 0, stdout: '{"items":[]}', stderr: "" };
-    if (url.endsWith("/pulls")) return { code: 0, stdout: "[]", stderr: "" };
-    return {
-      code: 0,
-      stdout: JSON.stringify({ author: { login: "diegopetrucci" } }),
-      stderr: "",
-    };
+    return metadata(args);
   };
   const { contributors, unresolved } = await collectContributors({
     from: "a",
@@ -126,13 +127,7 @@ test("Cursor Agent co-author is non-human and needs no Contributors entry", asyn
     "abc123\x1fowner@private.example\x1fchange\n\nCo-authored-by: Cursor Agent <cursoragent@cursor.com>\n\x1e";
   const run = async (file, args) => {
     if (file === "git") return { code: 0, stdout: log, stderr: "" };
-    const url = args[1] ?? args[0];
-    if (url.endsWith("/pulls")) return { code: 0, stdout: "[]", stderr: "" };
-    return {
-      code: 0,
-      stdout: JSON.stringify({ author: { login: "diegopetrucci" } }),
-      stderr: "",
-    };
+    return metadata(args);
   };
   const dir = await mkdtemp(path.join(tmpdir(), "contributors-"));
   const file = path.join(dir, "body.md");
@@ -152,6 +147,7 @@ test("tool footers make no search calls and external emails are searched once", 
     log += `sha${i}\x1fcursoragent@cursor.com\x1fchange\n\nCo-authored-by: TLH <hi@thelastharness.com>\nCo-authored-by: Cursor Agent <cursoragent@cursor.com>\n\x1e`;
   }
   let searches = 0;
+  let batches = 0;
   const makeRun = (extra) => async (file, args) => {
     if (file === "git") return { code: 0, stdout: log + extra, stderr: "" };
     const url = args[1] ?? args[0];
@@ -159,19 +155,17 @@ test("tool footers make no search calls and external emails are searched once", 
       searches++;
       return { code: 0, stdout: '{"items":[{"login":"dave"}]}', stderr: "" };
     }
-    if (url.endsWith("/pulls")) return { code: 0, stdout: "[]", stderr: "" };
-    return {
-      code: 0,
-      stdout: JSON.stringify({ author: { login: "diegopetrucci" } }),
-      stderr: "",
-    };
+    batches++;
+    return metadata(args);
   };
   let result = await collectContributors({
     from: "a",
     to: "b",
     run: makeRun(""),
   });
+  assert.equal(batches, 2);
   assert.equal(searches, 0);
+  assert.equal(result.contributors.get("diegopetrucci").length, 31);
   assert.deepEqual([...result.contributors.keys()], ["diegopetrucci"]);
   assert.deepEqual(result.unresolved, []);
   const ext =
@@ -210,4 +204,56 @@ test("literal comment markers in code do not hide a visible Contributors section
   assert.deepEqual(checkContributors(map, fenced), []);
   const hidden = `Fixed \`<!--\`.\n\n<!--\n${SECTION}-->\n`;
   assert.match(checkContributors(map, hidden)[0], /Missing/);
+});
+
+test("an incomplete query cannot silently drop a commit or PR", async () => {
+  for (const mutate of [
+    (result) => {
+      result.errors = [{ message: "partial" }];
+    },
+    (result) => {
+      delete result.data.repository.c0;
+    },
+    (result) => {
+      result.data.repository.c0.oid = "wrong";
+    },
+    (result) => {
+      delete result.data.repository.c0.associatedPullRequests.pageInfo;
+    },
+    (result) => {
+      result.data.repository.c0.associatedPullRequests.nodes.push(null);
+    },
+  ]) {
+    const run = async (file, args) => {
+      if (file === "git") return fixtureRun()(file, args);
+      const result = JSON.parse(metadata(args).stdout);
+      mutate(result);
+      return { code: 0, stdout: JSON.stringify(result) };
+    };
+    await assert.rejects(collectContributors({ from: "a", to: "b", run }), /incomplete/i);
+  }
+});
+
+test("large PR associations retrieve all REST pages and a missing author uses email lookup", async () => {
+  const run = async (file, args) => {
+    if (file === "git") return fixtureRun()(file, args);
+    if (args[1] === "graphql") {
+      const result = JSON.parse(metadata(args, [], true).stdout);
+      result.data.repository.c0.author = null;
+      return { code: 0, stdout: JSON.stringify(result) };
+    }
+    if (args[1].startsWith("search/users"))
+      return { code: 0, stdout: '{"items":[{"login":"alice"}]}' };
+    assert.deepEqual(args.slice(2), ["--paginate", "--slurp"]);
+    return {
+      code: 0,
+      stdout: JSON.stringify([
+        [{ number: 1, merged_at: null, user: { login: "unmerged" } }],
+        [{ number: 2, merged_at: "date", user: { login: "pat" } }],
+      ]),
+    };
+  };
+  const result = await collectContributors({ from: "a", to: "b", run });
+  assert.deepEqual([...result.contributors.keys()], ["alice", "pat", "bob"]);
+  assert.deepEqual(result.contributors.get("pat"), ["PR #2"]);
 });

@@ -18,6 +18,7 @@
     "format": "oxfmt extensions scripts shared test",
     "format:check": "oxfmt --check extensions scripts shared test",
     "preflight:install-state": "node scripts/check-install-state.mjs",
+    "pr:watch": "node scripts/watch-pr.mjs",
     "sync:shared": "node scripts/sync-shared.mjs",
     "sync:shared:check": "node scripts/sync-shared.mjs --check",
     "test": "node --test test/*.test.mjs",
