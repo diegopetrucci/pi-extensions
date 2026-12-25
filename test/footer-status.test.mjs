@@ -192,7 +192,8 @@ function createCommandUnavailableError(command) {
 
 const gitFooterModule = await importTsModule("extensions/git-footer/index.ts");
 const gitFooterTesting = gitFooterModule.__testing;
-const minimalFooterTesting = (await importTsModule("extensions/minimal-footer/index.ts")).__testing;
+const minimalFooterModule = await importTsModule("extensions/minimal-footer/index.ts");
+const minimalFooterTesting = minimalFooterModule.__testing;
 
 const SAFE_GIT_STATUS_ARGS = [
   "--no-optional-locks",
@@ -1264,6 +1265,73 @@ async function settleExtensionWork() {
     });
   }
 }
+
+for (const [name, extension] of [
+  ["git-footer", gitFooterModule.default],
+  ["minimal-footer", minimalFooterModule.default],
+]) {
+  test(`${name} skips background work when its UI is unavailable`, async (t) => {
+    const handlers = new Map();
+    extension({ on: (event, handler) => handlers.set(event, handler) });
+    const calls = installSpawnSpy(t);
+    const timers = installIntervalSpy(t);
+    const sessionManager = {};
+    const modes = name === "git-footer" ? ["print", "json"] : ["print", "json", "rpc"];
+    for (const mode of modes) {
+      const ctx = {
+        cwd: "/tmp/headless-footer",
+        mode,
+        hasUI: mode === "rpc",
+        isProjectTrusted: () => true,
+        sessionManager,
+        ui: {
+          setFooter: () => assert.fail("unexpected footer"),
+          setStatus: () => assert.fail("unexpected status"),
+        },
+      };
+      for (const event of [
+        "session_start",
+        "model_select",
+        "turn_start",
+        "turn_end",
+        "session_shutdown",
+      ]) {
+        await handlers.get(event)?.({}, ctx);
+      }
+    }
+    await settleExtensionWork();
+    assert.deepEqual(calls, []);
+    assert.deepEqual(timers, []);
+  });
+}
+
+test("git-footer keeps RPC status updates and stops polling on a headless restart", async (t) => {
+  const handlers = new Map();
+  gitFooterModule.default({ on: (event, handler) => handlers.set(event, handler) });
+  const calls = installSpawnSpy(t);
+  const timers = installIntervalSpy(t);
+  const { statuses, ui } = createExtensionUi();
+  const ctx = {
+    cwd: "/tmp/git-footer-rpc",
+    ui,
+    mode: "rpc",
+    hasUI: true,
+    isProjectTrusted: () => true,
+  };
+  await handlers.get("session_start")({}, ctx);
+  await settleExtensionWork();
+  assert.equal(statuses.at(-1)?.value, "↑1 • PR #4");
+  const headless = { ...ctx, mode: "json", hasUI: false };
+  await handlers.get("session_start")({}, headless);
+  await handlers.get("turn_end")({}, headless);
+  await settleExtensionWork();
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].cleared, true);
+  assert.deepEqual(
+    calls.map(({ command }) => command),
+    ["git", "gh"],
+  );
+});
 
 test(
   "git-footer does not poll git or gh until the project is trusted",

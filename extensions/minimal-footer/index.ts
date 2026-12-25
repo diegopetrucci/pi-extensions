@@ -642,7 +642,12 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     const previous = states.get(ctx.sessionManager);
-    if (previous) disposeState(previous);
+    if (previous) {
+      disposeState(previous);
+      states.delete(ctx.sessionManager);
+    }
+    // RPC supports status text but cannot render a custom footer.
+    if (ctx.hasUI === false || ctx.mode === "rpc") return;
 
     const state: UsageSessionState = {
       config: loadConfig(ctx),
