@@ -672,37 +672,25 @@ async function hasPendingChanges(pi: ExtensionAPI, ctx: ExtensionContext): Promi
   return trackedChanges.length > 0;
 }
 
-function parsePrReference(ref: string): number | null {
+function parsePrReference(ref: string): { prNumber: number; repoUrl?: string } | null {
   const trimmed = ref.trim();
-
-  if (/^\d+$/.test(trimmed)) {
-    const num = Number(trimmed);
-    if (Number.isSafeInteger(num) && num > 0) {
-      return num;
-    }
-  }
-
-  // Try to extract from GitHub URL
-  // Formats: https://github.com/owner/repo/pull/123
-  //          github.com/owner/repo/pull/123
   const urlMatch = trimmed.match(
-    /^(?:https?:\/\/)?(?:www\.)?github\.com\/[^/]+\/[^/]+\/pull\/(\d+)(?:[/?#]|$)/i,
+    /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/i,
   );
-  if (urlMatch) {
-    const num = Number(urlMatch[1]);
-    return Number.isSafeInteger(num) && num > 0 ? num : null;
-  }
+  if (!urlMatch && !/^\d+$/.test(trimmed)) return null;
+  const prNumber = Number(urlMatch ? urlMatch[2] : trimmed);
+  if (!Number.isSafeInteger(prNumber) || prNumber <= 0) return null;
 
-  return null;
+  return urlMatch ? { prNumber, repoUrl: `https://github.com/${urlMatch[1]}` } : { prNumber };
 }
 
 async function getPrInfo(
   pi: ExtensionAPI,
-  prNumber: number,
+  prRef: string,
 ): Promise<{ baseBranch: string; title: string; headBranch: string } | null | "timedOut"> {
   const { stdout, code, killed } = await pi.exec(
     "gh",
-    ["pr", "view", String(prNumber), "--json", "baseRefName,title,headRefName"],
+    ["pr", "view", prRef, "--json", "baseRefName,title,headRefName"],
     { timeout: GIT_GH_COMMAND_TIMEOUT_MS },
   );
 
@@ -726,14 +714,40 @@ async function checkoutPullRequest(
   ctx: ExtensionContext,
   ref: string,
 ): Promise<ReviewTarget | null> {
-  const prNumber = parsePrReference(ref);
-  if (!prNumber) {
+  const parsed = parsePrReference(ref);
+  if (!parsed) {
     ctx.ui.notify("Invalid PR reference. Enter a number or GitHub PR URL.", "error");
     return null;
   }
 
+  const { prNumber, repoUrl } = parsed;
+  let prRef = String(prNumber);
+  if (repoUrl) {
+    const { stdout, code, killed } = await pi.exec(
+      "gh",
+      ["repo", "view", "--json", "url", "--jq", ".url"],
+      { timeout: GIT_GH_COMMAND_TIMEOUT_MS },
+    );
+    const currentRepo = stdout.trim();
+    if (killed || code !== 0 || !currentRepo) {
+      ctx.ui.notify(
+        killed ? "gh repo view timed out." : "Could not verify the current repository with gh.",
+        "error",
+      );
+      return null;
+    }
+    if (currentRepo.toLowerCase() !== repoUrl.toLowerCase()) {
+      ctx.ui.notify(
+        `PR #${prNumber} belongs to ${repoUrl}, but gh is using ${currentRepo}. Open the matching repository to review it.`,
+        "error",
+      );
+      return null;
+    }
+    prRef = `${currentRepo}/pull/${prNumber}`;
+  }
+
   ctx.ui.notify(`Fetching PR #${prNumber} info...`, "info");
-  const prInfo = await getPrInfo(pi, prNumber);
+  const prInfo = await getPrInfo(pi, prRef);
   if (prInfo === "timedOut") {
     ctx.ui.notify(`gh pr view timed out while fetching PR #${prNumber}.`, "error");
     return null;
@@ -757,11 +771,9 @@ async function checkoutPullRequest(
   }
 
   ctx.ui.notify(`Checking out PR #${prNumber}...`, "info");
-  const { stdout, stderr, code, killed } = await pi.exec(
-    "gh",
-    ["pr", "checkout", String(prNumber)],
-    { timeout: PR_CHECKOUT_TIMEOUT_MS },
-  );
+  const { stdout, stderr, code, killed } = await pi.exec("gh", ["pr", "checkout", prRef], {
+    timeout: PR_CHECKOUT_TIMEOUT_MS,
+  });
   if (killed) {
     ctx.ui.notify("gh pr checkout timed out; check the working tree before retrying.", "error");
     return null;
