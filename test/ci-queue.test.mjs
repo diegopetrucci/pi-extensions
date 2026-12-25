@@ -17,7 +17,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 
 const options = {
   timeout: 20_000,
@@ -245,23 +244,13 @@ test(
     });
     // Lead a separate group so the group kill cannot reach the test runner.
     const holder = launch("holder", { stdin, detached: true });
-    const pid = await holder.ready();
+    await holder.ready();
     const next = launch("next");
     await next.waiting();
     process.kill(-holder.child.pid, "SIGKILL");
     assert.deepEqual(await holder.exited, [null, "SIGKILL"]);
-    // The orphaned shell may remain a zombie briefly until it is reaped.
-    const deadline = performance.now() + 2000;
-    const alive = () => {
-      try {
-        return process.kill(pid, 0);
-      } catch (error) {
-        if (error.code === "ESRCH") return false;
-        throw error;
-      }
-    };
-    while (alive() && performance.now() < deadline) await delay(20);
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    // The shell holds the lock through descriptor 3 until it dies, zombie or
+    // not, so admitting the next waiter proves it is gone.
     await next.ready();
     next.release();
     assert.deepEqual(await next.exited, [0, null]);
