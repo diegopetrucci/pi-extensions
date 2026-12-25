@@ -1,7 +1,5 @@
-import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
-import { isInside } from "./is-inside.ts";
+import { assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 
 import type {
@@ -303,52 +301,6 @@ async function gitStatusShort(
   });
   if (result.killed || result.code !== 0) return undefined;
   return result.stdout.trim();
-}
-
-async function assertToolPathInsideCwd(
-  cwd: string,
-  rawPath: unknown,
-  toolName: string,
-): Promise<string | undefined> {
-  if (rawPath !== undefined && typeof rawPath !== "string")
-    return `${toolName} path must be a string.`;
-  // A path is allowed if it resolves inside EITHER the realpath'd root (root) OR
-  // the lexical cwd (lexicalCwd), the latter covering a root whose realpath failed.
-  const root = await fs.realpath(cwd).catch(() => path.resolve(cwd));
-  const lexicalCwd = path.resolve(cwd);
-  const escapes = (resolved: string) =>
-    !isInside(root, resolved) && !isInside(lexicalCwd, resolved);
-  try {
-    const { strict, fallbacks } = toolPathCandidates(
-      toolName,
-      typeof rawPath === "string" ? rawPath : ".",
-      cwd,
-    );
-    // Every strict candidate (as-written and Pi <=1.10 `@`/Unicode-space resolutions) is checked regardless of existence, following
-    // symlinks through the nearest existing ancestor and dangling links.
-    for (const candidate of strict) {
-      const resolved = await resolveThroughSymlinks(candidate);
-      if (escapes(resolved)) return `${toolName} is limited to the audited checkout: ${resolved}`;
-    }
-    // Spelling-variant fallbacks (Pi uses one only if it exists): strict when lexically inside the checkout; otherwise
-    // they only matter if they exist (they also rewrite the checkout's own name).
-    for (const variant of fallbacks) {
-      const lexicallyInside = isInside(root, variant) || isInside(lexicalCwd, variant);
-      if (
-        !lexicallyInside &&
-        !(await fs.lstat(variant).then(
-          () => true,
-          () => false,
-        ))
-      )
-        continue;
-      const resolved = await resolveThroughSymlinks(variant);
-      if (escapes(resolved)) return `${toolName} is limited to the audited checkout: ${resolved}`;
-    }
-  } catch {
-    return `${toolName} path could not be resolved safely.`;
-  }
-  return undefined;
 }
 
 function getUnsafePatternReason(value: unknown, label: string): string | undefined {
@@ -1300,13 +1252,19 @@ function createAuditRuntimeGuardExtension(options: {
           options.cwd,
           (event.input as { path?: unknown }).path,
           "read",
+          "audited checkout",
         );
         if (reason) return { block: true, reason };
       }
 
       if (event.toolName === "grep" || event.toolName === "find" || event.toolName === "ls") {
         const input = asRecord(event.input) ?? {};
-        const reason = await assertToolPathInsideCwd(options.cwd, input.path, event.toolName);
+        const reason = await assertToolPathInsideCwd(
+          options.cwd,
+          input.path,
+          event.toolName,
+          "audited checkout",
+        );
         if (reason) return { block: true, reason };
         if (event.toolName === "grep") {
           const globReason = getUnsafePatternReason(input.glob, "grep glob");
