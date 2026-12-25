@@ -18,7 +18,7 @@ import {
   discoverPackages,
   findRoot,
   isExactNotFound,
-  releaseOrder,
+  releaseBatches,
 } from "./release-workspace.mjs";
 
 import { parseEvidence } from "./release-evidence.mjs";
@@ -137,8 +137,9 @@ function evidenceOrder(packagesByName, evidence) {
   });
 }
 
-function assertEvidenceOrder(selected, evidence) {
-  const expected = releaseOrder(selected).map((pkg) => pkg.name);
+function verifiedReleaseBatches(selected, evidence) {
+  const batches = releaseBatches(selected);
+  const expected = batches.flat().map((pkg) => pkg.name);
   const actual = evidence.map(({ name }) => name);
   if (expected.length !== actual.length || expected.some((name, index) => name !== actual[index])) {
     throw new Error(
@@ -148,6 +149,7 @@ function assertEvidenceOrder(selected, evidence) {
   const rootIndex = selected.findIndex((pkg) => pkg.umbrella);
   if (rootIndex !== -1 && rootIndex !== selected.length - 1)
     throw new Error("Release evidence must publish the root package last when selected");
+  return batches;
 }
 
 function parsePack(stdout, label) {
@@ -409,23 +411,49 @@ function defaultSleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function verifyPublishedWithRetry(pkg, version, expectedPack, run, root, sleep, now) {
-  const deadline = now() + PUBLISHED_VISIBILITY_TIMEOUT_MS;
+async function publishBatch(batch, { upload, snapshotPacks, run, root, log, sleep, now }) {
+  // Acceptance order is deadline order. All reads and waits must fit the oldest
+  // outstanding package's window, even while checking a newly accepted sibling.
+  const pending = [];
   function remainingTime() {
+    const { deadline, label } = pending[0];
     const remaining = Math.floor(deadline - now());
-    if (remaining <= 0)
-      throw new Error(`Published package did not become visible: ${pkg.name}@${version}`);
+    if (remaining <= 0) throw new Error(`Published package did not become visible: ${label}`);
     return remaining;
   }
   const readBeforeDeadline = (file, args, options) =>
     run(file, args, { ...options, timeout: Math.min(REGISTRY_READ_TIMEOUT_MS, remainingTime()) });
+  const wait = () => sleep(Math.min(PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS, remainingTime()));
 
-  // Only an exact not-found is propagation delay. Other registry errors throw immediately.
-  while (!(await checkPublishedVersion(pkg, version, expectedPack, readBeforeDeadline, root))) {
-    await sleep(Math.min(PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS, remainingTime()));
+  async function verify({ pkg, label }) {
+    const { version } = pkg.manifest;
+    const expectedPack = snapshotPacks.get(pkg.name);
+    // Only an exact not-found can be deferred. All other failures stop the release.
+    if (!(await checkPublishedVersion(pkg, version, expectedPack, readBeforeDeadline, root)))
+      return false;
+    await checkLatestTag(pkg, version, readBeforeDeadline, root);
+    remainingTime();
+    log(`publish-release: published ${label}`);
+    return true;
   }
-  await checkLatestTag(pkg, version, readBeforeDeadline, root);
-  remainingTime();
+
+  for (const pkg of batch) {
+    if (pending.length) remainingTime();
+    const label = `${pkg.name}@${pkg.manifest.version}`;
+    await upload(pkg, label);
+    const accepted = { pkg, label, deadline: now() + PUBLISHED_VISIBILITY_TIMEOUT_MS };
+    pending.push(accepted);
+    log(`publish-release: npm accepted ${label}; waiting for registry visibility`);
+    if (await verify(accepted)) pending.pop();
+  }
+
+  // Share the first retry wait, then finish verification in acceptance order.
+  if (!pending.length) return;
+  await wait();
+  while (pending.length) {
+    if (await verify(pending[0])) pending.shift();
+    else await wait();
+  }
 }
 
 export async function defaultCreateTagSnapshot(root, tag, run = defaultRun) {
@@ -531,7 +559,7 @@ export async function publishRelease({
     const currentByName = new Map(currentPackages.map((pkg) => [pkg.name, pkg]));
     const snapshotByName = new Map(snapshotPackages.map((pkg) => [pkg.name, pkg]));
     const selected = evidenceOrder(currentByName, snapshotEvidence);
-    assertEvidenceOrder(selected, snapshotEvidence);
+    const batches = verifiedReleaseBatches(selected, snapshotEvidence);
     const selectedRoot = selected.find((pkg) => pkg.umbrella);
     if (selectedRoot && selectedRoot.manifest.version !== releaseVersion(version)) {
       throw new Error(
@@ -599,11 +627,11 @@ export async function publishRelease({
     const skipped = plan.filter((entry) => entry.action === "skip");
     const toPublish = plan.filter((entry) => entry.action === "publish");
     if (!dryRun && toPublish.length > 0) {
-      for (const [index, entry] of toPublish.entries()) {
-        const label = `${entry.name}@${entry.version}`;
-        const pkg = currentByName.get(entry.name);
-        const artifact = currentPacks.get(entry.name);
-        log(`publish-release: publishing ${label} (${index + 1}/${toPublish.length})`);
+      const names = new Set(toPublish.map(({ name }) => name));
+      let count = 0;
+      const upload = async (pkg, label) => {
+        const artifact = currentPacks.get(pkg.name);
+        log(`publish-release: publishing ${label} (${++count}/${toPublish.length})`);
         await checked(
           npmRun,
           "npm",
@@ -618,19 +646,14 @@ export async function publishRelease({
             `--registry=${PUBLIC_REGISTRY}`,
           ],
           { cwd: root },
-          `publish ${entry.name}@${entry.version}`,
+          `publish ${label}`,
         );
-        log(`publish-release: npm accepted ${label}; waiting for registry visibility`);
-        await verifyPublishedWithRetry(
-          pkg,
-          entry.version,
-          snapshotPacks.get(entry.name),
-          npmRun,
-          root,
-          sleep,
-          now,
+      };
+      for (const batch of batches) {
+        await publishBatch(
+          batch.filter((pkg) => names.has(pkg.name)),
+          { upload, snapshotPacks, run: npmRun, root, log, sleep, now },
         );
-        log(`publish-release: published ${label}`);
       }
     }
 
