@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { prepareRelease, PUBLIC_REGISTRY } from "../scripts/prepare-release.mjs";
+import { inspectInParallel, prepareRelease, PUBLIC_REGISTRY } from "../scripts/prepare-release.mjs";
 
 async function json(filePath, value) {
   await mkdir(path.dirname(filePath), { recursive: true });
@@ -914,4 +914,50 @@ test("invalid previousTag is rejected", async (t) => {
     }),
     /previousTag must look like v<semver>/,
   );
+});
+
+test("inspection stops scheduling on failure and drains the bounded group", async () => {
+  const started = [];
+  const finished = [];
+  const packages = Array.from({ length: 20 }, (_, i) => i);
+  const inspect = async (item) => {
+    started.push(item);
+    if (item === 0) throw new Error("registry unavailable");
+    await new Promise((resolve) => setImmediate(resolve));
+    finished.push(item);
+  };
+  await assert.rejects(inspectInParallel(packages, inspect), /registry unavailable/);
+  assert.deepEqual(started, packages.slice(0, 12));
+  assert.deepEqual(finished, started.slice(1));
+});
+
+test("inspections keep input order across batches even when the first package finishes last", async () => {
+  const packages = Array.from({ length: 25 }, (_, i) => i);
+  const results = await inspectInParallel(packages, async (item) => {
+    if (item === 0) await new Promise((resolve) => setImmediate(resolve));
+    return item * 2;
+  });
+  assert.deepEqual(
+    results,
+    packages.map((item) => item * 2),
+  );
+});
+
+test("target version probes overlap and all complete before the first write", async (t) => {
+  const { root } = await fixture(t);
+  const runner = mockRunner(root, { local: changedHashes });
+  const probes = [];
+  let completed = 0;
+  const run = async (file, args, options) => {
+    if (args[0] === "view") {
+      probes.push(args[1]);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(probes.length, 3);
+      completed++;
+    }
+    if (args[0] === "install") assert.equal(completed, 3);
+    return runner(file, args, options);
+  };
+  await prepareRelease({ cwd: root, inputPath: "release.json", write: true, run });
+  assert.equal(completed, 3);
 });
