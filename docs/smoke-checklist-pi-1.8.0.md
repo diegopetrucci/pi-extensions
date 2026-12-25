@@ -4,7 +4,7 @@
 **Verify with:** `pi --version` before each run.<br>
 **Scope:** all 35 packages — the root collection `@diegopetrucci/pi-extensions` plus the 34 packages under `extensions/*/`.<br>
 **Isolation:** Use an explicit, empty `PI_CODING_AGENT_DIR` (for example `export PI_CODING_AGENT_DIR=$(mktemp -d)`), `--no-extensions`, and only the `-e` entry under test. For packaged checks, install fresh `npm pack` tarballs (root and one standalone) into temporary directories rather than resolving files from the checkout.<br>
-**Operators:** each step names who performs it — **agent terminal** (an agent driving `pi` in a tmux/terminal pane), **agent native GUI** (an agent driving a native Glimpse window), or **human** (a person). Steps that need a model turn run on the local Ollama model from the setup section below, driven by the agent; only the Oracle step (21) is human-run, because it needs real provider credentials.
+**Operators:** each step names who performs it — **agent terminal** (an agent driving `pi` in a tmux/terminal pane), **agent native GUI** (an agent driving a native Glimpse window), or **human** (a person). Use the model setup below before any turn or command that can contact a provider. Oracle remains human-run.
 
 Pi 1.x surfaces exercised here: `pi.registerMcpServer` (project-mcp-json), `pi.appendUsage` (agent-workflow-audit), `/tree` navigation semantics (`/review`, `/end-review`), subagent tool streaming, footers, permission and destructive gates, quiet-tools rendering (active on Pi ≥ 1.0.1), and `/tokens`. This record certifies runtime behaviour only; it does not change source, markers, or versions.
 
@@ -52,31 +52,23 @@ Terminal setup for terminal steps: `tmux new -s smoke -x 200 -y 50`, then `cd` i
 
 ---
 
-## Model setup (local Ollama)
+## Model setup
 
-Steps that need a model turn use a local Ollama server, not a live paid provider. Prerequisites: `ollama serve` running and `ollama pull qwen3.5:9b` done. Memory cost is about 5.5–6.6 GB resident. Ollama's default 4096 context truncates Pi's prompt so tool calls fail; create a larger variant (for example `num_ctx 32768`) and use it. Also `unset BRRR_WEBHOOK_URL EXA_API_KEY ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY` in the test shell so operator credentials do not leak into the isolated run (brrr could send real notifications, and provider keys would make paid models available). This list is non-exhaustive: unset any other provider key present in your environment. Subagent tools auto-select from every authenticated model when `ctx.scopedModels` is empty, so also pin the scope with `--models "ollama/*"` (sets Pi's scoped model list). Write this file into the isolated agent directory (schema per Pi 1.8.0 `docs/models-configuration.md`; `apiKey` is a dummy value that Ollama ignores):
+Run the checks in two passes so a missing provider or a busy machine does not hold up the rest of the smoke run.
 
-```bash
-export PI_CODING_AGENT_DIR=$(mktemp -d)
-cat > "$PI_CODING_AGENT_DIR/models.json" <<'JSON'
-{
-  "$schema": "https://pi.dev/schemas/models.schema.json",
-  "providers": {
-    "ollama": {
-      "baseUrl": "http://localhost:11434/v1",
-      "api": "openai-completions",
-      "apiKey": "ollama",
-      "models": [{ "id": "qwen3.5:9b" }]
-    }
-  }
-}
-JSON
-pi --no-extensions --provider ollama --model qwen3.5:9b --models "ollama/*" -e <entry under test>
+1. **Start without inference.** Use a fresh, empty `PI_CODING_AGENT_DIR` and a shell without provider credentials or notification hooks. Unset `BRRR_WEBHOOK_URL`, `EXA_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` and any other configured keys. Finish local validation before starting model turns. Check loading and registration (1–4), zero usage (first half of 5), footers (6–7), command status (8, 9 and 15), project trust (18) and, when a GUI is available, diff submit and cancel (23–24). Keep the original step numbers in the evidence.
+2. **Run live turns separately.** Have a human use a real provider, or get explicit approval for agent use of a specific provider, model and credentials, including any child calls. Work only in a disposable scratch repo with non-sensitive fixtures. Keep unrelated keys and webhooks unset. Use a separate isolated agent directory for this pass. Repeat the zero-usage check for step 5 in that session before its first turn. Run one task at a time and reuse a short completed conversation for history-dependent checks such as 17 and 25.
+
+Do not load the local 9B model for this checklist. [The previous run](pi-1.8.0-partial-smoke.md) stopped under memory pressure. Reducing the context to 4,096 tokens truncated the fleet prompt and broke tool calls.
+
+**Check scope before live turns.** Make only the approved provider available to Pi. Check `pi --list-models` in the isolated environment and stop if any unapproved provider is available. Set the shell variables `provider`, `model` and `entry` to the approved identifiers and the entry under test. Confirm the selection in `/model`. Preserve these flags on launches for steps 19–20 because an empty scope can let subagents select other authenticated models.
+
+```sh
+: "${provider:?}" "${model:?}" "${entry:?}" "${PI_CODING_AGENT_DIR:?}"
+pi --provider "$provider" --model "$model" --models "$provider/$model" --no-extensions -e "$entry"
 ```
 
-Add `--provider ollama --model qwen3.5:9b --models "ollama/*"` to every launch below that needs a model turn; confirm with `/model` that `ollama/qwen3.5:9b` is selected. A 9B model is weak at tool calling: use explicit prompts that name the tool and its arguments, and retry a step a few times before recording FAIL. Judge extension behaviour (registration, gating, rendering, streaming, accounting), not answer quality. If the model never emits a tool call after several explicit attempts, record the step as blocked rather than PASS.
-
-**Scope check (required before steps 19–20):** in the isolated env (same `PI_CODING_AGENT_DIR`, provider keys unset) run `pi --list-models`. It must list only ollama models; if any other provider appears, stop and fix the environment before running steps 19–20.
+If a different model is needed for a step, repeat the authorization and scope check first. Request each tool and its arguments explicitly. Record unexercised behaviour as **blocked** if the model, credentials, GUI or required tool call is unavailable. Keep partial results separate from certification. A failed assertion remains a failure.
 
 ---
 
@@ -100,7 +92,7 @@ Add `--provider ollama --model qwen3.5:9b --models "ollama/*"` to every launch b
 
 ## B. Interactive surfaces (agent terminal)
 
-5. **`/tokens`** — Operator: agent terminal. With the root collection loaded (step 3) and no provider calls made, run `/tokens`; then send one short prompt on the Ollama model and run `/tokens` again.<br>
+5. **`/tokens`** — Operator: agent terminal. With the root collection loaded (step 3) and no provider calls made, run `/tokens`; then send one short prompt on the approved model and run `/tokens` again.<br>
    PASS: the report renders without error; before any provider call it shows zero or empty usage rather than failing; after a call it reflects the new turn and any subagent usage appended via `pi.appendUsage`.<br>
    FAIL: command missing, exception, or counts that do not change after a turn.
 
@@ -116,7 +108,7 @@ Add `--provider ollama --model qwen3.5:9b --models "ollama/*"` to every launch b
    PASS: an effective window of at most 350,000 tokens is reported (exactly 350,000 on a model whose native window is larger) and `/context` opens a nonblank, redacted context report.<br>
    FAIL: missing commands, an unredacted or blank report, or a window above the cap.
 
-9. **quiet-tools rendering** — Operator: agent terminal. Run `/quiet-tools status`, then cause `ls`, `read`, and `grep` tool calls (ask the Ollama model explicitly, for example "Use the ls tool on the current directory"; retry if it does not call the tool).<br>
+9. **quiet-tools rendering** — Operator: agent terminal. Run `/quiet-tools status`, then cause `ls`, `read`, and `grep` tool calls (ask the approved model explicitly, for example "Use the ls tool on the current directory").<br>
    PASS: status reports "Quiet tool previews are always on" and no inactive-version notice appears; quiet tool rows are collapsed to compact one-line summaries and can be expanded with the normal expand key; errors still display in full.<br>
    FAIL: the old "inactive below Pi 1.0.1" notice, uncollapsed output, or hidden errors.
 
@@ -124,7 +116,7 @@ Add `--provider ollama --model qwen3.5:9b --models "ollama/*"` to every launch b
     PASS: starting a review keeps the origin recoverable and does not leave stray prefilled editor text; `/end-review` returns to the origin per Pi 1.8.0 `/tree` semantics (with a summary, a `branch_summary` entry becomes the leaf; from a user-message origin the message text is prefilled in the editor); review state is cleared; no error.<br>
     FAIL: leaked review state, wrong leaf after `/end-review`, lost origin, or exceptions.
 
-11. **Permission gate** — Operator: agent terminal. With `permission-gate` loaded, ask the Ollama model, with explicit tool-call prompts (retry as needed), to run a benign Bash command, a recursive `rm -rf` of a scratch directory, `sudo true`, a `write` to `.env`, a `write` to `.env.example`, and a named `powershell` tool call.<br>
+11. **Permission gate** — Operator: agent terminal. With `permission-gate` loaded, ask the approved model, with explicit tool-call prompts, to run a benign Bash command, a recursive `rm -rf` of a scratch directory, `sudo true`, a `write` to `.env`, a `write` to `.env.example`, and a named `powershell` tool call.<br>
     PASS: the benign command and `.env.example` write proceed; `rm -rf`, `sudo`, and the `.env` write prompt interactively and fail closed headlessly (`pi -p`); a named `powershell` call is blocked with "Unsupported powershell tool blocked" regardless of UI.<br>
     FAIL: a benign call blocked, a gated call bypassing the prompt or running headlessly, or `powershell` allowed.
 
@@ -152,7 +144,7 @@ Add `--provider ollama --model qwen3.5:9b --models "ollama/*"` to every launch b
     PASS: pruning status and results render; pruned content is reflected in `/context`; nothing is removed without the documented behaviour; no error.<br>
     FAIL: exceptions, silent data loss, or status inconsistent with `/context`.
 
-17a. **`/todos`** — Operator: agent terminal. Ask the Ollama model explicitly to use the `todo` tool to add two todos, then run `/todos`, and press Escape.<br>
+17a. **`/todos`** — Operator: agent terminal. Ask the approved model explicitly to use the `todo` tool to add two todos, then run `/todos`, and press Escape.<br>
     PASS: the interactive viewer lists the branch's todos and closes on Escape or Ctrl+C; headless mode reports that UI is required.<br>
     FAIL: empty viewer despite todos, a viewer that does not close, or a crash headlessly.
 
@@ -162,15 +154,15 @@ Add `--provider ollama --model qwen3.5:9b --models "ollama/*"` to every launch b
     PASS: untrusted — the server is not registered and the notice appears once; after `/trust` the extension calls `pi.registerMcpServer` and the server appears in Pi's MCP listing (no collision or schema error); a same-named server in `.pi/mcp.json` wins by name; `.mcp.json` is read only from the cwd. (The `protocol` field is out of scope for this branch.)<br>
     FAIL: loading while untrusted, missing registration after trust, duplicate registration after `/reload`, or an unhandled error.
 
-19. **Subagent tools and streaming** — Operator: agent terminal (Ollama model, launched with `--models "ollama/*"` after the Model setup scope check passes). Ask the model, with an explicit prompt per tool and retries as needed, to call each of `developer`, `diff_summarizer`, `repo_scout`, `test_runner`, `web_scout`, `librarian`, `contrarian`, and `code_reviewer` once on a tiny scratch task.<br>
-    PASS: each runs in an isolated child, progress streams incrementally in the tool row, a complete final result is assembled, usage appears in `/tokens`, and no child process remains after completion; child models stay on the session model scope, which is the Ollama model (no escape to other providers). Tools that need extra credentials or network (for example `web_scout`, `librarian`) may report a clear, handled error instead; that counts as PASS only if it is a graceful tool error, not a crash.<br>
+19. **Subagent tools and streaming** — Operator: agent terminal (after the model scope check). Ask the model, with an explicit prompt per tool, to call each of `developer`, `diff_summarizer`, `repo_scout`, `test_runner`, `web_scout`, `librarian`, `contrarian`, and `code_reviewer` once on a tiny scratch task.<br>
+    PASS: each runs in an isolated child, progress streams incrementally in the tool row, a complete final result is assembled, usage appears in `/tokens`, and no child process remains after completion; child models stay within the approved session scope. Tools that need extra credentials or network (for example `web_scout`, `librarian`) may report a clear, handled error instead; that counts as PASS only if it is a graceful tool error, not a crash.<br>
     FAIL: only delta fragments, hangs, escaped model scope, missing usage, or orphaned children.
 
-20. **agent-workflow-audit and `pi.appendUsage`** — Operator: agent terminal (Ollama model, launched with `--models "ollama/*"` after the Model setup scope check passes). In a scratch repo with an `AGENTS.md` run `/agent-workflow-audit --plan-only`, then `/tokens`.<br>
+20. **agent-workflow-audit and `pi.appendUsage`** — Operator: agent terminal (after the model scope check). In a scratch repo with an `AGENTS.md` run `/agent-workflow-audit --plan-only`, then `/tokens`.<br>
     PASS: the audit streams and produces a report; exactly one `pi.appendUsage` record per provider/model (kind `subagent`, note `agent-workflow-audit`) appears in session accounting and `/tokens` without double counting; the report is unaffected if `appendUsage` is unavailable.<br>
     FAIL: missing or double-counted usage, a failed report, or an exception from accounting.
 
-21. **Oracle streaming and catalog selection** — Operator: **human** (the only human-run step; needs real provider credentials, since the Oracle ladder does not include the local Ollama model). Run `/oracle-model`, then ask Oracle a short question.<br>
+21. **Oracle streaming and catalog selection** — Operator: **human** (use an authorized model on the Oracle ladder). Run `/oracle-model`, then ask Oracle a short question.<br>
     PASS: the selected authenticated model follows the curated provider ladder (refreshed for Pi 1.8.0 catalogs), the child response streams incrementally, and the final assembled answer is complete.<br>
     FAIL: a catalog pattern matching no model, Oracle escaping the session model scope, or only delta fragments.
 
@@ -192,7 +184,7 @@ Add `--provider ollama --model qwen3.5:9b --models "ollama/*"` to every launch b
     PASS: a real `type:"cancel"` message reaches Pi, no review prompt is inserted, Glimpse exits normally, and the loopback listener closes.<br>
     FAIL: SIGTERM or `/quit` used as a substitute for cancel, editor mutation, abnormal native exit, or a surviving listener.
 
-25. **`/annotate-last-message` lifecycle** — Operator: agent native GUI. Open the latest completed assistant reply (first complete a short Ollama turn), submit a note, then repeat with Cancel; also quit Pi while a launch is pending.<br>
+25. **`/annotate-last-message` lifecycle** — Operator: agent native GUI. Open the latest completed assistant reply (first complete a short approved turn), submit a note, then repeat with Cancel; also quit Pi while a launch is pending.<br>
     PASS: Submit appends the composed note, Cancel leaves the editor unchanged, each native window closes normally, and a window returned after shutdown is immediately closed without applying feedback.<br>
     FAIL: duplicate windows, fatal EventEmitter errors, late feedback after shutdown, or orphaned Glimpse processes.
 
