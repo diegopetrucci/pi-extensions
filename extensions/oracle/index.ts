@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type, type TUnsafe } from "typebox";
+import { SUBAGENT_MCP_TOOLS } from "./subagent-mcp.ts";
 
 // Local helper: pi-ai 1.5 StringEnum no longer returns a TypeBox schema, which breaks Static inference.
 function StringEnum<const T extends readonly string[]>(
@@ -118,13 +119,6 @@ interface OraclePreferences {
   thinkingLevel?: ThinkingLevel;
 }
 
-const SUBAGENT_MCP_TOOLS = [
-  "mcp__*",
-  "tool_search",
-  "list_mcp_resources",
-  "list_mcp_resource_templates",
-  "read_mcp_resource",
-];
 const READ_ONLY_TOOLS = ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS];
 const READ_ONLY_PLUS_BASH_TOOLS = ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS];
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "xhigh";

@@ -1,6 +1,12 @@
 import * as path from "node:path";
 import { assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
+import {
+  SUBAGENT_MCP_TOOLS,
+  createMcpSubagentFactories,
+  isMcpCompatibleVersion,
+  isSubagentMcpTool,
+} from "./subagent-mcp.ts";
 
 import type {
   AgentSession,
@@ -16,7 +22,6 @@ import {
   getAgentDir,
   getMarkdownTheme,
 } from "@earendil-works/pi-coding-agent";
-import * as piCodingAgent from "@earendil-works/pi-coding-agent";
 import * as piTui from "@earendil-works/pi-tui";
 import { Container, Markdown, matchesKey, Spacer, Text } from "@earendil-works/pi-tui";
 
@@ -337,41 +342,6 @@ const SAFE_DIRECT_COMMANDS = new Set([
   "yarn",
 ]);
 
-const SUBAGENT_MCP_TOOLS = [
-  "mcp__*",
-  "tool_search",
-  "list_mcp_resources",
-  "list_mcp_resource_templates",
-  "read_mcp_resource",
-];
-
-/** Returns true when v is a semver string >=1.0.4 (ignores prerelease; missing/garbage -> false). */
-function isMcpCompatibleVersion(v: string | undefined): boolean {
-  if (!v) return false;
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v);
-  if (!m) return false;
-  const major = Number(m[1]),
-    minor = Number(m[2]),
-    patch = Number(m[3]);
-  if (major !== 1) return major > 1;
-  if (minor !== 0) return minor > 0;
-  return patch >= 4;
-}
-
-// Safe runtime access to MCP/tool-search factories — feature-detected for Pi >=0.99.0 hosts.
-// Additionally gated on VERSION >=1.0.4: on older hosts mcp__* allowlist entries are exact-name
-// matches that resolve nothing, so spawning MCP servers provides no benefit.
-function createMcpSubagentFactories(): ExtensionFactory[] {
-  const ns = piCodingAgent as Record<string, unknown>;
-  if (!isMcpCompatibleVersion(ns["VERSION"] as string | undefined)) return [];
-  const factories: ExtensionFactory[] = [];
-  const mcp = ns["createMcpExtension"];
-  const toolSearch = ns["createToolSearchExtension"];
-  if (typeof mcp === "function") factories.push((mcp as () => ExtensionFactory)());
-  if (typeof toolSearch === "function") factories.push((toolSearch as () => ExtensionFactory)());
-  return factories;
-}
-
 // Teardowns for children whose prompt outlived the settle window; run on prompt settle or parent shutdown.
 const deferredTeardowns = new Set<() => Promise<void>>();
 
@@ -394,16 +364,6 @@ async function disposeSubagentSession(session: AgentSession | undefined): Promis
     // Shutdown errors must not prevent dispose.
   }
   session.dispose();
-}
-
-function isSubagentMcpTool(toolName: string): boolean {
-  return (
-    toolName.startsWith("mcp__") ||
-    toolName === "tool_search" ||
-    toolName === "list_mcp_resources" ||
-    toolName === "list_mcp_resource_templates" ||
-    toolName === "read_mcp_resource"
-  );
 }
 
 const READ_ONLY_GIT_SUBCOMMANDS = new Set([

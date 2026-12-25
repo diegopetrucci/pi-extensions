@@ -51,6 +51,10 @@ for (const [helper, modulePath] of [
   ["assertToolPathInsideCwd", "./checkout-path-guard.ts"],
   ["getUnsafePathPatternReason", "./checkout-path-guard.ts"],
   ["resolveRunCwd", "./pi-tool-paths.ts"],
+  ["isMcpCompatibleVersion", "./subagent-mcp.ts"],
+  ["createMcpSubagentFactories", "./subagent-mcp.ts"],
+  ["isSubagentMcpTool", "./subagent-mcp.ts"],
+  ["SUBAGENT_MCP_TOOLS", "./subagent-mcp.ts"],
 ]) {
   const header = `import { ${helper} } from "${modulePath}";`;
 

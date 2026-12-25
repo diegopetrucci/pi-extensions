@@ -2,6 +2,12 @@ import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
+import {
+  SUBAGENT_MCP_TOOLS,
+  createMcpSubagentFactories,
+  isMcpCompatibleVersion,
+  isSubagentMcpTool,
+} from "./subagent-mcp.ts";
 
 import type {
   AgentSession,
@@ -19,7 +25,6 @@ import {
   getAgentDir,
   getMarkdownTheme,
 } from "@earendil-works/pi-coding-agent";
-import * as piCodingAgent from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
@@ -60,50 +65,6 @@ const TRIAGE_COMMAND_USAGE =
   "Usage: /triage-comments [paste | pr [<PR URL or number>] | <PR URL or number>]\nInteractive UI mode lets you paste feedback or fetch PR comments, optionally hide resolved/outdated inline review comments, then confirm all displayed comments or choose a subset such as 1,3-5. PR mode without a target first tries to detect an open PR for the current non-main branch.";
 const IMPLEMENTATION_NOTE =
   "Do not implement changes from this triage automatically; ask the parent/user which option to take before implementation.";
-
-const SUBAGENT_MCP_TOOLS = [
-  "mcp__*",
-  "tool_search",
-  "list_mcp_resources",
-  "list_mcp_resource_templates",
-  "read_mcp_resource",
-];
-
-function isSubagentMcpTool(toolName: string): boolean {
-  return (
-    toolName.startsWith("mcp__") ||
-    toolName === "tool_search" ||
-    toolName === "list_mcp_resources" ||
-    toolName === "list_mcp_resource_templates" ||
-    toolName === "read_mcp_resource"
-  );
-}
-
-/** Returns true when v is a semver string >=1.0.4 (ignores prerelease; missing/garbage -> false). */
-function isMcpCompatibleVersion(v: string | undefined): boolean {
-  if (!v) return false;
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v);
-  if (!m) return false;
-  const major = Number(m[1]),
-    minor = Number(m[2]),
-    patch = Number(m[3]);
-  if (major !== 1) return major > 1;
-  if (minor !== 0) return minor > 0;
-  return patch >= 4;
-}
-
-// Gated on VERSION >=1.0.4: on older hosts mcp__* allowlist entries are exact-name
-// matches that resolve nothing, so spawning MCP servers provides no benefit.
-function createMcpSubagentFactories(): ExtensionFactory[] {
-  const ns = piCodingAgent as Record<string, unknown>;
-  if (!isMcpCompatibleVersion(ns["VERSION"] as string | undefined)) return [];
-  const factories: ExtensionFactory[] = [];
-  const mcp = ns["createMcpExtension"];
-  const toolSearch = ns["createToolSearchExtension"];
-  if (typeof mcp === "function") factories.push((mcp as () => ExtensionFactory)());
-  if (typeof toolSearch === "function") factories.push((toolSearch as () => ExtensionFactory)());
-  return factories;
-}
 
 // Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
 async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
