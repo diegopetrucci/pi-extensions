@@ -48,6 +48,8 @@ test("local functions and arrows cannot replace or shadow shared helpers", () =>
 for (const [helper, modulePath] of [
   ["isInside", "./is-inside.ts"],
   ["resolveSubagentProjectTrusted", "./subagent-project-trust.ts"],
+  ["assertToolPathInsideCwd", "./checkout-path-guard.ts"],
+  ["getUnsafePathPatternReason", "./checkout-path-guard.ts"],
 ]) {
   const header = `import { ${helper} } from "${modulePath}";`;
 
