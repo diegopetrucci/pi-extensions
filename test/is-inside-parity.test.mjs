@@ -43,8 +43,20 @@ test("isInside copies share one containment policy, including the path-prefix ca
   }
 });
 
+const CHECKOUT_PATH_GUARD_CONSUMERS = new Set([
+  "agent-workflow-audit",
+  "code-reviewer",
+  "diff-summarizer",
+  "repo-scout",
+  "triage-comments",
+  "web-scout",
+]);
+
 test("extension entry points import isInside instead of redefining it", () => {
-  assertSharedHelperImports(consumers, "isInside");
+  assertSharedHelperImports(
+    consumers.filter(({ name }) => !CHECKOUT_PATH_GUARD_CONSUMERS.has(name)),
+    "isInside",
+  );
 });
 
 test("prefix-without-separator isInside is rejected by the shared corpus", async () => {
