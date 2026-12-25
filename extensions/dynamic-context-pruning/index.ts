@@ -745,20 +745,16 @@ export interface PruneDecisionRecord {
   source: PruneDecisionSource;
 }
 
-export function buildIdempotencyKey(proposal: ProposedPrune): string {
-  return `${proposal.strategyId}:${proposal.kind}:${proposal.toolCallId}`;
+function buildTargetKey(kind: PruneTargetKind, toolCallId: string): string {
+  return `${kind}:${toolCallId}`;
 }
 
-/**
- * Key identifying WHAT a decision targets (kind + correlation), deliberately
- * omitting `strategyId` (unlike `idempotencyKey`). Two decisions from
- * different strategies that both replace the same tool result's content
- * share this key even though their idempotencyKeys differ — that's exactly
- * the overlap the pipeline collapses before gating/apply (see
- * `runDynamicContextPruningPipeline`).
- */
+export function buildIdempotencyKey(proposal: ProposedPrune): string {
+  return `${proposal.strategyId}:${buildTargetKey(proposal.kind, proposal.toolCallId)}`;
+}
+
 function buildDecisionTargetKey(decision: PruneDecisionRecord): string {
-  return `${decision.kind}:${decision.correlation.type}:${decision.correlation.toolCallId}`;
+  return buildTargetKey(decision.kind, decision.correlation.toolCallId);
 }
 
 export function proposalToDecisionRecord(
@@ -1888,16 +1884,7 @@ export interface PipelineInput {
   persistedDecisions: PruneDecisionRecord[];
   /** Idempotency keys already known/persisted; used to avoid re-emitting appendEntry calls. */
   knownIdempotencyKeys: ReadonlySet<string>;
-  /**
-   * Idempotency keys most-recently restored/undone via the /prune picker
-   * (see `resolvePruneTombstoneState`: last event wins). Fresh AUTOMATIC proposals
-   * matching one of these keys are dropped so a restored decision does not
-   * silently re-apply on the very next context event. Manual re-prunes
-   * always use a fresh idempotencyKey namespaced by "manual" (see
-   * `buildManualPruneProposal`), so they are unaffected by this filter and
-   * always work regardless of tombstone state. Optional/back-compat: an
-   * absent set behaves as if nothing was ever restored.
-   */
+  /** A restore blocks fresh automatic prunes of the same kind and tool call across strategies. */
   restoredIdempotencyKeys?: ReadonlySet<string>;
   /** Omitted defaults to idle. The context handler passes the classified state. */
   agentState?: AgentState;
@@ -1967,10 +1954,8 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
   });
 
   const seenKeys = new Set(input.persistedDecisions.map((decision) => decision.idempotencyKey));
-  const restoredKeys = input.restoredIdempotencyKeys ?? new Set<string>();
   const freshDecisions = proposals
     .filter((proposal) => !seenKeys.has(buildIdempotencyKey(proposal)))
-    .filter((proposal) => !restoredKeys.has(buildIdempotencyKey(proposal)))
     .map((proposal) => proposalToDecisionRecord(proposal));
 
   // De-dup fresh proposals against each other too (multiple strategies could
@@ -2034,20 +2019,13 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
   }
   const collapsedFreshAutomatic = Array.from(collapsedByTarget.values());
 
-  // Fresh automatic candidates must also be excluded from gating (not just
-  // from the apply loop) when their target is already claimed by a decision
-  // that will apply earlier in `allCandidates` — i.e. a persisted decision or
-  // a fresh manual decision. Persisted decisions come from a DIFFERENT prior
-  // call, so a fresh proposal from a different strategy on the same
-  // toolCallId+kind has a distinct idempotencyKey and slips past `seenKeys`
-  // above; likewise a fresh manual decision has `source: "manual"` and is
-  // filtered out of `freshAutomatic` but still claims its target. Without
-  // this exclusion, `evaluateNetBenefitGate` below would double-count that
-  // target's tokensRemoved even though the apply-loop guard further down
-  // correctly skips applying the fresh candidate — corrupting the gate's
-  // net-benefit math (and potentially flipping ACCEPT/REJECT) even though no
-  // double-apply occurs.
+  // Exclude restored and already claimed targets before the gate counts their savings.
   const claimedTargetKeys = new Set<string>();
+  for (const key of input.restoredIdempotencyKeys ?? []) {
+    // Both strategy IDs and tool call IDs can contain colons.
+    const kindSeparator = key.search(/:(?:tool_result_content|tool_call_input):/);
+    if (kindSeparator >= 0) claimedTargetKeys.add(key.slice(kindSeparator + 1));
+  }
   for (const decision of [...input.persistedDecisions, ...freshManual]) {
     claimedTargetKeys.add(buildDecisionTargetKey(decision));
   }
@@ -2055,7 +2033,7 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
   const savingsByKey = new Map<string, number>();
   const gateCandidates: GateCandidate[] = [];
   for (const decision of collapsedFreshAutomatic) {
-    if (claimedTargetKeys.has(buildDecisionTargetKey(decision))) continue; // already claimed by a persisted/manual decision applying earlier
+    if (claimedTargetKeys.has(buildDecisionTargetKey(decision))) continue;
     if (
       isDecisionProtected(
         decision,
