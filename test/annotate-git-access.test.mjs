@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import fsPromises, { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -101,15 +102,17 @@ test("annotate-git-diff terminates Git revision parsing before diff-tree and tex
   assert.equal(textContents.kind, "text");
   await assertSentinelUnchanged(tempRoot, sentinelPath);
 
-  const binaryContents = await loadReviewFileContents(
-    pi,
-    repoRoot,
-    createReviewFile("binary"),
-    "commits",
-    maliciousSha,
-  );
-  assert.equal(binaryContents.kind, "binary");
-  await assertSentinelUnchanged(tempRoot, sentinelPath);
+  for (const kind of ["binary", "image"]) {
+    const contents = await loadReviewFileContents(
+      pi,
+      repoRoot,
+      createReviewFile(kind),
+      "commits",
+      maliciousSha,
+    );
+    assert.equal(contents.kind, kind);
+    await assertSentinelUnchanged(tempRoot, sentinelPath);
+  }
 });
 
 test("getCommitFiles returns no files without diff-tree when first-parent lookup times out", async () => {
@@ -293,6 +296,66 @@ const MINIMAL_PNG = Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6260000000020001e221bc330000000049454e44ae426082",
   "hex",
 );
+
+test("binary comparisons check presence without reading the worktree or returning blob bytes", async (t) => {
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-binary-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  const name = "a file's.zip";
+  await writeFile(path.join(repoDir, name), Buffer.from([0, 1, 2]));
+  await writeFile(path.join(repoDir, "photo.png"), MINIMAL_PNG);
+  git(repoDir, "add", ".");
+  const tree = git(repoDir, "write-tree");
+  const file = {
+    ...createReviewFile("binary"),
+    hasWorkingTreeFile: true,
+    gitDiff: { oldPath: name, newPath: name },
+  };
+  const probe = {
+    async exec(command, args, options) {
+      assert.equal(command, "git");
+      assert.deepEqual(args, ["cat-file", "-e", "--end-of-options", `${tree}:${name}`]);
+      const result = await pi.exec(command, args, options);
+      assert.equal(result.stdout, "");
+      return result;
+    },
+  };
+  const read = t.mock.method(fsPromises, "readFile");
+  syncBuiltinESMExports();
+  try {
+    const contents = await loadReviewFileContents(probe, repoDir, file, "branch", null, tree);
+    assert.equal(contents.originalExists, true);
+    assert.equal(contents.modifiedExists, true);
+    assert.equal(contents.originalPreviewUrl, null);
+    assert.equal(contents.modifiedPreviewUrl, null);
+    assert.equal(read.mock.callCount(), 0);
+  } finally {
+    read.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  const missing = { ...file, gitDiff: { oldPath: "gone.zip", newPath: "gone.zip" } };
+  const absent = await loadReviewFileContents(pi, repoDir, missing, "branch", null, tree);
+  assert.equal(absent.originalExists, false);
+  assert.equal(absent.modifiedExists, false);
+
+  const image = { ...createReviewFile("image"), gitDiff: { oldPath: "photo.png", newPath: null } };
+  const preview = await loadReviewFileContents(pi, repoDir, image, "branch", null, tree);
+  assert.equal(
+    preview.originalPreviewUrl,
+    `data:image/png;base64,${MINIMAL_PNG.toString("base64")}`,
+  );
+});
+
+test("a killed binary existence check cannot report a file as present", async () => {
+  const pi = {
+    async exec() {
+      return { code: 0, stdout: "", stderr: "", killed: true };
+    },
+  };
+  const contents = await loadReviewFileContents(pi, repoRoot, createReviewFile("binary"), "all");
+  assert.equal(contents.modifiedExists, false);
+});
 
 test("preserves quoted, backslash, whitespace, and non-ASCII filenames with their contents", async (t) => {
   if (process.platform === "win32") {

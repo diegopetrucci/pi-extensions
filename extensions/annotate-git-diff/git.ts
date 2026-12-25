@@ -495,9 +495,10 @@ async function loadBinarySideFromWorkingTree(
   const entry = inspectWorkingTreePath(repoRoot, path);
   if (entry.kind === "symlink") return { exists: true, previewUrl: null };
   if (entry.kind !== "file") return { exists: false, previewUrl: null };
+  if (!mimeType) return { exists: true, previewUrl: null };
   const bytes = await getWorkingTreeBytes(repoRoot, path);
   if (bytes == null) return { exists: false, previewUrl: null };
-  return { exists: true, previewUrl: mimeType ? bufferToDataUrl(bytes, mimeType) : null };
+  return { exists: true, previewUrl: bufferToDataUrl(bytes, mimeType) };
 }
 
 async function loadBinarySideFromRevision(
@@ -508,9 +509,20 @@ async function loadBinarySideFromRevision(
   mimeType: string | null,
 ): Promise<{ exists: boolean; previewUrl: string | null }> {
   if (path == null) return { exists: false, previewUrl: null };
+  if (!mimeType) {
+    const result = await pi.exec(
+      "git",
+      ["cat-file", "-e", "--end-of-options", `${revision}:${path}`],
+      {
+        cwd: repoRoot,
+        timeout: GIT_COMMAND_TIMEOUT_MS,
+      },
+    );
+    return { exists: !result.killed && result.code === 0, previewUrl: null };
+  }
   const bytes = await getRevisionBytes(pi, repoRoot, revision, path);
   if (bytes == null) return { exists: false, previewUrl: null };
-  return { exists: true, previewUrl: mimeType ? bufferToDataUrl(bytes, mimeType) : null };
+  return { exists: true, previewUrl: bufferToDataUrl(bytes, mimeType) };
 }
 
 function mergeChangedPaths(...groups: ChangedPath[][]): ChangedPath[] {
