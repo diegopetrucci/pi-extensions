@@ -89,6 +89,10 @@ Then reload pi:
 
 ## Development
 
+Run `npm run ci` for full validation. On macOS, worktrees and clones using this script share one slot per user account on the Mac. A waiting run checks its own files when it starts. Keep that checkout unchanged until it finishes. Admission order can vary.
+
+Ctrl-C cancels a waiting or active run. After ten minutes waiting for a slot, the command exits with status 75 without running checks. The OS releases the lock when its last holder exits. Leave the lock file in place. Direct `npm test`, targeted checks and validation on other platforms run independently.
+
 Run `npm run format` for the supported source and test files; CI runs `npm run format:check`.
 
 The shared Glimpse implementation and declarations live in `shared/glimpse/`, the canonical git footer backend lives in `shared/footer/git-status.ts`, the canonical Pi path-resolution helpers live in `shared/pi-tool-paths/pi-tool-paths.ts`, and the canonical read-only bash guard lives in `shared/read-only-bash/read-only-bash.ts`. Edit canonical files only, then run `npm run sync:shared` to update the generated package-local copies. `npm run sync:shared:check` verifies that every allowlisted copy is present and current without writing; CI runs this check. To undo a canonical edit, restore the file under `shared/` and run the sync command again. To undo only generated output, restore the package-local copies without editing them directly. To reverse an extraction, restore each consumer's local implementation and imports first, keep the standalone generated files and manifest entries until no consumer imports them, then remove the allowlist entries and canonical source; do not leave a standalone package without its runtime source.
