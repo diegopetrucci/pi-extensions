@@ -218,9 +218,24 @@ test("working-tree snapshot rejects timeouts and cleans its index on signals", a
 
 async function createIsolatedGitFixture(scratchDir) {
   const configPath = path.join(scratchDir, "empty-gitconfig");
-  const templatePath = path.join(scratchDir, "empty-template");
+  const templatePath = path.join(scratchDir, "git-template");
   await writeFile(configPath, "");
   await mkdir(templatePath);
+  // Let git init install the fixture settings in one pass.
+  await writeFile(
+    path.join(templatePath, "config"),
+    `[user]
+  name = Diagnostic
+  email = diagnostic@example.invalid
+[commit]
+  gpgsign = false
+[tag]
+  gpgsign = false
+[core]
+  quotePath = true
+  autocrlf = false
+`,
+  );
 
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_") && key !== "BASH_ENV"),
@@ -266,25 +281,11 @@ async function createIsolatedGitFixture(scratchDir) {
   return { pi, git, templatePath };
 }
 
-async function initIsolatedRepo(git, dir, templatePath) {
-  git(dir, "init", "-b", "main", `--template=${templatePath}`);
-  for (const [key, value] of Object.entries({
-    "user.name": "Diagnostic",
-    "user.email": "diagnostic@example.invalid",
-    "commit.gpgsign": "false",
-    "tag.gpgsign": "false",
-    "core.quotePath": "true",
-    "core.autocrlf": "false",
-  })) {
-    git(dir, "config", key, value);
-  }
-}
-
 async function createRepo(scratchDir) {
   const { pi, git, templatePath } = await createIsolatedGitFixture(scratchDir);
   const repoDir = path.join(scratchDir, "repo");
   await mkdir(repoDir);
-  await initIsolatedRepo(git, repoDir, templatePath);
+  git(repoDir, "init", "-b", "main", `--template=${templatePath}`);
   return { pi, git, repoDir };
 }
 
