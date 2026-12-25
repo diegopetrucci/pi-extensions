@@ -562,6 +562,43 @@ test("oracle and contrarian assemble the final assistant turn without leaking th
   assert.match(missingResult.error, /without returning any text/);
 });
 
+for (const role of ["oracle", "contrarian"]) {
+  test(`${role} reports signal termination instead of returning an intermediate answer`, async () => {
+    const utils = await loadRoleTestUtils(role);
+    const register =
+      role === "oracle" ? utils.createOracleExtension : utils.createContrarianExtension;
+    const { spawnImpl } = createSpawnQueue([
+      {
+        start(proc) {
+          const event = messageEndEvent({ text: "I will check the files.", stopReason: "toolUse" });
+          proc.stdout.emit("data", Buffer.from(JSON.stringify(event) + "\n"));
+          endProcess(proc, { code: null, signalCode: "SIGTERM" });
+        },
+      },
+    ]);
+    const { pi, tools, handlers } = createExtensionHarness();
+    register(pi, { spawnImpl });
+    const result = await tools
+      .get(role)
+      .execute(
+        "interrupted",
+        { task: "inspect", model: "anthropic/claude-sonnet-5" },
+        undefined,
+        undefined,
+        createToolContext({ provider: "anthropic", id: "claude-sonnet-5", reasoning: true }),
+      );
+
+    assert.match(result.content[0].text, /SIGTERM/);
+    assert.doesNotMatch(result.content[0].text, /I will check the files/);
+    assert.deepEqual(
+      await handlers.get("tool_result")({ toolName: role, details: result.details }),
+      {
+        isError: true,
+      },
+    );
+  });
+}
+
 test("oracle cancellation only escalates to SIGKILL when the child stays alive past the grace period", async (t) => {
   const { runOracle } = await loadRoleTestUtils("oracle");
   const selection = {
@@ -574,17 +611,18 @@ test("oracle cancellation only escalates to SIGKILL when the child stays alive p
   };
 
   await withFakeTimers(t, async (timers) => {
+    const gracefulController = new AbortController();
     const graceful = createSpawnQueue([
       {
-        start() {},
+        start() {
+          gracefulController.abort();
+        },
         onKill(signal, proc) {
           if (signal === "SIGTERM")
-            process.nextTick(() => endProcess(proc, { code: 143, signalCode: "SIGTERM" }));
+            process.nextTick(() => endProcess(proc, { code: null, signalCode: "SIGTERM" }));
         },
       },
     ]);
-    const gracefulController = new AbortController();
-    gracefulController.abort();
     const gracefulResult = await runOracle(
       selection,
       { task: "cancel" },
@@ -594,6 +632,7 @@ test("oracle cancellation only escalates to SIGKILL when the child stays alive p
       graceful.spawnImpl,
     );
     assert.equal(gracefulResult.ok, false);
+    assert.match(gracefulResult.error, /was aborted/);
     assert.deepEqual(graceful.calls[0].killSignals, ["SIGTERM"]);
     assert.equal(timers[0].cleared, true);
 
@@ -666,17 +705,18 @@ test("contrarian cancellation only escalates to SIGKILL when the child stays ali
   };
 
   await withFakeTimers(t, async (timers) => {
+    const gracefulController = new AbortController();
     const graceful = createSpawnQueue([
       {
-        start() {},
+        start() {
+          gracefulController.abort();
+        },
         onKill(signal, proc) {
           if (signal === "SIGTERM")
-            process.nextTick(() => endProcess(proc, { code: 143, signalCode: "SIGTERM" }));
+            process.nextTick(() => endProcess(proc, { code: null, signalCode: "SIGTERM" }));
         },
       },
     ]);
-    const gracefulController = new AbortController();
-    gracefulController.abort();
     const gracefulResult = await runContrarian(
       selection,
       { task: "cancel" },
@@ -686,6 +726,7 @@ test("contrarian cancellation only escalates to SIGKILL when the child stays ali
       graceful.spawnImpl,
     );
     assert.equal(gracefulResult.ok, false);
+    assert.match(gracefulResult.error, /was aborted/);
     assert.deepEqual(graceful.calls[0].killSignals, ["SIGTERM"]);
     assert.equal(timers[0].cleared, true);
 
