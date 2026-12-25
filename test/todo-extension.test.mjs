@@ -27,12 +27,13 @@ function renderLines(component, width = 120) {
   return component.render(width).map((line) => line.trimEnd());
 }
 
-function createToolResultEntry(details) {
+function createToolResultEntry(details, isError = false) {
   return {
     type: "message",
     message: {
       role: "toolResult",
       toolName: "todo",
+      isError,
       details,
     },
   };
@@ -219,6 +220,58 @@ test("todo reconstructs branch-local state from tool result snapshots on session
     ],
     nextId: 3,
   });
+});
+
+test("todo restores later additions and clears across aborted calls", async () => {
+  const todoExtension = await loadExtension("extensions/todo/index.ts");
+  const { pi, tools, handlers } = createExtensionHarness();
+  todoExtension(pi);
+  const tool = getTodoTool(tools);
+  const first = { id: 1, text: "Write tests", done: true };
+  const second = { id: 2, text: "Ship change", done: false };
+  const aborted = createToolResultEntry({}, true);
+  const branch = [
+    createToolResultEntry({ action: "toggle", todos: [first], nextId: 2 }),
+    aborted,
+    createToolResultEntry({ action: "add", todos: [first, second], nextId: 3 }),
+  ];
+  const ctx = { sessionManager: { getBranch: () => branch } };
+
+  await handlers.get("session_start")({}, ctx);
+  const added = await tool.execute("add", { action: "add", text: "Follow up" });
+  assert.deepEqual(added.details.todos, [first, second, { id: 3, text: "Follow up", done: false }]);
+
+  branch.push(createToolResultEntry({ action: "clear", todos: [], nextId: 1 }), aborted);
+  await handlers.get("session_tree")({}, ctx);
+  const cleared = await tool.execute("list", { action: "list" });
+  assert.deepEqual(cleared.details, { action: "list", todos: [], nextId: 1 });
+});
+
+test("todo skips invalid snapshots and resets on a branch without a valid result", async () => {
+  const todoExtension = await loadExtension("extensions/todo/index.ts");
+  const { pi, tools, handlers } = createExtensionHarness();
+  todoExtension(pi);
+  const tool = getTodoTool(tools);
+  const saved = { action: "list", todos: [{ id: 1, text: "Keep me", done: false }], nextId: 2 };
+  const invalid = [
+    createToolResultEntry({}),
+    createToolResultEntry({ action: "list", todos: [] }),
+    createToolResultEntry({ ...saved, nextId: 1 }),
+    createToolResultEntry({ ...saved, todos: [null] }),
+    createToolResultEntry({ ...saved, todos: [...saved.todos, ...saved.todos] }),
+    createToolResultEntry({ action: "add", todos: [], nextId: 1, error: "text required" }),
+    createToolResultEntry({ action: "clear", todos: [], nextId: 1 }, true),
+  ];
+  let branch = [createToolResultEntry(saved), ...invalid];
+  const ctx = { sessionManager: { getBranch: () => branch } };
+
+  await handlers.get("session_start")({}, ctx);
+  assert.deepEqual((await tool.execute("list", { action: "list" })).details, saved);
+
+  branch = invalid;
+  await handlers.get("session_tree")({}, ctx);
+  const added = await tool.execute("add", { action: "add", text: "New branch" });
+  assert.deepEqual(added.details.todos, [{ id: 1, text: "New branch", done: false }]);
 });
 
 test("todos command requires TUI mode and closes custom UI on escape or ctrl+c", async () => {
