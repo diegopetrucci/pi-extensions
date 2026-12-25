@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 
 import { REPO_ROOT as repoRoot } from "../scripts/sync-shared.mjs";
 import { sharedConsumers } from "./support/shared-consumers.mjs";
+import { assertSharedHelperImports } from "./support/shared-helper-imports.mjs";
 
 const pi = await import(
   pathToFileURL(
@@ -364,3 +365,93 @@ for (const [name, mod] of Object.entries(modules)) {
     assert.equal(resolved2, await realpath(L2));
   });
 }
+
+const RUN_CWD_CONSUMERS = new Set([
+  "developer",
+  "diff-summarizer",
+  "repo-scout",
+  "test-runner",
+  "web-scout",
+]);
+
+test("resolveRunCwd copies share one fail-closed cwd policy", async (t) => {
+  const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), "pi-run-cwd-")));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  await mkdir(path.join(tmp, "@scope"));
+  await mkdir(path.join(tmp, "a\u3000b"));
+  await mkdir(path.join(tmp, "legacy"));
+
+  for (const [name, mod] of Object.entries(modules)) {
+    assert.equal(await mod.resolveRunCwd(tmp, undefined), tmp, `${name}: missing cwd`);
+    assert.equal(
+      await mod.resolveRunCwd(tmp, "@scope"),
+      path.join(tmp, "@scope"),
+      `${name}: @scope`,
+    );
+    assert.equal(
+      await mod.resolveRunCwd(tmp, "a\u3000b"),
+      path.join(tmp, "a\u3000b"),
+      `${name}: U+3000`,
+    );
+    assert.equal(
+      await mod.resolveRunCwd(tmp, "@legacy"),
+      path.join(tmp, "legacy"),
+      `${name}: legacy @`,
+    );
+    await assert.rejects(mod.resolveRunCwd(tmp, "@missing"), (error) => {
+      assert.match(error.message, /^Invalid parameters: cwd is not an existing directory: /);
+      assert.ok(error.message.includes(path.join(tmp, "@missing")));
+      return true;
+    });
+    await assert.rejects(
+      mod.resolveRunCwd(tmp, ""),
+      /^Error: Invalid parameters: expected cwd to be a non-empty string when provided\.$/,
+    );
+  }
+});
+
+test("resolveRunCwd copies wrap ambiguous directories as Invalid parameters", async (t) => {
+  const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), "pi-run-cwd-amb-")));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  await mkdir(path.join(tmp, "@amb"));
+  await mkdir(path.join(tmp, "amb"));
+
+  for (const [name, mod] of Object.entries(modules)) {
+    await assert.rejects(mod.resolveRunCwd(tmp, "@amb"), (error) => {
+      assert.match(
+        error.message,
+        /^Invalid parameters: cwd "@amb" is ambiguous: it matches .*@amb, .*amb; refusing to guess$/,
+        name,
+      );
+      return true;
+    });
+  }
+});
+
+test("subagent entry points import resolveRunCwd instead of redefining it", () => {
+  const consumers = sharedConsumers(source).filter(({ name }) => RUN_CWD_CONSUMERS.has(name));
+  assert.equal(consumers.length, RUN_CWD_CONSUMERS.size);
+  assertSharedHelperImports(consumers, "resolveRunCwd");
+});
+
+test("an unwrapped resolveExistingDirectory throw is rejected by the shared corpus", async (t) => {
+  const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), "pi-run-cwd-drift-")));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  await mkdir(path.join(tmp, "@amb"));
+  await mkdir(path.join(tmp, "amb"));
+
+  const drifted = async (baseCwd, requested) => {
+    const base = path.resolve(baseCwd);
+    if (requested === undefined) return base;
+    return modules.canonical.resolveExistingDirectory(requested, base);
+  };
+  await assert.rejects(drifted(tmp, "@amb"), (error) => {
+    assert.match(error.message, /^cwd "@amb" is ambiguous:/);
+    assert.equal(error.message.startsWith("Invalid parameters:"), false);
+    return true;
+  });
+  await assert.rejects(modules.canonical.resolveRunCwd(tmp, "@amb"), (error) => {
+    assert.match(error.message, /^Invalid parameters: cwd "@amb" is ambiguous:/);
+    return true;
+  });
+});
