@@ -17,6 +17,7 @@
   },
   "files": [
     "index.ts",
+    "subagent-mcp.ts",
     "pi-tool-paths.ts",
     "subagent-project-trust.ts",
     "README.md",

@@ -188,6 +188,50 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/checkout-path-guard/checkout-path-guard.ts",
     destination: "extensions/web-scout/checkout-path-guard.ts",
   }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/agent-workflow-audit/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/code-reviewer/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/contrarian/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/developer/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/diff-summarizer/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/librarian/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/oracle/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/repo-scout/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/test-runner/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/triage-comments/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/web-scout/subagent-mcp.ts",
+  }),
 ]);
 
 function generatedHeader(source) {
