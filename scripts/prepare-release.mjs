@@ -284,6 +284,28 @@ async function verifyLock(root, allPackages) {
   }
 }
 
+// Only the read-only discovery phase may overlap. Drain every started inspection
+// (including its temporary pack cleanup) before returning a failure to the caller.
+export async function inspectInParallel(packages, inspect) {
+  let next = 0;
+  let stopped = false;
+  async function worker() {
+    while (!stopped && next < packages.length) {
+      const index = next++;
+      try {
+        await inspect(packages[index], index);
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
+    }
+  }
+  const workers = Array.from({ length: Math.min(packages.length, 12) }, worker);
+  const settled = await Promise.allSettled(workers);
+  const failure = settled.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
 export async function prepareRelease({
   cwd = process.cwd(),
   inputPath,
@@ -303,7 +325,9 @@ export async function prepareRelease({
   for (const name of Object.keys(input.versions))
     if (!known.has(name)) throw new Error(`Unknown package in versions: ${name}`);
   const inspected = [];
-  for (const pkg of allPackages) inspected.push(await inspectPackage(pkg, run));
+  await inspectInParallel(allPackages, async (pkg, index) => {
+    inspected[index] = await inspectPackage(pkg, run);
+  });
   const changed = inspected.filter((pkg) => pkg.changed);
   const unselectedMarkers = Object.keys(input.fleetMarkers ?? {}).filter(
     (name) => !changed.some((pkg) => pkg.name === name),
@@ -314,8 +338,10 @@ export async function prepareRelease({
   for (const pkg of changed) {
     const target = input.versions[pkg.name];
     assertStablePackageVersion(pkg.name, target);
-    await assertTargetUnpublished(pkg, target, run);
   }
+  await inspectInParallel(changed, (pkg) =>
+    assertTargetUnpublished(pkg, input.versions[pkg.name], run),
+  );
   const selected = releaseOrder(changed);
   const rootPackage = selected.find((pkg) => pkg.umbrella);
   const rootTargetVersion = rootPackage ? input.versions[rootPackage.name] : undefined;
