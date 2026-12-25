@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -11,28 +10,6 @@ const illustrationExamplesDir = path.join(
   repoRoot,
   "extensions/illustrations-to-explain-things/skills/illustrations-to-explain-things/assets/examples",
 );
-
-const illustrationPackageBudget = {
-  label: "illustrations workspace",
-  args: [
-    "pack",
-    "--dry-run",
-    "--json",
-    "--workspace",
-    "@diegopetrucci/pi-illustrations-to-explain-things",
-  ],
-  limits: {
-    size: 900_000,
-    unpackedSize: 900_000,
-  },
-};
-
-function readPackSummary(args) {
-  const stdout = execFileSync("npm", args, { cwd: repoRoot, encoding: "utf8" });
-  const parsed = JSON.parse(stdout);
-  assert.equal(parsed.length, 1, `expected one npm pack result for ${args.join(" ")}`);
-  return parsed[0];
-}
 
 const readTool = createReadToolDefinition(repoRoot);
 
@@ -98,42 +75,4 @@ test("illustration calibration assets stay runtime-readable and use compressed r
       `${file} attachment should preserve expected dimensions through read tool handling`,
     );
   }
-});
-
-test("illustration package stays within its deterministic size budget", () => {
-  const summary = readPackSummary(illustrationPackageBudget.args);
-
-  assert.ok(
-    summary.size <= illustrationPackageBudget.limits.size,
-    `${illustrationPackageBudget.label} packed size ${summary.size} exceeds budget ${illustrationPackageBudget.limits.size}`,
-  );
-  assert.ok(
-    summary.unpackedSize <= illustrationPackageBudget.limits.unpackedSize,
-    `${illustrationPackageBudget.label} unpacked size ${summary.unpackedSize} exceeds budget ${illustrationPackageBudget.limits.unpackedSize}`,
-  );
-});
-
-test("illustration package dry-run publishes compressed assets and excludes legacy png examples", () => {
-  const summary = readPackSummary([
-    "pack",
-    "--dry-run",
-    "--json",
-    "--workspace",
-    "@diegopetrucci/pi-illustrations-to-explain-things",
-  ]);
-  const publishedPaths = summary.files.map((file) => file.path).sort();
-  const examplePaths = publishedPaths.filter((file) =>
-    file.startsWith("skills/illustrations-to-explain-things/assets/examples/"),
-  );
-
-  assert.equal(examplePaths.length, 14, "expected all calibration assets to remain published");
-  assert.ok(
-    examplePaths.every((file) => file.endsWith(".webp")),
-    "expected published calibration assets to be .webp",
-  );
-  assert.deepEqual(
-    examplePaths.filter((file) => file.endsWith(".png")),
-    [],
-    "expected illustration package to exclude legacy .png calibration assets",
-  );
 });

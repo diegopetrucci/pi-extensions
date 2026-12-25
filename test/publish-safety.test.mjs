@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import ts from "typescript";
+import { CHANGELOG_FILE_NAME } from "../scripts/changelog.mjs";
 import { getWorkspacePackageDefs, repoRoot } from "./workspace-package-helpers.mjs";
 
 let packagePackCache;
@@ -69,25 +70,30 @@ function getDependencySections(manifest) {
   );
 }
 
-function loadPublishedFiles() {
+function loadPackSummaries() {
   const stdout = execFileSync(
     "npm",
-    ["pack", "--dry-run", "--json", "--workspaces", "--include-workspace-root"],
+    ["pack", "--dry-run", "--ignore-scripts", "--json", "--workspaces", "--include-workspace-root"],
     { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
-  const filesByName = new Map();
-  for (const result of JSON.parse(stdout)) {
-    filesByName.set(result.name, new Set(result.files.map((file) => toPosix(file.path))));
+  const summaries = new Map();
+  for (const { name, size, unpackedSize, files } of JSON.parse(stdout)) {
+    assert.ok(!summaries.has(name), `duplicate npm pack output for ${name}`);
+    summaries.set(name, {
+      size,
+      unpackedSize,
+      files: new Set(files.map((file) => toPosix(file.path))),
+    });
   }
-  return filesByName;
+  return summaries;
 }
 
-function getPublishedFiles(packageDef) {
-  packagePackCache ??= loadPublishedFiles();
-  const name = readManifest(packageDef).name;
-  const files = packagePackCache.get(name);
-  assert.ok(files, `expected npm pack output for ${packageDef.label} (${name})`);
-  return files;
+// Keep dry-run assertions in one test process so each run packs the workspace only once.
+function getPackSummary(name) {
+  packagePackCache ??= loadPackSummaries();
+  const summary = packagePackCache.get(name);
+  assert.ok(summary, `expected npm pack output for ${name}`);
+  return summary;
 }
 
 function isInside(parentPath, childPath) {
@@ -333,7 +339,7 @@ test("standalone publishable extensions do not import files outside their packag
 
 test("root package pack output excludes repo-only extension scripts and docs directories", () => {
   const rootPackageDef = publishablePackages.find((candidate) => candidate.label === "root");
-  const packedFiles = getPublishedFiles(rootPackageDef);
+  const packedFiles = getPackSummary(readManifest(rootPackageDef).name).files;
 
   const repoOnlyPathPattern = /^extensions\/[^/]+\/(scripts|docs)\//;
   const offendingFiles = [...packedFiles].filter((file) => repoOnlyPathPattern.test(file));
@@ -355,7 +361,7 @@ test("root package pack output excludes repo-only extension scripts and docs dir
 test("publishable package files allowlists include declared runtime files", () => {
   for (const packageDef of publishablePackages) {
     const manifest = readManifest(packageDef);
-    const packedFiles = getPublishedFiles(packageDef);
+    const packedFiles = getPackSummary(manifest.name).files;
 
     for (const { entry } of getRuntimeDeclarations(manifest)) {
       const normalizedEntry = toPosix(entry.replace(/^\.\//, ""));
@@ -391,4 +397,51 @@ test("publishable package files allowlists include declared runtime files", () =
       );
     }
   }
+});
+
+test("npm pack output includes CHANGELOG.md for each enabled package", () => {
+  for (const packageDef of publishablePackages) {
+    const manifest = readManifest(packageDef);
+    const { files } = getPackSummary(manifest.name);
+    assert.equal(
+      files.has(CHANGELOG_FILE_NAME),
+      manifest.files?.includes(CHANGELOG_FILE_NAME) ?? false,
+      manifest.name,
+    );
+  }
+});
+
+const illustrationPackage = "@diegopetrucci/pi-illustrations-to-explain-things";
+const illustrationLimits = { size: 900_000, unpackedSize: 900_000 };
+
+test("illustration package stays within its deterministic size budget", () => {
+  const summary = getPackSummary(illustrationPackage);
+
+  assert.ok(
+    summary.size <= illustrationLimits.size,
+    `illustrations workspace packed size ${summary.size} exceeds budget ${illustrationLimits.size}`,
+  );
+  assert.ok(
+    summary.unpackedSize <= illustrationLimits.unpackedSize,
+    `illustrations workspace unpacked size ${summary.unpackedSize} exceeds budget ${illustrationLimits.unpackedSize}`,
+  );
+});
+
+test("illustration package dry-run publishes compressed assets and excludes legacy png examples", () => {
+  const summary = getPackSummary(illustrationPackage);
+  const publishedPaths = [...summary.files].sort();
+  const examplePaths = publishedPaths.filter((file) =>
+    file.startsWith("skills/illustrations-to-explain-things/assets/examples/"),
+  );
+
+  assert.equal(examplePaths.length, 14, "expected all calibration assets to remain published");
+  assert.ok(
+    examplePaths.every((file) => file.endsWith(".webp")),
+    "expected published calibration assets to be .webp",
+  );
+  assert.deepEqual(
+    examplePaths.filter((file) => file.endsWith(".png")),
+    [],
+    "expected illustration package to exclude legacy .png calibration assets",
+  );
 });
