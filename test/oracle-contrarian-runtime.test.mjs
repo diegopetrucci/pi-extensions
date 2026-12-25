@@ -444,7 +444,9 @@ test("oracle and contrarian preserve discovered resources and keep explicit tool
   );
 });
 
-test("oracle and contrarian assemble the final assistant turn without leaking thinking or stale tool-only text", async () => {
+async function runAssistantTurns(role, events, { onUpdate, exitCode = 0 } = {}) {
+  const utils = await loadRoleTestUtils(role);
+  const run = role === "oracle" ? utils.runOracle : utils.runContrarian;
   const selection = {
     modelRef: "anthropic/claude-sonnet-5",
     provider: "anthropic",
@@ -453,116 +455,99 @@ test("oracle and contrarian assemble the final assistant turn without leaking th
     autoSelected: true,
     selectionReason: "test",
   };
-  const events = [
-    { type: "message_start", message: { role: "assistant", content: [] } },
-    {
-      type: "message_update",
-      assistantMessageEvent: { type: "thinking_delta", delta: "private reasoning" },
-    },
-    {
-      type: "message_update",
-      assistantMessageEvent: { type: "text_delta", delta: "intermediate " },
-    },
-    { type: "message_update", assistantMessageEvent: { type: "toolcall_start", contentIndex: 0 } },
-    {
-      type: "message_update",
-      assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta: '{"path":"."}' },
-    },
-    {
-      type: "message_end",
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", name: "read" }],
-        stopReason: "toolUse",
-      },
-    },
-    { type: "message_start", message: { role: "assistant", content: [] } },
-    {
-      type: "message_update",
-      assistantMessageEvent: { type: "text_delta", delta: "public final" },
-    },
-    { type: "message_end", message: { role: "assistant", content: [], stopReason: "stop" } },
-  ];
-  const oracle = await loadRoleTestUtils("oracle");
-  const oracleUpdates = [];
-  const oracleSpawn = createSpawnQueue([
-    {
-      start(proc) {
-        emitJsonLines(proc, events);
-      },
-    },
+  const { spawnImpl } = createSpawnQueue([
+    { start: (proc) => emitJsonLines(proc, events, exitCode) },
   ]);
-  const oracleResult = await oracle.runOracle(
-    selection,
-    { task: "inspect" },
-    undefined,
-    (update) => oracleUpdates.push(update),
-    "/repo",
-    oracleSpawn.spawnImpl,
-  );
-  assert.equal(oracleResult.ok, true);
-  assert.equal(oracleResult.output, "public final");
-  assert.equal(
-    oracleUpdates.some((update) => update.content[0].text.includes("private reasoning")),
-    false,
-  );
+  return run(selection, { task: "inspect" }, undefined, onUpdate, "/repo", spawnImpl);
+}
 
-  const contrarian = await loadRoleTestUtils("contrarian");
-  const contrarianSpawn = createSpawnQueue([
-    {
-      start(proc) {
-        emitJsonLines(proc, events);
-      },
+const streamedToolTurn = [
+  { type: "message_start", message: { role: "assistant", content: [] } },
+  {
+    type: "message_update",
+    assistantMessageEvent: { type: "thinking_delta", delta: "private reasoning" },
+  },
+  {
+    type: "message_update",
+    assistantMessageEvent: { type: "text_delta", delta: "intermediate " },
+  },
+  { type: "message_update", assistantMessageEvent: { type: "toolcall_start", contentIndex: 0 } },
+  {
+    type: "message_update",
+    assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta: '{"path":"."}' },
+  },
+  {
+    type: "message_end",
+    message: {
+      role: "assistant",
+      content: [{ type: "toolCall", name: "read" }],
+      stopReason: "toolUse",
     },
-  ]);
-  const contrarianResult = await contrarian.runContrarian(
-    selection,
-    { task: "inspect" },
-    undefined,
-    undefined,
-    "/repo",
-    contrarianSpawn.spawnImpl,
-  );
-  assert.equal(contrarianResult.ok, true);
-  assert.equal(contrarianResult.output, "public final");
-
-  const missingFinalEvents = [
-    { type: "message_start", message: { role: "assistant", content: [] } },
-    {
-      type: "message_update",
-      assistantMessageEvent: { type: "text_delta", delta: "stale answer" },
-    },
-    { type: "message_end", message: { role: "assistant", content: [], stopReason: "stop" } },
-    { type: "message_start", message: { role: "assistant", content: [] } },
-    {
-      type: "message_end",
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", name: "read" }],
-        stopReason: "toolUse",
-      },
-    },
-  ];
-  const missingSpawn = createSpawnQueue([
-    {
-      start(proc) {
-        emitJsonLines(proc, missingFinalEvents);
-      },
-    },
-  ]);
-  const missingResult = await oracle.runOracle(
-    selection,
-    { task: "inspect" },
-    undefined,
-    undefined,
-    "/repo",
-    missingSpawn.spawnImpl,
-  );
-  assert.equal(missingResult.ok, false);
-  assert.match(missingResult.error, /without returning any text/);
-});
+  },
+];
 
 for (const role of ["oracle", "contrarian"]) {
+  test(`${role} recovers streamed text from a completed answer after a tool call`, async () => {
+    const updates = [];
+    const result = await runAssistantTurns(
+      role,
+      [
+        ...streamedToolTurn,
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        {
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", delta: "public final" },
+        },
+        messageEndEvent({}),
+      ],
+      { onUpdate: (update) => updates.push(update.content[0].text) },
+    );
+
+    assert.equal(result.ok, true);
+    assert.equal(result.output, "public final");
+    assert.ok(updates.includes("public final"));
+    assert.ok(updates.every((text) => !text.includes("private reasoning")));
+  });
+
+  test(`${role} rejects streamed and explicit text from a final tool turn`, async () => {
+    for (const events of [
+      streamedToolTurn,
+      [messageEndEvent({ text: "intermediate", stopReason: "toolUse" })],
+    ]) {
+      const result = await runAssistantTurns(role, events);
+      assert.equal(result.ok, false);
+      assert.equal(result.details.exitCode, 1);
+      assert.match(result.error, /tool call.*final answer/i);
+      assert.doesNotMatch(result.error, /intermediate/);
+    }
+  });
+
+  test(`${role} rejects text cut off by the output token limit`, async () => {
+    const result = await runAssistantTurns(role, [
+      messageEndEvent({ text: "partial answer", stopReason: "length" }),
+    ]);
+    assert.equal(result.ok, false);
+    assert.equal(result.details.exitCode, 1);
+    assert.match(result.error, /output token limit/i);
+    assert.doesNotMatch(result.error, /partial answer/);
+  });
+
+  test(`${role} keeps the nonzero exit code without using an unfinished answer as the error`, async () => {
+    const result = await runAssistantTurns(role, streamedToolTurn, { exitCode: 7 });
+    assert.equal(result.details.exitCode, 7);
+    assert.match(result.error, /tool call.*final answer/i);
+  });
+
+  test(`${role} never reuses a previous answer when the last turn is empty`, async () => {
+    const result = await runAssistantTurns(role, [
+      messageEndEvent({ text: "stale answer" }),
+      { type: "message_start", message: { role: "assistant", content: [] } },
+      messageEndEvent({}),
+    ]);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /without returning any text/);
+  });
+
   test(`${role} reports signal termination instead of returning an intermediate answer`, async () => {
     const utils = await loadRoleTestUtils(role);
     const register =
