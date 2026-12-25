@@ -1041,6 +1041,26 @@ for (const crossCase of CROSS_PROVIDER_CATALOG_CASES) {
   }
 }
 
+for (const role of ["contrarian", "code-reviewer"]) {
+  for (const prefix of ["global.", "us.", ""]) {
+    const currentId = `${prefix}openai.gpt-6.3-astra`;
+    test(`${role} prefers Bedrock ${currentId} from an Anthropic session in either order`, async () => {
+      const catalog = getBuiltinModels("amazon-bedrock");
+      const current = catalog.find((model) => model.id === currentId);
+      const older = catalog.find((model) => model.id === `${prefix}openai.gpt-6.2-astra`);
+      const base = catalog.find((model) => model.id === `${prefix}openai.gpt-6-astra`);
+      assert.ok(current && older && base, `missing pinned Bedrock models for ${currentId}`);
+
+      const normal = await selectRoleModel(role, "anthropic", [current, older]);
+      const reversed = await selectRoleModel(role, "anthropic", [older, current]);
+      const fallback = await selectRoleModel(role, "anthropic", [base, older]);
+      assert.equal(normal.modelId, currentId);
+      assert.equal(reversed.modelId, currentId);
+      assert.equal(fallback.modelId, older.id);
+    });
+  }
+}
+
 const CROSS_PROVIDER_ALIAS_CATALOG_CASES = [
   {
     kind: "Opus 5.6",
