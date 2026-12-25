@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
+import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -407,14 +408,6 @@ function addUsage(total: Usage, usage: Usage): void {
   else delete total.cost.totalFromProvider;
 }
 
-type AssistantLikeMessage = {
-  role?: string;
-  content?: unknown;
-  stopReason?: unknown;
-  errorMessage?: unknown;
-  usage?: unknown;
-};
-
 function addAssistantMessageUsage(total: Usage, message: unknown): void {
   const assistant = message as AssistantLikeMessage;
   if (assistant?.role !== "assistant" || !assistant.usage || typeof assistant.usage !== "object")
@@ -430,55 +423,7 @@ function addSessionEventUsage(total: Usage, event: unknown): void {
     addUsage(total, sessionEvent.result.usage);
 }
 
-function inspectFinalAssistant(
-  messages: unknown[],
-):
-  | { ok: true; answer: string; stopReason?: string }
-  | { ok: false; reason: string; stopReason?: string; errorMessage?: string } {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i] as AssistantLikeMessage;
-    if (message?.role !== "assistant") continue;
-    const stopReason = typeof message.stopReason === "string" ? message.stopReason.trim() : "";
-    const errorMessage =
-      typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
-    const answer = Array.isArray(message.content)
-      ? message.content
-          .map((part) =>
-            part &&
-            typeof part === "object" &&
-            (part as { type?: string }).type === "text" &&
-            typeof (part as { text?: unknown }).text === "string"
-              ? (part as { text: string }).text
-              : "",
-          )
-          .join("")
-          .trim()
-      : "";
-    if (stopReason === "error")
-      return {
-        ok: false,
-        reason: `triage_comments subagent error: ${errorMessage || "provider/model error"}`,
-        stopReason,
-        errorMessage,
-      };
-    if (stopReason === "aborted")
-      return {
-        ok: false,
-        reason: "triage_comments subagent aborted before producing a usable answer",
-        stopReason,
-      };
-    if (answer) return { ok: true, answer, stopReason: stopReason || undefined };
-    return {
-      ok: false,
-      reason: stopReason
-        ? `triage_comments subagent produced no final assistant text (stopReason: ${stopReason})`
-        : "triage_comments subagent produced no final assistant text",
-      stopReason: stopReason || undefined,
-      errorMessage: errorMessage || undefined,
-    };
-  }
-  return { ok: false, reason: "triage_comments subagent produced no assistant message" };
-}
+const inspectFinalAssistant = createFinalAssistantInspector("triage_comments");
 
 function classifyRunFailure(
   error: unknown,

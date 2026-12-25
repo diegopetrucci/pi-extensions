@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { assertToolPathInsideCwd } from "./checkout-path-guard.ts";
+import { readFinalAssistant } from "./subagent-answer.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
   SUBAGENT_MCP_TOOLS,
@@ -179,44 +180,37 @@ type AuditAssistantOutcome =
   | { ok: false; reason: string; stopReason?: string; errorMessage?: string };
 
 function inspectFinalAssistant(messages: unknown[]): AuditAssistantOutcome {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i] as {
-      role?: string;
-      content?: unknown;
-      stopReason?: unknown;
-      errorMessage?: unknown;
-    };
-    if (message?.role !== "assistant") continue;
-    const stopReason = typeof message.stopReason === "string" ? message.stopReason.trim() : "";
-    const errorMessage =
-      typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
-    const answer = messageContentToText(message.content);
-    if (stopReason === "error") {
-      return {
-        ok: false,
-        reason: `Agent Workflow Audit subagent error: ${errorMessage || "provider/model error"}`,
-        stopReason,
-        errorMessage,
-      };
-    }
-    if (stopReason === "aborted") {
-      return {
-        ok: false,
-        reason: "Agent Workflow Audit subagent aborted before producing a usable report",
-        stopReason,
-      };
-    }
-    if (answer) return { ok: true, answer, stopReason: stopReason || undefined };
+  const turn = readFinalAssistant(messages, messageContentToText);
+  if (!turn)
+    return { ok: false, reason: "Agent Workflow Audit subagent produced no assistant message" };
+  const { stopReason, errorMessage } = turn;
+  if ("answer" in turn)
+    return { ok: true, answer: turn.answer, stopReason: stopReason || undefined };
+  if ("incomplete" in turn)
+    return { ok: false, reason: `Agent Workflow Audit subagent ${turn.incomplete}`, stopReason };
+  if (stopReason === "error") {
     return {
       ok: false,
-      reason: stopReason
-        ? `Agent Workflow Audit subagent produced no final assistant text (stopReason: ${stopReason})`
-        : "Agent Workflow Audit subagent produced no final assistant text",
-      ...(stopReason ? { stopReason } : {}),
-      ...(errorMessage ? { errorMessage } : {}),
+      reason: `Agent Workflow Audit subagent error: ${errorMessage || "provider/model error"}`,
+      stopReason,
+      errorMessage,
     };
   }
-  return { ok: false, reason: "Agent Workflow Audit subagent produced no assistant message" };
+  if (stopReason === "aborted") {
+    return {
+      ok: false,
+      reason: "Agent Workflow Audit subagent aborted before producing a usable report",
+      stopReason,
+    };
+  }
+  return {
+    ok: false,
+    reason: stopReason
+      ? `Agent Workflow Audit subagent produced no final assistant text (stopReason: ${stopReason})`
+      : "Agent Workflow Audit subagent produced no final assistant text",
+    ...(stopReason ? { stopReason } : {}),
+    ...(errorMessage ? { errorMessage } : {}),
+  };
 }
 
 function classifyRunFailure(
