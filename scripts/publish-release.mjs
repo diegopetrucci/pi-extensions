@@ -6,7 +6,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
-import { discoverPackages, findRoot, isExactNotFound, releaseOrder } from "./release-workspace.mjs";
+import {
+  discoverPackages,
+  findRoot,
+  isExactNotFound,
+  releaseBatches,
+} from "./release-workspace.mjs";
 
 export { gzipPayloadEqual } from "./gzip-payload.mjs";
 
@@ -20,8 +25,8 @@ const PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS = 5_000;
 // npm accepted pi-context-cap@0.1.11 during v0.1.66 and pi-inline-bash@0.1.16
 // during v0.1.86 but kept returning 404 for longer than the earlier windows
 // (the latter became visible about 14 minutes after npm accepted the publish).
-// 301 attempts means 300 sleeps of 5s, a 25-minute bound that stays within the
-// 45-minute publish job timeout before an idempotent rerun.
+// Keep the initial probe plus 300 retries. The first 5s sleep is shared
+// by independent packages. Earlier siblings can also spend time retrying.
 const PUBLISHED_VISIBILITY_RETRY_ATTEMPTS = 301;
 const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const RELEASE_VERSION_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -157,8 +162,9 @@ function evidenceOrder(packagesByName, evidence) {
   });
 }
 
-function assertEvidenceOrder(selected, evidence) {
-  const expected = releaseOrder(selected).map((pkg) => pkg.name);
+function verifiedReleaseBatches(selected, evidence) {
+  const batches = releaseBatches(selected);
+  const expected = batches.flat().map((pkg) => pkg.name);
   const actual = evidence.map(({ name }) => name);
   if (expected.length !== actual.length || expected.some((name, index) => name !== actual[index])) {
     throw new Error(
@@ -168,6 +174,7 @@ function assertEvidenceOrder(selected, evidence) {
   const rootIndex = selected.findIndex((pkg) => pkg.umbrella);
   if (rootIndex !== -1 && rootIndex !== selected.length - 1)
     throw new Error("Release evidence must publish the root package last when selected");
+  return batches;
 }
 
 function parsePack(stdout, label) {
@@ -452,24 +459,30 @@ function defaultSleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function verifyPublishedWithRetry(
-  pkg,
-  version,
-  expectedPack,
-  run,
-  root,
-  sleep,
-  attempts = PUBLISHED_VISIBILITY_RETRY_ATTEMPTS,
-) {
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    // Only an exact not-found is propagation delay. Integrity mismatches and other registry errors throw from checkPublishedVersion.
-    if (await checkPublishedVersion(pkg, version, expectedPack, run, root)) {
-      await checkLatestTag(pkg, version, run, root);
-      return;
+async function verifyAccepted(pkg, expectedPack, run, root, log) {
+  const { version } = pkg.manifest;
+  // Only an exact not-found can be deferred. All other failures must stop the release.
+  if (!(await checkPublishedVersion(pkg, version, expectedPack, run, root))) return false;
+  await checkLatestTag(pkg, version, run, root);
+  log(`publish-release: published ${pkg.name}@${version}`);
+  return true;
+}
+
+async function finishBatch(pending, verify, sleep) {
+  if (!pending.length) return;
+  // Every package already had one probe. While the oldest one propagates,
+  // later siblings get the same time without adding concurrent registry traffic.
+  await sleep(PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS);
+  for (const pkg of pending) {
+    for (let attempt = 2; ; attempt++) {
+      if (await verify(pkg)) break;
+      if (attempt === PUBLISHED_VISIBILITY_RETRY_ATTEMPTS)
+        throw new Error(
+          `Published package did not become visible: ${pkg.name}@${pkg.manifest.version}`,
+        );
+      await sleep(PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS);
     }
-    if (attempt < attempts) await sleep(PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS);
   }
-  throw new Error(`Published package did not become visible: ${pkg.name}@${version}`);
 }
 
 export async function defaultCreateTagSnapshot(root, tag, run = defaultRun) {
@@ -574,7 +587,7 @@ export async function publishRelease({
     const currentByName = new Map(currentPackages.map((pkg) => [pkg.name, pkg]));
     const snapshotByName = new Map(snapshotPackages.map((pkg) => [pkg.name, pkg]));
     const selected = evidenceOrder(currentByName, snapshotEvidence);
-    assertEvidenceOrder(selected, snapshotEvidence);
+    const batches = verifiedReleaseBatches(selected, snapshotEvidence);
     const selectedRoot = selected.find((pkg) => pkg.umbrella);
     if (selectedRoot && selectedRoot.manifest.version !== releaseVersion(version)) {
       throw new Error(
@@ -642,37 +655,36 @@ export async function publishRelease({
     const skipped = plan.filter((entry) => entry.action === "skip");
     const toPublish = plan.filter((entry) => entry.action === "publish");
     if (!dryRun && toPublish.length > 0) {
-      for (const [index, entry] of toPublish.entries()) {
-        const label = `${entry.name}@${entry.version}`;
-        const pkg = currentByName.get(entry.name);
-        const artifact = currentPacks.get(entry.name);
-        log(`publish-release: publishing ${label} (${index + 1}/${toPublish.length})`);
-        await checked(
-          npmRun,
-          "npm",
-          [
-            "publish",
-            artifact.artifactPath,
-            "--ignore-scripts",
-            "--access",
-            "public",
-            "--tag",
-            "latest",
-            `--registry=${PUBLIC_REGISTRY}`,
-          ],
-          { cwd: root },
-          `publish ${entry.name}@${entry.version}`,
-        );
-        log(`publish-release: npm accepted ${label}; waiting for registry visibility`);
-        await verifyPublishedWithRetry(
-          pkg,
-          entry.version,
-          snapshotPacks.get(entry.name),
-          npmRun,
-          root,
-          sleep,
-        );
-        log(`publish-release: published ${label}`);
+      const names = new Set(toPublish.map(({ name }) => name));
+      const verify = (pkg) => verifyAccepted(pkg, snapshotPacks.get(pkg.name), npmRun, root, log);
+      let count = 0;
+      for (const batch of batches) {
+        const pending = [];
+        for (const pkg of batch) {
+          if (!names.has(pkg.name)) continue;
+          const label = `${pkg.name}@${pkg.manifest.version}`;
+          const artifact = currentPacks.get(pkg.name);
+          log(`publish-release: publishing ${label} (${++count}/${toPublish.length})`);
+          await checked(
+            npmRun,
+            "npm",
+            [
+              "publish",
+              artifact.artifactPath,
+              "--ignore-scripts",
+              "--access",
+              "public",
+              "--tag",
+              "latest",
+              `--registry=${PUBLIC_REGISTRY}`,
+            ],
+            { cwd: root },
+            `publish ${label}`,
+          );
+          log(`publish-release: npm accepted ${label}; waiting for registry visibility`);
+          if (!(await verify(pkg))) pending.push(pkg);
+        }
+        await finishBatch(pending, verify, sleep);
       }
     }
 

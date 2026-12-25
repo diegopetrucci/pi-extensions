@@ -21,7 +21,7 @@ async function text(filePath, value) {
   await writeFile(filePath, value);
 }
 
-async function fixture(t) {
+async function fixture(t, { independent = false } = {}) {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "publish-release-"));
   const root = path.join(tempRoot, "repo");
   const snapshot = path.join(tempRoot, "tag");
@@ -32,6 +32,7 @@ async function fixture(t) {
     ["@example/feature", "1.2.3"],
     ["@example/umbrella", "1.2.3"],
   ];
+  if (independent) [evidence[0], evidence[1]] = [evidence[1], evidence[0]];
   const releaseDoc = `Release v1.2.3 helper coverage.\n\n## Packages\n\n- \`plain-addon@1.2.3\`\n- \`@example/feature@1.2.3\`\n- \`@example/umbrella@1.2.3\`\n\n<!-- prepare-release:packages ${JSON.stringify(evidence)} -->\n`;
 
   for (const base of [root, snapshot]) {
@@ -53,7 +54,7 @@ async function fixture(t) {
       name: "@example/feature",
       version: "1.2.3",
       files: ["index.js", "README.md"],
-      dependencies: { "plain-addon": "1.2.3" },
+      dependencies: independent ? {} : { "plain-addon": "1.2.3" },
       publishConfig: { access: "public" },
     });
     await text(path.join(base, "README.md"), "# umbrella\n");
@@ -451,6 +452,61 @@ test("GitHub OIDC live mode skips exact published versions, publishes verified t
     ),
   );
   assert.ok(publishCalls.every(({ env }) => !env.NPM_TOKEN && !env.NODE_AUTH_TOKEN));
+});
+
+test("independent packages share the visibility wait, dependents and umbrella wait for verification", async (t) => {
+  for (const independent of [false, true]) {
+    const { root, snapshot } = await fixture(t, { independent });
+    const publishedSpecs = new Set();
+    const waits = [];
+    const result = await publishRelease({
+      cwd: root,
+      version: "v1.2.3",
+      githubActions: true,
+      env: githubEnv(),
+      run: mockRunner({
+        root,
+        snapshot,
+        publishedSpecs,
+        postPublishVisibilityMisses: { "plain-addon@1.2.3": 1, "@example/feature@1.2.3": 1 },
+      }),
+      sleep: async () => waits.push([...publishedSpecs]),
+      createTagSnapshot: async () => cloneSnapshot(snapshot),
+    });
+
+    const addon = "plain-addon@1.2.3";
+    const feature = "@example/feature@1.2.3";
+    assert.deepEqual(waits, independent ? [[feature, addon]] : [[addon], [addon, feature]]);
+    assert.deepEqual(result.published, [...publishedSpecs]);
+    assert.equal(result.published.at(-1), "@example/umbrella@1.2.3");
+  }
+});
+
+test("a registry failure stops further uploads, including when a delayed sibling fails verification", async (t) => {
+  for (const misses of [0, 1]) {
+    const { root, snapshot } = await fixture(t, { independent: true });
+    const publishedSpecs = new Set();
+    const feature = "@example/feature@1.2.3";
+    await assert.rejects(
+      publishRelease({
+        cwd: root,
+        version: "v1.2.3",
+        githubActions: true,
+        env: githubEnv(),
+        run: mockRunner({
+          root,
+          snapshot,
+          publishedSpecs,
+          postPublishVisibilityMisses: { [feature]: misses },
+          postPublishViewErrors: { [feature]: "npm error code E503" },
+        }),
+        sleep: async () => {},
+        createTagSnapshot: async () => cloneSnapshot(snapshot),
+      }),
+      /registry dist check .*E503/,
+    );
+    assert.deepEqual([...publishedSpecs], misses ? [feature, "plain-addon@1.2.3"] : [feature]);
+  }
 });
 
 test("GitHub OIDC live mode gives post-publish propagation a bounded 25-minute window", async (t) => {
