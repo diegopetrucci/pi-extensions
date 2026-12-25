@@ -1583,9 +1583,7 @@ async function runContrarian(
       }
 
       if (event.type === "message_end" && event.message?.role === "assistant") {
-        const text = extractTextFromContent(event.message.content) || currentText;
-        // message_end is authoritative, including an empty tool-only message.
-        finalOutput = text;
+        finalOutput = extractTextFromContent(event.message.content) || currentText;
         currentText = "";
 
         const stopReason = event.message.stopReason;
@@ -1697,6 +1695,19 @@ async function runContrarian(
     };
   }
 
+  if (lastStopReason === "toolUse" || lastStopReason === "length") {
+    if (details.exitCode === 0) details.exitCode = 1;
+    const explanation =
+      lastStopReason === "toolUse"
+        ? "Contrarian stopped after a tool call without a final answer."
+        : "Contrarian reached the output token limit before completing its answer.";
+    return {
+      ok: false,
+      error: exitStatus !== 0 && details.stderr ? details.stderr : explanation,
+      details,
+    };
+  }
+
   if (exitStatus !== 0) {
     return {
       ok: false,
@@ -1706,7 +1717,7 @@ async function runContrarian(
   }
 
   if (!finalOutput.trim()) {
-    if (details.exitCode === 0) details.exitCode = 1;
+    details.exitCode = 1;
     return {
       ok: false,
       error: details.stderr || "Contrarian finished without returning any text.",
