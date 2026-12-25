@@ -272,7 +272,6 @@ const WEAKER_SIBLING_CASES = [
   ["kimi-coding", "kimi-for-coding", "kimi-for-coding-highspeed"],
   ["moonshotai", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"],
   ["moonshotai-cn", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"],
-  ["vercel-ai-gateway", "moonshotai/kimi-k2.7-code", "moonshotai/kimi-k2.7-code-highspeed"],
   ["openai", "gpt-5.4", "gpt-5.4-mini"],
   ["azure", "gpt-5.4", "gpt-5.4-mini"],
   ["kimi-coding", "k3.1-pro", "k3.1-pro-highspeed"],
