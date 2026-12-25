@@ -323,14 +323,20 @@ test(
   () => {
     reviewTestApi.resetReviewRuntimeState();
 
-    assert.equal(reviewTestApi.parsePrReference("42"), 42);
-    assert.equal(reviewTestApi.parsePrReference(" 0042 "), 42);
-    assert.equal(
+    assert.deepEqual(reviewTestApi.parsePrReference("42"), { prNumber: 42 });
+    assert.deepEqual(reviewTestApi.parsePrReference(" 0042 "), { prNumber: 42 });
+    assert.deepEqual(
       reviewTestApi.parsePrReference("https://github.com/owner/repo/pull/42/files#discussion_r1"),
-      42,
+      { prNumber: 42, repoUrl: "https://github.com/owner/repo" },
     );
-    assert.equal(reviewTestApi.parsePrReference("github.com/owner/repo/pull/7"), 7);
-    assert.equal(reviewTestApi.parsePrReference("https://www.github.com/owner/repo/pull/9"), 9);
+    assert.deepEqual(reviewTestApi.parsePrReference("github.com/owner/repo/pull/7"), {
+      prNumber: 7,
+      repoUrl: "https://github.com/owner/repo",
+    });
+    assert.deepEqual(reviewTestApi.parsePrReference("https://www.github.com/owner/repo/pull/9"), {
+      prNumber: 9,
+      repoUrl: "https://github.com/owner/repo",
+    });
     assert.equal(reviewTestApi.parsePrReference("123abc"), null);
     assert.equal(reviewTestApi.parsePrReference("https://github.com/owner/repo/issues/42"), null);
     assert.equal(reviewTestApi.parsePrReference("https://notgithub.com/owner/repo/pull/42"), null);
@@ -842,6 +848,82 @@ for (const { name, command, args, result, message } of [
     if (!args.includes("checkout")) {
       assert.ok(harness.execCalls.every(([, callArgs]) => !callArgs.includes("checkout")));
     }
+    assert.deepEqual(harness.sentUserMessages, []);
+  });
+}
+
+test("review picker pins PR lookup and checkout to the matching repository URL", async () => {
+  reviewTestApi.resetReviewRuntimeState();
+  const git = createCleanGitExec();
+  const repo = "https://github.com/Acme/Tools";
+  const harness = createReviewHarness({
+    execImpl: async (command, args) => {
+      if (command === "git") {
+        if (args[1] === "--abbrev-ref") return { code: 1, stdout: "" };
+        if (args[0] === "merge-base") return { code: 0, stdout: "abc123" };
+        return git(command, args);
+      }
+      if (args[0] === "repo") return { code: 0, stdout: repo + "\n" };
+      if (args[1] === "view") {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ baseRefName: "main", title: "Fix tools", headRefName: "fix" }),
+        };
+      }
+      return { code: 0, stdout: "" };
+    },
+  });
+  const { ctx } = createReviewCommandContext({
+    customResponses: ["pullRequest"],
+    editorResponses: ["github.com/acme/tools/pull/42/files#discussion_r1"],
+  });
+  await harness.reviewHandler("", ctx);
+
+  assert.deepEqual(
+    harness.execCalls.filter(([command]) => command === "gh").map(([, args]) => args),
+    [
+      ["repo", "view", "--json", "url", "--jq", ".url"],
+      ["pr", "view", repo + "/pull/42", "--json", "baseRefName,title,headRefName"],
+      ["pr", "checkout", repo + "/pull/42"],
+    ],
+  );
+  assert.match(harness.sentUserMessages[0].message, /pull request #42 \("Fix tools"\)/);
+});
+
+for (const [name, result, error] of [
+  [
+    "another repository",
+    { code: 0, stdout: "https://github.com/acme/other" },
+    /acme\/tools.*acme\/other/,
+  ],
+  [
+    "another owner",
+    { code: 0, stdout: "https://github.com/fork/tools" },
+    /acme\/tools.*fork\/tools/,
+  ],
+  ["another host", { code: 0, stdout: "https://git.example.com/acme/tools" }, /git\.example\.com/],
+  ["an empty lookup", { code: 0, stdout: "\n" }, /could not verify/i],
+  ["a failed lookup", { code: 1, stdout: "https://github.com/acme/tools" }, /could not verify/i],
+  [
+    "a timed-out lookup",
+    { code: 0, killed: true, stdout: "https://github.com/acme/tools" },
+    /timed out/i,
+  ],
+]) {
+  test(`review stops before looking up the PR number for ${name}`, async () => {
+    reviewTestApi.resetReviewRuntimeState();
+    const git = createCleanGitExec();
+    const harness = createReviewHarness({
+      execImpl: async (command, args) => (command === "gh" ? result : git(command, args)),
+    });
+    const context = createReviewCommandContext({ customResponses: [null] });
+    await harness.reviewHandler("pr https://github.com/acme/tools/pull/42", context.ctx);
+
+    assert.deepEqual(
+      harness.execCalls.filter(([command]) => command === "gh").map(([, args]) => args),
+      [["repo", "view", "--json", "url", "--jq", ".url"]],
+    );
+    assert.match(context.notifications.find(({ level }) => level === "error").message, error);
     assert.deepEqual(harness.sentUserMessages, []);
   });
 }
