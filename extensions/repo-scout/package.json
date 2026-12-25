@@ -17,6 +17,7 @@
   },
   "files": [
     "index.ts",
+    "checkout-path-guard.ts",
     "pi-tool-paths.ts",
     "is-inside.ts",
     "subagent-project-trust.ts",

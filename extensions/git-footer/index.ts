@@ -50,6 +50,10 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     disposeCache();
+    if (ctx.hasUI === false) {
+      updateStatus = undefined;
+      return;
+    }
     updateStatus = () => {
       const text = formatGitFooterStatus(
         cache?.getStatusSnapshot(),
@@ -62,6 +66,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("turn_end", (_event, ctx) => {
+    if (!updateStatus) return;
     ensureCache(ctx);
     void cache?.refresh();
   });
@@ -69,7 +74,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", (_event, ctx) => {
     disposeCache();
     updateStatus = undefined;
-    ctx.ui.setStatus(STATUS_KEY, undefined);
+    if (ctx.hasUI !== false) ctx.ui.setStatus(STATUS_KEY, undefined);
   });
 }
 

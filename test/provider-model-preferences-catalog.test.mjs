@@ -386,6 +386,113 @@ test("Pi 1.11.0 Opus/Sonnet 5.6 and GPT-6.3 Astra sit directly above their prede
   }
 });
 
+test("Pi 1.12.0 Opus/Sonnet 5.6 sit directly above their predecessors and set first picks", () => {
+  const adjacent = (list, patterns, label) => {
+    const start = list.indexOf(patterns[0]);
+    assert.notEqual(start, -1, `${label} is missing ${patterns[0]}`);
+    assert.deepEqual(list.slice(start, start + patterns.length), patterns, `${label} order`);
+  };
+  for (const role of ["oracle", "contrarian", "code-reviewer"]) {
+    const prefs = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const bedrock = prefs["amazon-bedrock"];
+    adjacent(
+      bedrock,
+      [
+        "global.anthropic.claude-opus-5-6 ",
+        "us.anthropic.claude-opus-5-6 ",
+        "global.anthropic.claude-opus-5-5 ",
+      ],
+      `${role} Bedrock Opus`,
+    );
+    adjacent(
+      bedrock,
+      [
+        "global.anthropic.claude-sonnet-5-6 ",
+        "us.anthropic.claude-sonnet-5-6 ",
+        "claude-sonnet-5-6 ",
+        "claude-sonnet-5-5",
+      ],
+      `${role} Bedrock Sonnet`,
+    );
+    adjacent(
+      prefs["github-copilot"],
+      ["claude-opus-5.6 ", "claude-opus-5.5 "],
+      `${role} Copilot Opus`,
+    );
+    adjacent(prefs.radius, ["claude-opus-5-6 ", "claude-opus-5-5 "], `${role} Radius Opus`);
+    if (role !== "code-reviewer") {
+      adjacent(
+        prefs["github-copilot"],
+        ["claude-sonnet-5.6 ", "claude-sonnet-5.5 "],
+        `${role} Copilot Sonnet`,
+      );
+      adjacent(prefs.radius, ["claude-sonnet-5-6 ", "claude-sonnet-5-5 "], `${role} Radius Sonnet`);
+    }
+
+    assert.equal(
+      firstCatalogMatchId("amazon-bedrock", bedrock),
+      "global.anthropic.claude-opus-5-6",
+    );
+    assert.equal(
+      firstCatalogMatchId("github-copilot", prefs["github-copilot"]),
+      role === "code-reviewer" ? "gpt-6.3-astra" : "claude-opus-5.6",
+    );
+    assert.equal(firstCatalogMatchId("radius", prefs.radius), "gpt-6.3-astra");
+  }
+
+  for (const [file, constName] of [
+    ["extensions/contrarian/index.ts", "CONTRARIAN_MODEL_PREFERENCES"],
+    ["extensions/code-reviewer/index.ts", "CODE_REVIEWER_MODEL_PREFERENCES"],
+  ]) {
+    const patterns = extractConst(file, constName);
+    for (const [family, version] of [
+      ["opus", "5.6"],
+      ["sonnet", "5.6"],
+    ]) {
+      const dashed = `claude-${family}-${version.replace(".", "-")}`;
+      adjacent(
+        patterns,
+        [
+          `anthropic/claude-${family}-${version} `,
+          `global.anthropic.${dashed} `,
+          `us.anthropic.${dashed} `,
+          `claude-${family}-${version} `,
+          `${dashed} `,
+        ],
+        `${file} ${family}`,
+      );
+    }
+  }
+});
+
+for (const [role, provider] of [
+  ["oracle", "amazon-bedrock"],
+  ["contrarian", "amazon-bedrock"],
+  ["code-reviewer", "amazon-bedrock"],
+  ["contrarian", "custom"],
+  ["code-reviewer", "custom"],
+]) {
+  test(`${role} selects global Bedrock Sonnet 5.6 via the ${provider} ladder in either order`, async () => {
+    const models = frontierCatalogModels("amazon-bedrock", /claude-sonnet-5/i);
+    assert.ok(models.length > 1, "amazon-bedrock needs complete Sonnet 5 alias coverage");
+    const normal = await selectRoleModel(role, provider, models);
+    const reversed = await selectRoleModel(role, provider, [...models].reverse());
+    assert.equal(normal.modelId, "global.anthropic.claude-sonnet-5-6");
+    assert.equal(reversed.modelId, "global.anthropic.claude-sonnet-5-6");
+  });
+
+  test(`${role} selects us. Bedrock Sonnet 5.6 without global via the ${provider} ladder in either order`, async () => {
+    const models = frontierCatalogModels("amazon-bedrock", /claude-sonnet-5/i).filter(
+      (model) => !model.id.startsWith("global."),
+    );
+    assert.ok(models.length > 1, "amazon-bedrock needs regional Sonnet 5 alias coverage");
+    const normal = await selectRoleModel(role, provider, models);
+    const reversed = await selectRoleModel(role, provider, [...models].reverse());
+    assert.equal(normal.modelId, "us.anthropic.claude-sonnet-5-6");
+    assert.equal(reversed.modelId, "us.anthropic.claude-sonnet-5-6");
+  });
+}
+
 test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => {
   const expected = {
     fireworks: [
@@ -418,6 +525,7 @@ test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => 
       "gpt-6.2-astra ",
       "gpt-6-astra ",
       "gpt-6-astra",
+      "claude-opus-5-6 ",
       "claude-opus-5-5 ",
       "claude-opus-5-5",
       "claude-opus-5",
@@ -433,6 +541,7 @@ test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => 
       "claude-fable-5-1",
       "claude-fable-5",
       "claude-opus-4-8",
+      "claude-sonnet-5-6 ",
       "claude-sonnet-5-5 ",
       "claude-sonnet-5",
       "gemini-4-carbon ",
@@ -534,12 +643,12 @@ const FRONTIER_CATALOG_CASES = [
     ],
     catalogPattern: /claude-opus-5/i,
     expected: {
-      "amazon-bedrock": /^(?:(?:global|au|eu|jp|us)\.)?anthropic\.claude-opus-5-5$/,
+      "amazon-bedrock": "global.anthropic.claude-opus-5-6",
       anthropic: "claude-opus-5-6",
-      "github-copilot": "claude-opus-5.5",
+      "github-copilot": "claude-opus-5.6",
       opencode: "claude-opus-5-6",
       openrouter: "anthropic/claude-opus-5.6",
-      radius: "claude-opus-5-5",
+      radius: "claude-opus-5-6",
       "vercel-ai-gateway": "anthropic/claude-opus-5.6",
     },
     codeReviewerProviders: [
@@ -934,10 +1043,10 @@ for (const crossCase of CROSS_PROVIDER_CATALOG_CASES) {
 
 const CROSS_PROVIDER_ALIAS_CATALOG_CASES = [
   {
-    kind: "Opus 5.5",
+    kind: "Opus 5.6",
     provider: "amazon-bedrock",
     pattern: /claude-opus-5/i,
-    expected: /^(?:(?:global|au|eu|jp|us)\.)?anthropic\.claude-opus-5-5$/,
+    expected: "global.anthropic.claude-opus-5-6",
   },
   {
     kind: "Opus 5.6",

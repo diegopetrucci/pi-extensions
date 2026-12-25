@@ -1,12 +1,5 @@
-import * as fs from "node:fs/promises";
-import * as path from "node:path";
-import {
-  resolveExistingDirectory,
-  resolveToCwd,
-  resolveThroughSymlinks,
-  toolPathCandidates,
-} from "./pi-tool-paths.ts";
-import { isInside } from "./is-inside.ts";
+import { resolveRunCwd } from "./pi-tool-paths.ts";
+import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 
 import type {
@@ -601,61 +594,6 @@ function classifyRunFailure(
   };
 }
 
-async function assertToolPathInsideCwd(
-  cwd: string,
-  rawPath: unknown,
-  toolName: string,
-): Promise<string | undefined> {
-  if (rawPath !== undefined && typeof rawPath !== "string")
-    return `${toolName} path must be a string.`;
-  // A path is allowed if it resolves inside EITHER the realpath'd root (root) OR
-  // the lexical cwd (lexicalCwd), the latter covering a root whose realpath failed.
-  const root = await fs.realpath(cwd).catch(() => path.resolve(cwd));
-  const lexicalCwd = path.resolve(cwd);
-  const escapes = (resolved: string) =>
-    !isInside(root, resolved) && !isInside(lexicalCwd, resolved);
-  try {
-    const { strict, fallbacks } = toolPathCandidates(
-      toolName,
-      typeof rawPath === "string" ? rawPath : ".",
-      cwd,
-    );
-    // Every strict candidate (as-written and Pi <=1.10 `@`/Unicode-space resolutions) is checked regardless of existence, following
-    // symlinks through the nearest existing ancestor and dangling links.
-    for (const candidate of strict) {
-      const resolved = await resolveThroughSymlinks(candidate);
-      if (escapes(resolved)) return `${toolName} is limited to the local checkout: ${resolved}`;
-    }
-    // Spelling-variant fallbacks (Pi uses one only if it exists): strict when lexically inside the checkout; otherwise
-    // they only matter if they exist (they also rewrite the checkout's own name).
-    for (const variant of fallbacks) {
-      const lexicallyInside = isInside(root, variant) || isInside(lexicalCwd, variant);
-      if (
-        !lexicallyInside &&
-        !(await fs.lstat(variant).then(
-          () => true,
-          () => false,
-        ))
-      )
-        continue;
-      const resolved = await resolveThroughSymlinks(variant);
-      if (escapes(resolved)) return `${toolName} is limited to the local checkout: ${resolved}`;
-    }
-  } catch {
-    return `${toolName} path could not be resolved safely.`;
-  }
-  return undefined;
-}
-
-function getUnsafePathPatternReason(value: unknown, label: string): string | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "string") return `${label} must be a string.`;
-  if (path.isAbsolute(value)) return `${label} must be relative to the local checkout.`;
-  if (/(^|[/\\])\.\.(?:[/\\]|$)/.test(value))
-    return `${label} must not traverse outside the local checkout.`;
-  return undefined;
-}
-
 function createWebScoutRuntimeGuardExtension(options: {
   cwd: string;
   maxTurns: number;
@@ -893,31 +831,6 @@ export const __test__ = {
   classifyRunFailure,
   appendRunDetails,
 };
-
-async function resolveRunCwd(baseCwd: string, requested: unknown): Promise<string> {
-  const base = path.resolve(baseCwd);
-  if (requested === undefined) return base;
-  if (typeof requested !== "string" || !requested.trim())
-    throw new Error("Invalid parameters: expected cwd to be a non-empty string when provided.");
-  let resolved: string | undefined;
-  try {
-    resolved = await resolveExistingDirectory(requested, base);
-  } catch (error) {
-    throw new Error(
-      `Invalid parameters: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  if (!resolved) {
-    let shown = requested;
-    try {
-      shown = resolveToCwd(requested, base);
-    } catch {
-      // keep the raw string when resolution itself fails
-    }
-    throw new Error(`Invalid parameters: cwd is not an existing directory: ${shown}`);
-  }
-  return resolved;
-}
 
 export default function webScoutExtension(pi: ExtensionAPI) {
   pi.on("tool_result", async (event) => {

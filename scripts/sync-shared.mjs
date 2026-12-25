@@ -164,6 +164,30 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/subagent-project-trust/subagent-project-trust.ts",
     destination: "extensions/web-scout/subagent-project-trust.ts",
   }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/agent-workflow-audit/checkout-path-guard.ts",
+  }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/code-reviewer/checkout-path-guard.ts",
+  }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/diff-summarizer/checkout-path-guard.ts",
+  }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/repo-scout/checkout-path-guard.ts",
+  }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/triage-comments/checkout-path-guard.ts",
+  }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/web-scout/checkout-path-guard.ts",
+  }),
 ]);
 
 function generatedHeader(source) {

@@ -155,6 +155,58 @@ async function ghJson(run, args) {
   return JSON.parse(result.stdout);
 }
 
+// Keep each query small even for a long release range. Aliases preserve git log order.
+async function* commitMetadata(run, commits) {
+  const [owner, name] = REPO.split("/");
+  const batchSize = 20;
+  for (let offset = 0; offset < commits.length; offset += batchSize) {
+    const batch = commits.slice(offset, offset + batchSize);
+    const fields = batch.map(
+      ({ sha }, i) => `
+      c${i}: object(oid: ${JSON.stringify(sha)}) {
+        ... on Commit {
+          oid
+          author { user { login } }
+          associatedPullRequests(first: 20) {
+            pageInfo { hasNextPage }
+            nodes { number mergedAt author { __typename login } }
+          }
+        }
+      }`,
+    );
+    const query = `query { repository(owner: "${owner}", name: "${name}") { ${fields.join("\n")} } }`;
+    const result = await ghJson(run, ["graphql", "-f", `query=${query}`]);
+    if (result.errors?.length) throw new Error("GitHub returned incomplete commit metadata");
+    for (const [i, commit] of batch.entries()) {
+      const node = result.data?.repository?.[`c${i}`];
+      const prs = node?.associatedPullRequests;
+      if (
+        node?.oid !== commit.sha ||
+        !Array.isArray(prs?.nodes) ||
+        typeof prs.pageInfo?.hasNextPage !== "boolean" ||
+        prs.nodes.some((pr) => !pr?.number || !("mergedAt" in pr))
+      )
+        throw new Error(`Incomplete GitHub metadata for ${commit.sha}`);
+      // Unusually large associations need the complete list, not just the first page.
+      const merged = prs.pageInfo.hasNextPage
+        ? (
+            await ghJson(run, [
+              `repos/${REPO}/commits/${commit.sha}/pulls`,
+              "--paginate",
+              "--slurp",
+            ])
+          )
+            .flat()
+            .filter((pr) => pr.merged_at)
+            .map((pr) => ({ number: pr.number, login: pr.user?.login }))
+        : prs.nodes
+            .filter((pr) => pr.mergedAt && pr.author?.__typename !== "Bot")
+            .map((pr) => ({ number: pr.number, login: pr.author?.login }));
+      yield { commit, authorLogin: node.author?.user?.login, merged };
+    }
+  }
+}
+
 function isIgnoredEmail(email) {
   return IGNORED_EMAILS.has(email.toLowerCase()) || /\[bot\]@|^noreply@github\.com$/i.test(email);
 }
@@ -184,17 +236,15 @@ export async function collectContributors({ from, to, run = defaultRun }) {
   };
   // Emails of range commit authors whose resolved login is the owner; derived, never hardcoded.
   const ownerEmails = new Set();
-  for (const commit of commits) {
-    const detail = await ghJson(run, [`repos/${REPO}/commits/${commit.sha}`]);
-    let author = detail.author?.login;
+  for await (const { commit, authorLogin, merged } of commitMetadata(run, commits)) {
+    let author = authorLogin;
     if (!author && !isIgnoredEmail(commit.email)) author = await cachedLogin(commit.email);
     if (author) {
       add(author, `commit ${commit.sha}`);
       if (OWNER_LOGINS.includes(author.toLowerCase())) ownerEmails.add(commit.email.toLowerCase());
     } else if (!isIgnoredEmail(commit.email)) unresolved.add(commit.email);
-    const prs = await ghJson(run, [`repos/${REPO}/commits/${commit.sha}/pulls`]);
-    for (const pr of prs) {
-      if (pr.merged_at && pr.user?.login) add(pr.user.login, `PR #${pr.number}`);
+    for (const { number, login } of merged) {
+      if (login) add(login, `PR #${number}`);
     }
   }
   for (const commit of commits) {
