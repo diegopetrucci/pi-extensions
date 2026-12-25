@@ -892,47 +892,39 @@ test("resolvePruneTombstoneState ignores unrelated/malformed custom entries", ()
   assert.equal(state.restoredKeys.size, 0);
 });
 
-test("restore prevents an automatic decision from silently re-applying on the next context event", () => {
-  const messages = toolCallMessages({ toolCallId: "call_1", resultText: "a".repeat(2000) });
-  const config = {
-    ...defaultConfig(),
-    protections: { ...defaultConfig().protections, recentTurns: 0 },
-    gate: { ...defaultConfig().gate, mode: "off" },
-  };
-
-  dcp.STRATEGIES.push({
-    id: "test-strategy",
-    propose: () => [
-      {
-        strategyId: "test-strategy",
-        toolCallId: "call_1",
-        kind: "tool_result_content",
-        reason: "stale",
-      },
-    ],
-  });
-  try {
-    const proposalKey = "test-strategy:tool_result_content:call_1";
-    // Simulate: the decision was already applied+persisted once, then restored.
-    const result = runDynamicContextPruningPipeline({
+test("restoring a read protects its result from every automatic strategy", () => {
+  const read = { toolName: "read", args: { path: "lib.ts" }, resultText: "a".repeat(16000) };
+  const messages = [
+    ...toolCallMessages({ ...read, toolCallId: "read:1" }),
+    ...toolCallMessages({ ...read, toolCallId: "read:2" }),
+  ];
+  const config = defaultConfig();
+  config.protections.recentTurns = 0;
+  const run = (...keys) =>
+    runDynamicContextPruningPipeline({
       messages,
       config,
       persistedDecisions: [],
       knownIdempotencyKeys: new Set(),
-      restoredIdempotencyKeys: new Set([proposalKey]),
+      restoredIdempotencyKeys: new Set(keys),
     });
-    assert.equal(
-      result.newlyAppliedDecisions.length,
-      0,
-      "a tombstoned key must not be freshly re-applied",
-    );
-    assert.ok(
-      !result.messages[2].content[0].text.includes("pruned by"),
-      "the tool result must remain unpruned after restore",
-    );
-  } finally {
-    const idx = dcp.STRATEGIES.findIndex((s) => s.id === "test-strategy");
-    if (idx >= 0) dcp.STRATEGIES.splice(idx, 1);
+
+  // Restoring a different result or the same call's input leaves this result eligible.
+  const before = run("manual:tool_result_content:read:2", "error-purge:tool_call_input:read:1");
+  const [decision] = before.newlyAppliedDecisions;
+  assert.equal(decision.idempotencyKey, "dedupe:tool_result_content:read:1");
+
+  const manual = proposalToDecisionRecord(buildManualPruneProposal("read:1"));
+  for (const restoredKey of [
+    decision.idempotencyKey,
+    manual.idempotencyKey,
+    "custom:dedupe:tool_result_content:read:1",
+  ]) {
+    const after = run(restoredKey);
+    assert.deepEqual(after.newlyAppliedDecisions, []);
+    assert.deepEqual(after.newlyAppliedStats, []);
+    assert.equal(after.gate.totalTokensRemoved, 0);
+    assert.deepEqual(after.messages, messages);
   }
 });
 
