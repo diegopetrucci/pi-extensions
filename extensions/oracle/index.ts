@@ -1391,7 +1391,7 @@ async function runOracle(
   const invocation = getPiInvocation(args);
   let wasAborted = false;
 
-  const exitCode = await new Promise<number>((resolve) => {
+  const exitStatus = await new Promise<number | NodeJS.Signals>((resolve) => {
     const proc = spawnImpl(invocation.command, invocation.args, {
       cwd,
       shell: false,
@@ -1484,13 +1484,13 @@ async function runOracle(
       clearEscalation();
     });
 
-    proc.on("close", (code) => {
+    proc.on("close", (code, exitSignal) => {
       closed = true;
       cleanup();
       buffer += stdoutDecoder.end();
       stderr += stderrDecoder.end();
       if (buffer.trim()) processLine(buffer);
-      resolve(code ?? 0);
+      resolve(exitSignal ?? code ?? 1);
     });
 
     proc.on("error", (error) => {
@@ -1514,12 +1514,16 @@ async function runOracle(
   });
 
   details.stderr = stderr.trim();
-  details.exitCode = exitCode;
+  details.exitCode = typeof exitStatus === "number" ? exitStatus : 1;
   details.durationMs = Date.now() - startedAt;
 
   if (wasAborted) {
     if (details.exitCode === 0) details.exitCode = 1;
     return { ok: false, error: "Oracle was aborted.", details };
+  }
+
+  if (typeof exitStatus === "string") {
+    return { ok: false, error: `Oracle subprocess terminated by ${exitStatus}.`, details };
   }
 
   // The pi subprocess in `--mode json` does not promote an errored assistant
@@ -1536,7 +1540,7 @@ async function runOracle(
     };
   }
 
-  if (exitCode !== 0) {
+  if (exitStatus !== 0) {
     return {
       ok: false,
       error: details.stderr || finalOutput || "Oracle subprocess failed.",
