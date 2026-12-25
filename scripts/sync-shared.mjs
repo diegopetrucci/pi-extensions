@@ -128,6 +128,22 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/windows-report-open/windows-report-open.ts",
     destination: "extensions/token-report/windows-report-open.ts",
   }),
+  ...[
+    "agent-workflow-audit",
+    "code-reviewer",
+    "developer",
+    "diff-summarizer",
+    "librarian",
+    "repo-scout",
+    "test-runner",
+    "triage-comments",
+    "web-scout",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-answer/subagent-answer.ts",
+      destination: `extensions/${role}/subagent-answer.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/subagent-project-trust/subagent-project-trust.ts",
     destination: "extensions/agent-workflow-audit/subagent-project-trust.ts",

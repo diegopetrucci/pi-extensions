@@ -6,6 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
 import { isInside } from "./is-inside.ts";
+import { readFinalAssistant, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
   SUBAGENT_MCP_TOOLS,
@@ -1179,14 +1180,6 @@ function addUsage(total: Usage, usage: Usage): void {
   else delete total.cost.totalFromProvider;
 }
 
-type AssistantLikeMessage = {
-  role?: string;
-  content?: unknown;
-  stopReason?: unknown;
-  errorMessage?: unknown;
-  usage?: unknown;
-};
-
 function addAssistantMessageUsage(total: Usage, message: unknown): void {
   const assistant = message as AssistantLikeMessage;
   if (assistant?.role !== "assistant" || !assistant.usage || typeof assistant.usage !== "object")
@@ -1202,14 +1195,6 @@ function addSessionEventUsage(total: Usage, event: unknown): void {
     addUsage(total, sessionEvent.result.usage);
 }
 
-function getLastAssistantMessage(messages: unknown[]): AssistantLikeMessage | undefined {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i] as AssistantLikeMessage;
-    if (message?.role === "assistant") return message;
-  }
-  return undefined;
-}
-
 function inspectFinalAssistant(messages: unknown[]):
   | { ok: true; answer: string; message: AssistantLikeMessage; stopReason?: string }
   | {
@@ -1219,46 +1204,20 @@ function inspectFinalAssistant(messages: unknown[]):
       stopReason?: string;
       errorMessage?: string;
     } {
-  const message = getLastAssistantMessage(messages);
-  if (!message) return { ok: false, reason: "the internal subagent produced no assistant message" };
-  const stopReason = typeof message.stopReason === "string" ? message.stopReason.trim() : "";
-  const errorMessage = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
-  const answer = Array.isArray(message.content)
-    ? message.content
-        .map((part) =>
-          part &&
-          typeof part === "object" &&
-          (part as { type?: string }).type === "text" &&
-          typeof (part as { text?: unknown }).text === "string"
-            ? (part as { text: string }).text
-            : "",
-        )
-        .join("")
-        .trim()
-    : "";
-  if (stopReason === "error") {
-    return {
-      ok: false,
-      reason: `the internal subagent stopped with an error: ${errorMessage || "provider/model error"}`,
-      message,
-      stopReason,
-      errorMessage: errorMessage || undefined,
-    };
-  }
-  if (stopReason === "aborted") {
-    return {
-      ok: false,
-      reason: "the internal subagent was aborted before producing an answer",
-      message,
-      stopReason,
-    };
-  }
-  if (answer) return { ok: true, answer, message, stopReason: stopReason || undefined };
+  const turn = readFinalAssistant(messages);
+  if (!turn) return { ok: false, reason: describeNoAnswerReason(undefined, 0) };
+  const { message, stopReason, errorMessage } = turn;
+  if ("answer" in turn)
+    return { ok: true, answer: turn.answer, message, stopReason: stopReason || undefined };
   return {
     ok: false,
-    reason: describeNoAnswerReason(message, 0),
+    reason:
+      "incomplete" in turn
+        ? `the internal subagent ${turn.incomplete}`
+        : describeNoAnswerReason(message, 0),
     message,
     stopReason: stopReason || undefined,
+    ...(stopReason === "error" ? { errorMessage: errorMessage || undefined } : {}),
   };
 }
 
@@ -1314,22 +1273,20 @@ function createLibrarianAbortController(abortChild: () => void, onCallerAbort: (
 
 function describeNoAnswerReason(message: AssistantLikeMessage | undefined, turns: number): string {
   if (!message) return "the internal subagent produced no assistant message";
-  if (message.stopReason === "error") {
+  const stopReason = typeof message.stopReason === "string" ? message.stopReason.trim() : "";
+  if (stopReason === "error") {
     const errorMessage =
       typeof message.errorMessage === "string" && message.errorMessage.trim()
         ? message.errorMessage.trim()
         : "provider/model error";
     return `the internal subagent stopped with an error: ${errorMessage}`;
   }
-  if (message.stopReason === "aborted")
+  if (stopReason === "aborted")
     return "the internal subagent was aborted before producing an answer";
   if (turns >= MAX_TURNS)
     return `the internal subagent reached the ${MAX_TURNS}-turn budget without producing a final answer`;
-  const stopReason =
-    typeof message.stopReason === "string" && message.stopReason.trim()
-      ? ` (stopReason: ${message.stopReason.trim()})`
-      : "";
-  return `the internal subagent completed without final assistant text${stopReason}`;
+  const suffix = stopReason ? ` (stopReason: ${stopReason})` : "";
+  return `the internal subagent completed without final assistant text${suffix}`;
 }
 
 function formatInternalFailure(details: LibrarianDetails, reason: string): string {

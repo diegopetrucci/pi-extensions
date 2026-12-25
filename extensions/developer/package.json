@@ -20,6 +20,7 @@
     "subagent-mcp.ts",
     "pi-tool-paths.ts",
     "is-inside.ts",
+    "subagent-answer.ts",
     "subagent-project-trust.ts",
     "README.md",
     "CHANGELOG.md",
