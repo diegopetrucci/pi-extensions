@@ -30,7 +30,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
+          # Only the release guard and whitespace checks need history and tags.
+          fetch-depth: ${{ matrix.node-version == 24 && '0' || '1' }}
 
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -60,7 +61,7 @@ jobs:
         run: npm ci
 
       - name: Check patch whitespace
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && matrix.node-version == 24
         run: |
           before="${{ github.event.before }}"
           after="${{ github.sha }}"
@@ -72,7 +73,13 @@ jobs:
 
       - name: Check PR patch whitespace
         run: git diff --check origin/${{ github.base_ref }}...HEAD
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.node-version == 24
 
-      - name: Run validation
+      # The lockfile pins the compiler, type definitions and formatter.
+      - name: Run full validation
+        if: matrix.node-version == 24
         run: npm run ci
+
+      - name: Check installation and run the runtime suite
+        if: matrix.node-version != 24
+        run: npm run preflight:install-state && npm test
