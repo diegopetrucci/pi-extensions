@@ -246,6 +246,20 @@ test("large delimiter runs preserve literal tokens within a generous bound", () 
   assert.ok(elapsed < 5_000, `delimiter matching took ${elapsed.toFixed(1)}ms`);
 });
 
+test("backticks in an opening info string cannot put subsequent sections in a fence", () => {
+  const { applyFenceState, tokenizeLine } = loadRenderer();
+  const types = (...lines) => Array.from(applyFenceState(lines), (line) => line.lineType);
+  assert.deepEqual(types("```word```", "", "# Next", "*more*"), Array(4).fill("plain"));
+  assert.deepEqual(jsonValue(tokenizeLine("```word```")), [{ type: "code", text: "word" }]);
+  assert.deepEqual(types("  ```a`b", "# Next"), ["plain", "plain"]);
+  assert.deepEqual(types("~~~a`b", "text", "~~~"), ["fence-open", "fence-body", "fence-close"]);
+  assert.deepEqual(types("```js", "```word```", "# still code"), [
+    "fence-open",
+    "fence-body",
+    "fence-body",
+  ]);
+});
+
 test("full-message fence metadata preserves rows, coordinates, and section context across blank lines", () => {
   const lines = [
     "# Heading **bold**",

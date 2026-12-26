@@ -31,7 +31,8 @@
     // indentation. A line with 4+ leading spaces is an indented code block
     // and must not be treated as a fence delimiter.
     const m = /^ {0,3}(```+|~~~+)/.exec(text);
-    return m ? { char: m[1][0], len: m[1].length } : null;
+    if (!m || (m[1][0] === "`" && text.includes("`", m[0].length))) return null;
+    return { char: m[1][0], len: m[1].length };
   }
 
   /**
