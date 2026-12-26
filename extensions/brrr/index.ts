@@ -216,7 +216,9 @@ function sessionMessages(sessionManager: SessionMessageSource | undefined): read
 function truncateMessage(value: string): string {
   const trimmed = value.trim();
   if (trimmed.length <= 800) return trimmed;
-  return `${trimmed.slice(0, 797).trimEnd()}...`;
+  const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  const end = graphemes.segment(trimmed).containing(797)!.index;
+  return `${trimmed.slice(0, end).trimEnd()}...`;
 }
 
 async function sendBrrr(
