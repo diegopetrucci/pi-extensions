@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -23,14 +23,71 @@ test("no externals with a section fails", () => {
 
 test("missing external fails, linked external passes", () => {
   const map = new Map([
-    ["alice", []],
-    ["bob", []],
+    ["alice", ["PR #1"]],
+    ["bob", ["PR #2"]],
   ]);
   const errors = checkContributors(map, doc(SECTION));
   assert.equal(errors.length, 1);
   assert.match(errors[0], /@bob/);
-  assert.deepEqual(checkContributors(new Map([["alice", []]]), doc(SECTION)), []);
+  assert.deepEqual(checkContributors(new Map([["alice", ["PR #1"]]]), doc(SECTION)), []);
   assert.match(checkContributors(map, doc(""))[0], /Missing/);
+});
+
+test("the CLI rejects swapped PR links and accepts merged PRs for authors and coauthors", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "contributors-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "body.md");
+  const run = async (command, args) => {
+    if (command === "git")
+      return {
+        code: 0,
+        stdout:
+          "abcdef012345\x1fa@example.invalid\x1fchange\nCo-authored-by: Pat <pat@users.noreply.github.com>\n\x1e" +
+          "789abcdef012\x1fb@example.invalid\x1ffix\x1e",
+      };
+    const result = JSON.parse(metadata(args).stdout);
+    for (const [alias, author, number, login] of [
+      ["c0", "alice", 1, "carol"],
+      ["c1", "bob", 12, "Bob"],
+    ]) {
+      const commit = result.data.repository[alias];
+      commit.author.user.login = author;
+      commit.associatedPullRequests.nodes.push({ number, mergedAt: "date", author: { login } });
+    }
+    return { code: 0, stdout: JSON.stringify(result) };
+  };
+  const check = async (alice, bob, pat) => {
+    const credit = (login, link) =>
+      `- [@${login}](https://github.com/${login}) [change](https://github.com/diegopetrucci/pi-extensions/${link})\n`;
+    await writeFile(
+      file,
+      doc(
+        "## Contributors\n\n" +
+          credit("alice", alice) +
+          credit("bob", bob) +
+          credit("pat", pat) +
+          credit("carol", "pull/1"),
+      ),
+    );
+    const errors = [];
+    const code = await main(["--from", "a", "--to", "b", file], {
+      run,
+      log: { log() {}, error: (m) => errors.push(m) },
+    });
+    return { code, errors };
+  };
+  const swapped = await check("pull/12", "pull/1", "pull/1");
+  assert.equal(swapped.code, 1);
+  assert.equal(swapped.errors.length, 2);
+  assert.match(swapped.errors[0], /@alice/);
+  assert.match(swapped.errors[1], /@bob/);
+  assert.deepEqual(await check("pull/1", "pull/12", "pull/1"), { code: 0, errors: [] });
+  assert.deepEqual(await check("commit/ABCDEF0", "commit/789abcdef012", "commit/abcdef01"), {
+    code: 0,
+    errors: [],
+  });
+  const invalid = await check("commit/abcdef0wrong", "commit/abcdef0", "commit/abcdef");
+  assert.equal(invalid.errors.length, 3);
 });
 
 test("external without PR or commit link fails", () => {
@@ -91,6 +148,9 @@ test("collectContributors counts co-authors and PR authors", async () => {
     run: fixtureRun(),
   });
   assert.deepEqual([...contributors.keys()].sort(), ["bob", "carol", "diegopetrucci"]);
+  // A merged PR by a bot can still credit a human coauthor.
+  assert.ok(contributors.get("bob").includes("PR #7"));
+  assert.ok(!contributors.get("bob").includes("PR #6"));
   assert.deepEqual(unresolved, []);
 });
 
@@ -219,7 +279,7 @@ test("script source contains no private owner identifiers", async () => {
 });
 
 test("a fully HTML-commented Contributors section does not count; visible one does", () => {
-  const map = new Map([["alice", []]]);
+  const map = new Map([["alice", ["PR #1"]]]);
   const hidden = doc(`<!--\n${SECTION}-->\n`);
   assert.match(checkContributors(map, hidden)[0], /Missing/);
   const hiddenInline = doc(
@@ -243,7 +303,7 @@ test("fenced examples cannot supply contributor headings, bullets or section bou
 });
 
 test("literal comment markers in code do not hide a visible Contributors section", () => {
-  const map = new Map([["alice", []]]);
+  const map = new Map([["alice", ["PR #1"]]]);
   const inline = `Fixed handling of \`<!--\`.\n\n${SECTION}## Packages\n`;
   assert.deepEqual(checkContributors(map, inline), []);
   const fenced = `~~~md\n<!--\n\`\`\`\n<!--\n~~~\n\n${SECTION}## Packages\n`;
@@ -302,4 +362,8 @@ test("large PR associations retrieve all REST pages and a missing author uses em
   const result = await collectContributors({ from: "a", to: "b", run });
   assert.deepEqual([...result.contributors.keys()], ["alice", "pat", "bob"]);
   assert.deepEqual(result.contributors.get("pat"), ["PR #2"]);
+  for (const login of ["alice", "bob"]) {
+    assert.ok(result.contributors.get(login).includes("PR #2"));
+    assert.ok(!result.contributors.get(login).includes("PR #1"));
+  }
 });

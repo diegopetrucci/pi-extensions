@@ -117,6 +117,26 @@ export function extractContributorsSection(markdown) {
   return lines.slice(start + 1, end === -1 ? undefined : end);
 }
 
+const CONTRIBUTION_LINK = new RegExp(
+  `(?:^|[\\s(<])https://github\\.com/${REPO}/(?:pull/(\\d+)|commit/([0-9a-f]{7,40}))(?=[\\s)>/#?]|[.,!]?$)`,
+  "gi",
+);
+
+function linksContribution(line, evidence) {
+  for (const [, number, sha] of line.matchAll(CONTRIBUTION_LINK)) {
+    if (number && evidence.includes(`PR #${number}`)) return true;
+    if (
+      sha &&
+      evidence.some((entry) => {
+        const commit = /^(?:commit|co-author of) ([0-9a-f]+)$/i.exec(entry);
+        return commit && commit[1].toLowerCase().startsWith(sha.toLowerCase());
+      })
+    )
+      return true;
+  }
+  return false;
+}
+
 /**
  * @param contributors Map<login, string[]> of external-candidate logins to evidence (ignored if excluded)
  * @param markdown release body
@@ -137,15 +157,13 @@ export function checkContributors(contributors, markdown) {
   const bullets = section.filter((line) => /^\s*[-*]\s/.test(line));
   for (const login of external) {
     const profile = `](https://github.com/${login})`;
-    const bullet = bullets.find((line) => line.toLowerCase().includes(profile.toLowerCase()));
-    if (!bullet) {
+    const credits = bullets.filter((line) => line.toLowerCase().includes(profile.toLowerCase()));
+    if (!credits.length) {
       errors.push(`@${login} is not linked as https://github.com/${login} in ## Contributors`);
-    } else if (
-      !new RegExp(`https://github\\.com/${REPO}/(?:pull/\\d+|commit/[0-9a-f]{7,40})`, "i").test(
-        bullet,
-      )
-    ) {
-      errors.push(`@${login} has no pull request or commit link in ## Contributors`);
+    } else if (!credits.some((line) => linksContribution(line, contributors.get(login)))) {
+      errors.push(
+        `@${login} has no pull request or commit link matching their work in ## Contributors`,
+      );
     }
   }
   return errors;
@@ -200,10 +218,16 @@ async function* commitMetadata(run, commits) {
           )
             .flat()
             .filter((pr) => pr.merged_at)
-            .map((pr) => ({ number: pr.number, login: pr.user?.login }))
+            .map((pr) => ({
+              number: pr.number,
+              login: pr.user?.type === "Bot" ? undefined : pr.user?.login,
+            }))
         : prs.nodes
-            .filter((pr) => pr.mergedAt && pr.author?.__typename !== "Bot")
-            .map((pr) => ({ number: pr.number, login: pr.author?.login }));
+            .filter((pr) => pr.mergedAt)
+            .map((pr) => ({
+              number: pr.number,
+              login: pr.author?.__typename === "Bot" ? undefined : pr.author?.login,
+            }));
       yield { commit, authorLogin: node.author?.user?.login, merged };
     }
   }
@@ -225,9 +249,17 @@ export async function collectContributors({ from, to, run = defaultRun }) {
   const log = await run("git", ["log", "--format=%H%x1f%ae%x1f%B%x1e", `${from}..${to}`]);
   if (log.code !== 0) throw new Error(`git log failed: ${log.stderr.trim()}`);
   const contributors = new Map();
+  const logins = new Map();
   const unresolved = new Set();
-  const add = (login, evidence) => {
-    contributors.set(login, [...(contributors.get(login) ?? []), evidence]);
+  const add = (name, evidence, merged = []) => {
+    const key = name.toLowerCase();
+    const login = logins.get(key) ?? name;
+    logins.set(key, login);
+    const entries = contributors.get(login) ?? [];
+    for (const item of [evidence, ...merged.map(({ number }) => `PR #${number}`)]) {
+      if (!entries.includes(item)) entries.push(item);
+    }
+    contributors.set(login, entries);
   };
   const commits = parseCommits(log.stdout);
   const metadata = await Array.fromAsync(commitMetadata(run, commits));
@@ -249,19 +281,19 @@ export async function collectContributors({ from, to, run = defaultRun }) {
   for (const { commit, authorLogin, merged } of metadata) {
     let author = authorLogin;
     if (!author && !isIgnoredEmail(commit.email)) author = await cachedLogin(commit.email);
-    if (author) add(author, `commit ${commit.sha}`);
+    if (author) add(author, `commit ${commit.sha}`, merged);
     else if (!isIgnoredEmail(commit.email)) unresolved.add(commit.email);
     for (const { number, login } of merged) {
       if (login) add(login, `PR #${number}`);
     }
   }
-  for (const commit of commits) {
+  for (const { commit, merged } of metadata) {
     for (const email of commit.coAuthors) {
       if (isIgnoredEmail(email)) continue;
       const login = await cachedLogin(email);
       if (!login) unresolved.add(email);
       else if (!OWNER_LOGINS.includes(login.toLowerCase()))
-        add(login, `co-author of ${commit.sha}`);
+        add(login, `co-author of ${commit.sha}`, merged);
     }
   }
   return { contributors, unresolved: [...unresolved].sort() };
