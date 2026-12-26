@@ -119,6 +119,21 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/pi-tool-paths/pi-tool-paths.ts",
     destination: "extensions/web-scout/pi-tool-paths.ts",
   }),
+  ...[
+    "code-reviewer",
+    "developer",
+    "diff-summarizer",
+    "librarian",
+    "repo-scout",
+    "test-runner",
+    "triage-comments",
+    "web-scout",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/child-usage/child-usage.ts",
+      destination: `extensions/${role}/child-usage.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/read-only-bash/read-only-bash.ts",
     destination: "extensions/code-reviewer/read-only-bash.ts",

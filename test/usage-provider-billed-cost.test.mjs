@@ -127,3 +127,25 @@ for (const role of ["oracle", "contrarian"]) {
     assert.equal(emit(merged).total, 7);
   });
 }
+
+test("child totals derive missing amounts without adding optional subcategories twice", async () => {
+  const { createEmptyUsage, addUsage } = await import("../shared/child-usage/child-usage.ts");
+  const total = createEmptyUsage();
+  addUsage(total, {
+    input: 2,
+    output: 3,
+    cacheRead: 4,
+    cacheWrite: 1,
+    cacheWrite1h: 1,
+    reasoning: 2,
+    cost: { input: 1, output: 2 },
+  });
+  addUsage(total, {
+    input: 1,
+    totalTokens: 0,
+    cost: { total: 0, input: 2, totalFromProvider: true },
+  });
+  assert.equal(total.totalTokens, 10);
+  assert.equal(total.cost.total, 3);
+  assert.equal(total.cost.totalFromProvider, undefined);
+});
