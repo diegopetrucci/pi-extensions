@@ -22,6 +22,7 @@
     "checkout-path-guard.ts",
     "subagent-mcp.ts",
     "pi-tool-paths.ts",
+    "git-references.ts",
     "is-inside.ts",
     "subagent-answer.ts",
     "subagent-runtime.ts",

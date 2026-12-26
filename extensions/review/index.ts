@@ -26,6 +26,7 @@ import {
 } from "@earendil-works/pi-tui";
 import path from "node:path";
 import { promises as fs } from "node:fs";
+import { currentBranchName } from "./git-references.ts";
 
 const GIT_GH_COMMAND_TIMEOUT_MS = 30_000;
 const PR_CHECKOUT_TIMEOUT_MS = 120_000;
@@ -778,14 +779,13 @@ async function checkoutPullRequest(
   };
 }
 
-async function getCurrentBranch(pi: ExtensionAPI): Promise<string | null> {
-  const { stdout, code, killed } = await pi.exec("git", ["branch", "--show-current"], {
-    timeout: GIT_GH_COMMAND_TIMEOUT_MS,
+function getCurrentBranch(pi: ExtensionAPI) {
+  return currentBranchName(async (args) => {
+    const { stdout, code, killed } = await pi.exec("git", args, {
+      timeout: GIT_GH_COMMAND_TIMEOUT_MS,
+    });
+    return !killed && code === 0 ? stdout : "";
   });
-  if (!killed && code === 0 && stdout.trim()) {
-    return stdout.trim();
-  }
-  return null;
 }
 
 async function getDefaultBranch(pi: ExtensionAPI): Promise<string> {

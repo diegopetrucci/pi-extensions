@@ -18,6 +18,7 @@
   },
   "files": [
     "index.ts",
+    "git-references.ts",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",

@@ -11,6 +11,7 @@ import {
   isMcpCompatibleVersion,
   isSubagentMcpTool,
 } from "./subagent-mcp.ts";
+import { currentBranchName } from "./git-references.ts";
 
 import type {
   AgentSession,
@@ -1204,14 +1205,14 @@ async function detectCurrentBranchPullRequest(
   ctx: ExtensionCommandContext,
 ): Promise<PullRequestContext | undefined> {
   try {
-    const branch = await pi.exec("git", ["branch", "--show-current"], {
-      cwd: ctx.cwd,
-      signal: ctx.signal,
-      timeout: GH_COMMAND_TIMEOUT_MS,
+    const branchName = await currentBranchName(async (args) => {
+      const branch = await pi.exec("git", args, {
+        cwd: ctx.cwd,
+        signal: ctx.signal,
+        timeout: GH_COMMAND_TIMEOUT_MS,
+      });
+      return !branch.killed && branch.code === 0 ? branch.stdout : "";
     });
-    if (branch.killed || branch.code !== 0) return undefined;
-
-    const branchName = branch.stdout.trim();
     if (!branchName || branchName === "main") return undefined;
 
     return await fetchPullRequestMetadata(pi, ctx, "Detecting current branch PR with gh");

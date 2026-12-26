@@ -8,31 +8,16 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import ts from "typescript";
 
 const execFileAsync = promisify(execFile);
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
 
-async function importGitModule() {
-  const sourcePath = path.join(repoRoot, "extensions/annotate-git-diff/git.ts");
-  const sourceText = await readFile(sourcePath, "utf8");
-  const transpiled = ts.transpileModule(sourceText, {
-    fileName: sourcePath,
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-    reportDiagnostics: true,
-  });
-
-  assert.deepEqual(transpiled.diagnostics ?? [], []);
-  return import(
-    `data:text/javascript;base64,${Buffer.from(transpiled.outputText, "utf8").toString("base64")}`
-  );
-}
-
-const { getCommitFiles, getReviewWindowData, loadReviewFileContents } = await importGitModule();
+import {
+  getCommitFiles,
+  getReviewWindowData,
+  loadReviewFileContents,
+} from "../extensions/annotate-git-diff/git.ts";
 
 async function createRealGitPi() {
   return {
