@@ -158,7 +158,15 @@
   // -------------------------------------------------------------------------
 
   function isMarkdownSpecial(ch) {
-    return ch === "*" || ch === "_" || ch === "~" || ch === "`" || ch === "[" || ch === "\\";
+    return (
+      ch === "*" ||
+      ch === "_" ||
+      ch === "~" ||
+      ch === "`" ||
+      ch === "[" ||
+      ch === "]" ||
+      ch === "\\"
+    );
   }
 
   /**
@@ -272,14 +280,18 @@
       return close;
     }
 
-    // Match raw brackets once per parse call; suffix rescans make runs quadratic.
+    // Match label brackets once per parse call; suffix rescans make runs quadratic.
     function getBracketMatches() {
       if (bracketMatches !== null) return bracketMatches;
 
       bracketMatches = new Map();
       const stack = [];
       for (let k = 0; k < text.length; k++) {
-        if (text[k] === "[") {
+        if (text[k] === "\\") {
+          k++;
+        } else if (text[k] === "`") {
+          k = readCodeSpan(text, k).end - 1;
+        } else if (text[k] === "[") {
           stack.push(k);
         } else if (text[k] === "]" && stack.length > 0) {
           bracketMatches.set(stack.pop(), k);

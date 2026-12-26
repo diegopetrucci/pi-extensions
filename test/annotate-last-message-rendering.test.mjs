@@ -148,10 +148,24 @@ test("inline links preserve nested, adjacent, and escaped labels", () => {
   assert.deepEqual(jsonValue(tokenizeLine("[escaped \\[label\\]](escaped-url)")), [
     {
       type: "link",
-      labelTokens: [{ type: "text", text: "escaped [label\\]" }],
+      labelTokens: [{ type: "text", text: "escaped [label]" }],
       url: "escaped-url",
     },
   ]);
+});
+
+test("escaped brackets and code spans inside labels cannot change their nesting", () => {
+  const { tokenizeLine } = loadRenderer();
+  for (const bracket of ["[", "]"]) {
+    const escaped = jsonValue(tokenizeLine(`[a \\${bracket}b](u)`));
+    assert.deepEqual(escaped, [
+      { type: "link", labelTokens: [{ type: "text", text: `a ${bracket}b` }], url: "u" },
+    ]);
+    const [link] = jsonValue(tokenizeLine("[a `" + bracket + "` b](u)"));
+    assert.equal(link.url, "u");
+    assert.deepEqual(link.labelTokens[1], { type: "code", text: bracket });
+  }
+  assert.equal(tokenizeLine("\\\\[a](u)")[1].type, "link");
 });
 
 test("unmatched backtick runs stay literal and later independent code spans still match", () => {
