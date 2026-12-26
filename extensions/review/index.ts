@@ -151,16 +151,35 @@ function applyReviewSettings(ctx: ExtensionContext) {
   reviewCustomInstructions = state.customInstructions?.trim() || undefined;
 }
 
+function reviewLines(messageText: string): string[] {
+  const lines: string[] = [];
+  let fence: string | undefined;
+  for (const line of messageText.split(/\r?\n/)) {
+    // A backtick fence cannot have another backtick in its info string.
+    const marker = line.match(/^\s*(`{3,}(?=[^`]*$)|~{3,})/)?.[1];
+    if (fence) {
+      if (marker?.startsWith(fence) && line.trim() === marker) fence = undefined;
+    } else if (marker) {
+      fence = marker;
+    } else {
+      lines.push(line.replace(/(\*\*|__)(.+?)\1/g, "$2"));
+    }
+  }
+  return lines;
+}
+
 function parseMarkdownHeading(line: string): { level: number; title: string } | null {
   const headingMatch = line.match(/^\s*(#{1,6})\s+(.+?)\s*$/);
   if (!headingMatch) {
     return null;
   }
 
-  const rawTitle = headingMatch[2].replace(/\s+#+\s*$/, "").trim();
   return {
     level: headingMatch[1].length,
-    title: rawTitle,
+    title: headingMatch[2]
+      .replace(/\s+#+\s*$/, "")
+      .replace(/[*_`]/g, "")
+      .trim(),
   };
 }
 
@@ -190,32 +209,16 @@ function getFindingsSectionBounds(lines: string[]): { start: number; end: number
   for (let i = start; i < lines.length; i++) {
     const line = lines[i];
     const heading = parseMarkdownHeading(line);
-    if (heading) {
-      const normalizedTitle = heading.title.replace(/[*_`]/g, "").trim();
-      if (
-        /^(review scope|verdict|overall verdict|fix queue|constraints(?:\s*&\s*preferences)?)\b:?/i.test(
-          normalizedTitle,
-        )
-      ) {
-        end = i;
-        break;
-      }
-
-      if (/\[P[0-3]\]/i.test(heading.title)) {
-        continue;
-      }
-
-      if (findingsHeadingLevel !== null && heading.level <= findingsHeadingLevel) {
-        end = i;
-        break;
-      }
-    }
-
     if (
-      /^\s*(review scope|verdict|overall verdict|fix queue|constraints(?:\s*&\s*preferences)?)\b:?/i.test(
-        line,
+      /^(review scope|verdict|overall verdict|fix queue|constraints(?:\s*&\s*preferences)?)\b:?/i.test(
+        heading?.title ?? line.trim(),
       )
     ) {
+      end = i;
+      break;
+    }
+    if (!heading || /\[P[0-3]\]/i.test(heading.title)) continue;
+    if (findingsHeadingLevel !== null && heading.level <= findingsHeadingLevel) {
       end = i;
       break;
     }
@@ -288,28 +291,24 @@ function isNeedsAttentionVerdictValue(value: string): boolean {
   return true;
 }
 
-function hasNeedsAttentionVerdict(messageText: string): boolean {
-  const lines = messageText.split(/\r?\n/);
-
-  for (const line of lines) {
-    const inlineMatch = line.match(/^\s*(?:[*-+]\s*)?(?:overall\s+)?verdict\s*:\s*(.+)$/i);
-    if (inlineMatch && isNeedsAttentionVerdictValue(inlineMatch[1])) {
-      return true;
-    }
-  }
-
+function hasNeedsAttentionVerdict(lines: string[]): boolean {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const heading = parseMarkdownHeading(line);
+    const label = heading?.title ?? line.trim();
+    const inlineMatch = label.match(/^(?:[-*+]\s*)?(?:overall\s+)?verdict\s*:\s*(.+)$/i);
+    if (inlineMatch) {
+      if (isNeedsAttentionVerdictValue(inlineMatch[1])) return true;
+      continue;
+    }
 
     let verdictLevel: number | null = null;
     if (heading) {
-      const normalizedHeading = heading.title.replace(/[*_`]/g, "").trim();
-      if (!/^(?:overall\s+)?verdict\b/i.test(normalizedHeading)) {
+      if (!/^(?:overall\s+)?verdict\b/i.test(label)) {
         continue;
       }
       verdictLevel = heading.level;
-    } else if (!/^\s*(?:overall\s+)?verdict\s*:?\s*$/i.test(line)) {
+    } else if (!/^(?:overall\s+)?verdict\s*:?$/i.test(label)) {
       continue;
     }
 
@@ -317,13 +316,12 @@ function hasNeedsAttentionVerdict(messageText: string): boolean {
       const verdictLine = lines[j];
       const nextHeading = parseMarkdownHeading(verdictLine);
       if (nextHeading) {
-        const normalizedNextHeading = nextHeading.title.replace(/[*_`]/g, "").trim();
         if (verdictLevel === null || nextHeading.level <= verdictLevel) {
           break;
         }
         if (
           /^(review scope|findings|fix queue|constraints(?:\s*&\s*preferences)?)\b:?/i.test(
-            normalizedNextHeading,
+            nextHeading.title,
           )
         ) {
           break;
@@ -349,21 +347,12 @@ function hasNeedsAttentionVerdict(messageText: string): boolean {
 }
 
 function hasBlockingReviewFindings(messageText: string): boolean {
-  const lines = messageText.split(/\r?\n/);
+  const lines = reviewLines(messageText);
   const bounds = getFindingsSectionBounds(lines);
   const candidateLines = bounds ? lines.slice(bounds.start, bounds.end) : lines;
 
-  let inCodeFence = false;
   let foundTaggedFinding = false;
   for (const line of candidateLines) {
-    if (/^\s*```/.test(line)) {
-      inCodeFence = !inCodeFence;
-      continue;
-    }
-    if (inCodeFence) {
-      continue;
-    }
-
     if (!isLikelyFindingLine(line)) {
       continue;
     }
@@ -374,11 +363,7 @@ function hasBlockingReviewFindings(messageText: string): boolean {
     }
   }
 
-  if (foundTaggedFinding) {
-    return false;
-  }
-
-  return hasNeedsAttentionVerdict(messageText);
+  return !foundTaggedFinding && hasNeedsAttentionVerdict(lines);
 }
 
 // Review target types (matching Codex's approach)
@@ -1177,7 +1162,7 @@ export const __test__ = {
   getReviewSettings,
   getReviewState,
   hasBlockingReviewFindings,
-  hasNeedsAttentionVerdict,
+  hasNeedsAttentionVerdict: (text: string) => hasNeedsAttentionVerdict(reviewLines(text)),
   getUserFacingHint,
   parseArgs,
   parsePrReference,
