@@ -1238,3 +1238,61 @@ test("native usage totals are the component sum even when all components are zer
   const analysis = analyzeSessionEntries(entries, { activeLeafId: "u2" });
   assert.equal(analysis.totals.primary.totalTokens, 10);
 });
+
+test("display separators cannot merge distinct models or usage kinds", () => {
+  const timestamp = "2026-06-15T14:00:00Z";
+  const record = (kind, note, provider, model, input) => ({
+    type: "usage",
+    id: String(input),
+    parentId: null,
+    timestamp,
+    kind,
+    note,
+    provider,
+    model,
+    usage: { input },
+  });
+  const result = analyzeSessionEntries([
+    record("x: y", undefined, "p", "m", 8),
+    record("x", "y", "p", "m", 4),
+    record("x", "y", "p", "m", 2),
+    record("x", "y", undefined, "p/m", 1),
+  ]);
+  assert.deepEqual(
+    result.primaryAssistant.models.map((m) => [m.provider, m.modelId, m.usage.totalTokens]),
+    [
+      ["p", "m", 14],
+      [undefined, "p/m", 1],
+    ],
+  );
+  assert.deepEqual(
+    result.primaryAssistant.otherUsageByKind.map((b) => [
+      b.kind,
+      b.note,
+      b.entryCount,
+      b.usage.totalTokens,
+    ]),
+    [
+      ["x: y", undefined, 1, 8],
+      ["x", "y", 2, 6],
+      ["x", "y", 1, 1],
+    ],
+  );
+  assert.equal(result.totals.combined.totalTokens, 15);
+});
+
+test("cache misses distinguish model switches with identical slash-separated labels", () => {
+  const result = analyzeSessionEntries([
+    assistantEntry("a", null, "2026-06-15T14:00:00Z", {
+      provider: "a/b",
+      model: "c",
+      usage: { cacheRead: 3000 },
+    }),
+    assistantEntry("b", "a", "2026-06-15T14:00:01Z", {
+      provider: "a",
+      model: "b/c",
+      usage: { input: 3000 },
+    }),
+  ]);
+  assert.equal(result.cacheMisses.worst[0].modelChanged, true);
+});

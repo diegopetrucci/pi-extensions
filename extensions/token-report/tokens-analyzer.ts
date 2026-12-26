@@ -693,7 +693,7 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
     state.previous = {
       promptTokens: cmPromptTokens,
       timestamp: Number.isFinite(cmTimestampMs) ? cmTimestampMs : 0,
-      modelKey: `${cmProvider}/${cmModel}`,
+      modelKey: JSON.stringify([cmProvider, cmModel]),
       reportedCache: reportedCache || cmCacheRead + cmCacheWrite > 0,
     };
   };
@@ -722,7 +722,7 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
 
       const cmProvider = typeof message.provider === "string" ? message.provider : "";
       const cmModel = typeof message.model === "string" ? message.model : "";
-      const cmModelKey = `${cmProvider}/${cmModel}`;
+      const cmModelKey = JSON.stringify([cmProvider, cmModel]);
       const cmTimestampMs = Date.parse(timestamp);
       const cmTimestamp = Number.isFinite(cmTimestampMs) ? cmTimestampMs : 0;
       const previous = state.previous;
@@ -970,7 +970,7 @@ function addModelUsage(
     countAsAssistantMessage: number;
   },
 ): void {
-  const key = `${input.source}:${input.provider ? `${input.provider}/` : ""}${input.modelId}`;
+  const key = JSON.stringify([input.source, input.provider, input.modelId]);
   const existing = store.get(key) ?? {
     key: input.provider ? `${input.provider}/${input.modelId}` : input.modelId,
     provider: input.provider,
@@ -996,7 +996,7 @@ function addUsageKindBucket(
   const provider = typeof entry.provider === "string" ? entry.provider : undefined;
   const modelId = typeof entry.model === "string" && entry.model ? entry.model : undefined;
   const label = note ? `${kind}: ${note}` : kind;
-  const key = `${label}|${provider ?? ""}/${modelId ?? ""}`;
+  const key = JSON.stringify([kind, note, provider, modelId]);
   const bucket = store.get(key) ?? {
     key,
     kind,
