@@ -389,15 +389,6 @@ async function restoreMovedLock(movedPath: string, lockPath: string): Promise<vo
   }
 }
 
-async function removeLockPathIfOwned(
-  lockPath: string,
-  identity: Pick<Stats, "dev" | "ino">,
-): Promise<void> {
-  const currentStat = await fs.stat(lockPath).catch(() => undefined);
-  if (!currentStat || !sameFileIdentity(identity, currentStat)) return;
-  await fs.rm(lockPath, { force: true }).catch(() => undefined);
-}
-
 async function getCleanupLockPathIdentity(
   lockPath: string,
 ): Promise<Pick<Stats, "dev" | "ino"> | undefined> {
@@ -433,14 +424,23 @@ async function tryAcquireCleanupLock(root: string): Promise<CleanupLock | undefi
     };
     try {
       const handle = await fs.open(lockPath, "wx");
-      const identity = await handle.stat();
+      let identity: Stats | undefined;
       try {
+        identity = await handle.stat();
         await handle.writeFile(JSON.stringify(owner), "utf8");
         await handle.sync();
         return { handle, path: lockPath, owner, identity };
       } catch (error) {
-        await handle.close().catch(() => undefined);
-        await removeLockPathIfOwned(lockPath, identity);
+        // Retry a failed stat on the handle. The path could already have a new owner.
+        identity ??= await handle.stat().catch(() => undefined);
+        if (identity) {
+          await releaseCleanupLock({ handle, path: lockPath, owner, identity }).catch(
+            () => undefined,
+          );
+        } else {
+          // Leave an unidentified lock for stale recovery.
+          await handle.close().catch(() => undefined);
+        }
         throw error;
       }
     } catch (error) {

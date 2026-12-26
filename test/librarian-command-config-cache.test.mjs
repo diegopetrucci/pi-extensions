@@ -1046,3 +1046,46 @@ test("librarian tool_result marks error results without flagging successful or u
   );
   assert.equal(await toolResult({ toolName: "bash", details: { status: "error" } }, {}), undefined);
 });
+
+test("librarian closes a failed lock setup and never removes an unidentified or replacement lock", async (t) => {
+  const { tryAcquireCleanupLock, CLEANUP_LOCK_FILE } = (
+    await import("../extensions/librarian/index.ts")
+  ).__test__;
+  const { cacheRoot } = setupLibrarianEnv(t);
+  const originalOpen = fsPromises.open;
+  for (const fault of ["stat", "persistent", "replacement", "writeFile", "sync"]) {
+    const root = path.join(cacheRoot, fault);
+    mkdirSync(root, { recursive: true });
+    const file = path.join(root, CLEANUP_LOCK_FILE);
+    const error = Object.assign(new Error(fault), { code: "EIO" });
+    let handle;
+    const open = t.mock.method(fsPromises, "open", async (target, flags, ...args) => {
+      const current = await originalOpen(target, flags, ...args);
+      if (target !== file || flags !== "wx") return current;
+      handle = current;
+      const method = fault === "writeFile" || fault === "sync" ? fault : "stat";
+      const original = current[method];
+      current[method] = async () => {
+        if (fault !== "persistent") current[method] = original;
+        if (fault === "replacement") {
+          renameSync(file, file + ".old");
+          writeFileSync(file, "new owner");
+        }
+        throw error;
+      };
+      return current;
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(tryAcquireCleanupLock(root), (err) => err === error);
+      assert.equal(handle.fd, -1, fault);
+      if (fault === "replacement") assert.equal(readFileSync(file, "utf8"), "new owner");
+      else if (fault === "persistent") assert.equal(statSync(file).size, 0);
+      else assert.equal(existsSync(file), false, fault);
+    } finally {
+      open.mock.restore();
+      syncBuiltinESMExports();
+      await handle?.close();
+    }
+  }
+});
