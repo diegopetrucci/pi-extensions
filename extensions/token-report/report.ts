@@ -709,10 +709,16 @@ type PrimaryUsageBreakdown = {
 function getPrimaryUsageBreakdown(analysis: SessionUsageAnalysis): PrimaryUsageBreakdown {
   const cacheWarmUsage = analysis.primaryAssistant.cacheWarmUsage ?? createUsageTotals();
   const summaryUsage = analysis.primaryAssistant.summaryUsage ?? createUsageTotals();
+  const otherUsage = analysis.primaryAssistant.otherUsage ?? createUsageTotals();
   const assistantTurnUsage =
     analysis.primaryAssistant.assistantTurnUsage ??
-    subtractUsageTotals(subtractUsageTotals(analysis.totals.primary, cacheWarmUsage), summaryUsage);
-  const otherUsage = analysis.primaryAssistant.otherUsage ?? createUsageTotals();
+    subtractUsageTotals(
+      subtractUsageTotals(
+        subtractUsageTotals(analysis.totals.primary, cacheWarmUsage),
+        summaryUsage,
+      ),
+      otherUsage,
+    );
   const otherUsageByKind = analysis.primaryAssistant.otherUsageByKind ?? [];
   const cacheWarmRequestCount =
     analysis.primaryAssistant.cacheWarmRequestCount ?? (hasUsage(cacheWarmUsage) ? 1 : 0);
