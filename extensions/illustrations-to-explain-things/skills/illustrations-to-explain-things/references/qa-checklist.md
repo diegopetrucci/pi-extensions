@@ -1,12 +1,14 @@
 # QA Checklist
 
+For a focused edit, compare the result with the source. Check the requested change and flag any unintended differences. Apply the checks below only within the requested scope.
+
 ## Must-pass checks
 
 - It is a 16:9 landscape image.
 - The background is clean white.
 - Xiaohei is present.
 - Xiaohei performs the core action instead of acting as decoration.
-- The composition is not a copy of an old example; it uses a new metaphor for the current article.
+- The composition uses a fresh metaphor unless the user explicitly requested an existing one.
 - The image feels strange, inventive, and interesting.
 - The canvas stays clean and sparse, with the subject using no more than about 60% of the space.
 - One image explains only one core structure.
@@ -29,7 +31,7 @@ If any of these appear, regenerate or make a focused edit:
 - The result contains realistic UI or glossy tech interfaces.
 - Labels are unreadable or obviously incorrect.
 - The image is stiff and lacks an absurd metaphor.
-- The composition looks too similar to something in `assets/examples/`.
+- The composition closely matches an example in `assets/examples/` without an explicit request to preserve or imitate it.
 
 ## Iteration moves
 
@@ -37,7 +39,7 @@ If any of these appear, regenerate or make a focused edit:
 - Too complex: remove nodes and keep one action plus 3-5 short labels.
 - Too cute: emphasize deadpan, blank serious expression, not cute, not mascot.
 - Too PPT: remove titles, frames, tidy grids, and extra arrows; turn it back into a hand-drawn scene.
-- Too similar to an old case: keep the core idea and replace the main object plus Xiaohei's action.
+- For unrequested similarity, keep the core idea and replace the main object and Xiaohei's action.
 - Text errors: prefer a local edit first; if there are many errors, regenerate with fewer labels.
 - Wrong language: regenerate or edit so the default output is English unless the user asked for another language.
 

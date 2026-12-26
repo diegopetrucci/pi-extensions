@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -75,4 +76,40 @@ test("illustration calibration assets stay runtime-readable and use compressed r
       `${file} attachment should preserve expected dimensions through read tool handling`,
     );
   }
+});
+
+test("the Pi edit example passes the source only to a model that accepts images", async () => {
+  const skill = readFileSync(path.join(illustrationExamplesDir, "../../SKILL.md"), "utf8");
+  const script = skill.match(/```js\n([\s\S]*?)\n```/)[1];
+  const images = [];
+  const edit = runInNewContext(`(async (tools, models, sourcePath, prompt) => { ${script} })`, {
+    image: (block) => images.push(block),
+  });
+  const source = { type: "image", data: "AA==", mimeType: "image/webp" };
+  const editor = { input: ["text", "image"] };
+  const textOnly = { input: ["text"] };
+  const requests = [];
+  const models = {
+    getAvailableOfType: async () => [textOnly, editor],
+    generateImages: async (model, context) => {
+      requests.push({ model, input: structuredClone(context.input) });
+      return { stopReason: "stop", output: [source] };
+    },
+  };
+  const read = async ({ path }) => {
+    assert.equal(path, "source.webp");
+    return { ...source, note: "source image" };
+  };
+  const prompt = "Remove only the title";
+  await edit({ read }, models, "source.webp", prompt);
+  assert.deepEqual(images, [source]);
+  assert.deepEqual(requests, [{ model: editor, input: [{ type: "text", text: prompt }, source] }]);
+  await edit({ read: async () => "not an image" }, models, "source.webp", prompt);
+  await edit(
+    { read },
+    { ...models, getAvailableOfType: async () => [textOnly] },
+    "source.webp",
+    prompt,
+  );
+  assert.equal(requests.length, 1);
 });
