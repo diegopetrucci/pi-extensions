@@ -23,6 +23,7 @@
     "tool-pairing.ts",
     "mcp-tools.ts",
     "token-estimate.ts",
+    "session-branch.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

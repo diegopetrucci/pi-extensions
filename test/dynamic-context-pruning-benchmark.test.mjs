@@ -945,3 +945,15 @@ test("runBenchmark --simulate-compression finds simulated ranges on the range-co
   assert.ok(session.simulatedRanges.length > 0);
   assert.ok(result.simulated.rangeCount === session.simulatedRanges.length);
 });
+
+test("branch traversal stops at missing parents and cycles", async () => {
+  const { branchIds } = await import("../shared/session-branch/session-branch.ts");
+  const ids = new Map([
+    ["b", { parentId: "a" }],
+    ["a", { parentId: "b" }],
+    ["x", { parentId: "missing" }],
+  ]);
+  assert.deepEqual([...branchIds("b", ids)], ["b", "a"]);
+  assert.deepEqual([...branchIds("x", ids)], ["x"]);
+  assert.deepEqual([...branchIds(null, ids)], []);
+});
