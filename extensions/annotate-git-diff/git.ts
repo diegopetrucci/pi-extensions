@@ -9,6 +9,7 @@ import type {
   ReviewFileComparison,
   ReviewFileContents,
   ReviewFileKind,
+  ReviewWindowData,
   ReviewScope,
 } from "./types.js";
 
@@ -681,14 +682,7 @@ function compareReviewFiles(a: ReviewFile, b: ReviewFile): number {
 export async function getReviewWindowData(
   pi: ExtensionAPI,
   cwd: string,
-): Promise<{
-  repoRoot: string;
-  files: ReviewFile[];
-  commits: ReviewCommitInfo[];
-  branchBaseRef: string | null;
-  branchMergeBaseSha: string | null;
-  repositoryHasHead: boolean;
-}> {
+): Promise<ReviewWindowData> {
   const repoRoot = await getRepoRoot(pi, cwd);
   const repositoryHasHead = await hasHead(pi, repoRoot);
   const reviewBase = repositoryHasHead ? await findReviewBase(pi, repoRoot) : null;

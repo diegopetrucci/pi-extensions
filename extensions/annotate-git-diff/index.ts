@@ -72,6 +72,7 @@ function isDiffReviewComment(value: unknown): value is DiffReviewComment {
     isNullableString(value.commitSha) &&
     isNullableString(value.commitShort) &&
     isReviewCommitKind(value.commitKind) &&
+    (value.beforeRefresh === undefined || typeof value.beforeRefresh === "boolean") &&
     isCommentSide(value.side) &&
     hasNullableInteger(value, "startLine") &&
     hasNullableInteger(value, "endLine") &&
@@ -99,48 +100,35 @@ function parseSubmitPayload(value: unknown): ReviewSubmitPayload | null {
   };
 }
 
-function isCancelPayload(value: unknown): value is ReviewCancelPayload {
-  return isRecord(value) && value.type === "cancel";
+// Every request field, including optional ones, must have a runtime check.
+type Request = Exclude<ReviewWindowMessage, ReviewSubmitPayload>;
+type Fields<T> = { [K in Exclude<keyof T, "type">]-?: (value: unknown) => value is T[K] };
+function requestGuard<K extends Request["type"]>(
+  type: K,
+  fields: Fields<Extract<Request, { type: K }>>,
+) {
+  const checks = Object.entries(fields) as [string, (value: unknown) => boolean][];
+  return (value: unknown): value is Extract<Request, { type: K }> =>
+    isRecord(value) && value.type === type && checks.every(([key, check]) => check(value[key]));
 }
 
-function hasMessageType(
-  value: unknown,
-  type: ReviewWindowMessage["type"],
-): value is Record<string, unknown> {
-  return isRecord(value) && value.type === type;
-}
-
-function isRequestFilePayload(value: unknown): value is ReviewRequestFilePayload {
-  return (
-    hasMessageType(value, "request-file") &&
-    isString(value.requestId) &&
-    isString(value.fileId) &&
-    isReviewScope(value.scope) &&
-    isNullableString(value.commitSha)
-  );
-}
-
-function isRequestCommitPayload(value: unknown): value is ReviewRequestCommitPayload {
-  return (
-    hasMessageType(value, "request-commit") && isString(value.requestId) && isString(value.sha)
-  );
-}
-
-function isRequestReviewDataPayload(value: unknown): value is ReviewRequestReviewDataPayload {
-  return hasMessageType(value, "request-review-data") && isString(value.requestId);
-}
-
-function isClipboardReadPayload(value: unknown): value is ReviewClipboardReadPayload {
-  return hasMessageType(value, "clipboard-read") && isString(value.requestId);
-}
-
-function isClipboardWritePayload(value: unknown): value is ReviewClipboardWritePayload {
-  return (
-    hasMessageType(value, "clipboard-write") &&
-    isString(value.text) &&
-    (value.requestId === undefined || isString(value.requestId))
-  );
-}
+const isCancelPayload = requestGuard("cancel", {});
+const isRequestFilePayload = requestGuard("request-file", {
+  requestId: isString,
+  fileId: isString,
+  scope: isReviewScope,
+  commitSha: isNullableString,
+});
+const isRequestCommitPayload = requestGuard("request-commit", {
+  requestId: isString,
+  sha: isString,
+});
+const isRequestReviewDataPayload = requestGuard("request-review-data", { requestId: isString });
+const isClipboardReadPayload = requestGuard("clipboard-read", { requestId: isString });
+const isClipboardWritePayload = requestGuard("clipboard-write", {
+  text: isString,
+  requestId: (value): value is string | undefined => value === undefined || isString(value),
+});
 
 function hasReviewFeedback(payload: ReviewSubmitPayload): boolean {
   return (
