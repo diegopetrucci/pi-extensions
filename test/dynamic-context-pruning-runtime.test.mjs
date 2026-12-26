@@ -33,7 +33,7 @@ const decision = (id) => dcp.proposalToDecisionRecord(dcp.buildManualPrunePropos
 
 // Exercise the registered handlers with an isolated config and branch. Keep
 // branch, canonical projection and actual request independently controllable.
-async function session(t, branch, projected = branch) {
+test.beforeEach((t) => {
   const agentDir = mkdtempSync(path.join(os.tmpdir(), "pruning-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -42,6 +42,9 @@ async function session(t, branch, projected = branch) {
     else process.env.PI_CODING_AGENT_DIR = previous;
     rmSync(agentDir, { recursive: true, force: true });
   });
+});
+async function session(t, branch, projected = branch) {
+  const agentDir = process.env.PI_CODING_AGENT_DIR;
   const commands = {},
     events = {},
     notices = [],
@@ -78,6 +81,23 @@ async function session(t, branch, projected = branch) {
     selections,
     pi,
     tree: () => events.session_tree({}, ctx),
+    reload: () => events.session_start({}, ctx),
+    command: (args) => commands["context-pruning"](args, ctx),
+    async stats() {
+      await commands["context-pruning"]("stats", ctx);
+      return notices.at(-1).message;
+    },
+    async pick(index = 0, confirm = () => true) {
+      let picked = false;
+      ctx.ui.select = async (_, options) => {
+        selections.push(options);
+        if (picked) return "Done";
+        picked = true;
+        return options[index];
+      };
+      ctx.ui.confirm = confirm;
+      await commands.prune("", ctx);
+    },
     prune: () => commands.prune("", ctx),
     context: async (messages = dcp.sessionEntriesToMessages(projected)) =>
       (await events.context({ messages }, ctx))?.messages ?? messages,
@@ -182,4 +202,115 @@ test("nested path arguments protect all automatic strategies, replay and both ha
     config.protections,
   );
   assert.deepEqual(excluded.slice(1, 9), [true, true, true, true, true, true, false, false]);
+});
+
+function failOnce(s, kind, afterWrite = false) {
+  const write = s.pi.appendEntry;
+  s.pi.appendEntry = (type, data) => {
+    if (type !== "dynamic-context-pruning:" + kind) return write(type, data);
+    s.pi.appendEntry = write;
+    if (afterWrite) write(type, data);
+    throw new Error(afterWrite ? "subscriber threw" : "write failed");
+  };
+}
+const writes = (branch) =>
+  branch.filter((e) => e.customType).map((e) => e.customType.split(":").at(-1));
+const automatic = () => entries([user(), ...tool("x"), ...tool("y"), ...age()]);
+
+test("an automatic decision write retries without orphan credit even when the tail grows", async (t) => {
+  const branch = automatic();
+  const s = await session(t, branch);
+  failOnce(s, "decision");
+  assert.match((await s.context())[2].content[0].text, /pruned by/);
+  assert.deepEqual(writes(branch), []);
+  assert.match(await s.stats(), /0 across 0/);
+  assert.ok(s.notices.some((n) => n.level === "warning"));
+  branch.push(...entries([{ role: "user", content: "t".repeat(9000) }], "extra"));
+  for (let i = 0; i < 3; i++) {
+    assert.match((await s.context())[2].content[0].text, /pruned by/);
+    await s.reload();
+    assert.match(await s.stats(), /across 1 prune/);
+  }
+  assert.deepEqual(writes(branch), ["decision", "stats"]);
+});
+
+test("unsaved decisions stay on their original branch", async (t) => {
+  const branch = automatic();
+  const s = await session(t, branch);
+  failOnce(s, "decision");
+  await s.context();
+  branch.splice(0, branch.length, ...entries([user(), ...tool("x", "other"), ...age()]));
+  await s.tree();
+  assert.equal((await s.context())[2].content[0].text, "a".repeat(1200));
+  assert.deepEqual(writes(branch), []);
+});
+
+test("missing automatic stats recover on actual replay, including after reload", async (t) => {
+  for (const reload of [false, true]) {
+    const branch = automatic();
+    const s = await session(t, branch);
+    failOnce(s, "stats");
+    await s.context();
+    assert.deepEqual(writes(branch), ["decision"]);
+    assert.match(await s.stats(), /0 across 0/);
+    assert.ok(s.notices.some((n) => n.level === "warning"));
+    if (reload) await s.reload();
+    assert.match((await s.context())[2].content[0].text, /pruned by/);
+    await s.context();
+    assert.deepEqual(writes(branch), ["decision", "stats"]);
+    assert.match(await s.stats(), /across 1 prune/);
+  }
+});
+
+test("manual decision and restore failures preserve the previous state and allow retry", async (t) => {
+  const branch = entries([user(), ...tool("x"), ...age()]);
+  const s = await session(t, branch);
+  failOnce(s, "decision");
+  await s.pick();
+  assert.deepEqual(writes(branch), []);
+  assert.equal((await s.context())[2].content[0].text, "a".repeat(1200));
+  await s.pick();
+  assert.match((await s.context())[2].content[0].text, /pruned by/);
+  failOnce(s, "restore");
+  await s.pick();
+  assert.match((await s.context())[2].content[0].text, /pruned by/);
+  await s.pick();
+  assert.equal((await s.context())[2].content[0].text, "a".repeat(1200));
+  await s.pick();
+  await s.context();
+  assert.deepEqual(writes(branch), ["decision", "stats", "restore", "decision"]);
+  assert.match(await s.stats(), /across 1 prune/);
+  assert.equal(s.notices.filter((n) => n.level === "warning").length, 2);
+});
+
+test("manual decision remains live on a stats failure and restore stops missing credit", async (t) => {
+  const branch = entries([user(), ...tool("x"), ...age()]);
+  const s = await session(t, branch);
+  failOnce(s, "stats");
+  await s.pick();
+  assert.match(s.selections.at(-1)[0], /pruned by manual/);
+  assert.deepEqual(writes(branch), ["decision"]);
+  assert.match(await s.stats(), /0 across 0/);
+  assert.ok(s.notices.some((n) => n.level === "warning"));
+  await s.pick();
+  await s.context();
+  assert.deepEqual(writes(branch), ["decision", "restore"]);
+  await s.pick();
+  await s.context();
+  assert.deepEqual(writes(branch), ["decision", "restore", "decision", "stats"]);
+});
+
+test("exceptions after a durable append reconcile without duplicating decisions, stats or restores", async (t) => {
+  for (const kind of ["decision", "stats", "restore"]) {
+    const branch = entries([user(), ...tool("x"), ...age()]);
+    const s = await session(t, branch);
+    failOnce(s, kind, true);
+    await s.pick();
+    assert.match((await s.context())[2].content[0].text, /pruned by/);
+    await s.pick();
+    assert.equal((await s.context())[2].content[0].text, "a".repeat(1200));
+    await s.reload();
+    assert.match(await s.stats(), /across 1 prune/);
+    assert.deepEqual(writes(branch), ["decision", "stats", "restore"]);
+  }
 });

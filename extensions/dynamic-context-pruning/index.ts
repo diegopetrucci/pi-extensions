@@ -1864,6 +1864,8 @@ export interface PipelineInput {
   persistedDecisions: PruneDecisionRecord[];
   /** Idempotency keys already known/persisted; used to avoid re-emitting appendEntry calls. */
   knownIdempotencyKeys: ReadonlySet<string>;
+  /** Track accounting separately so an applied decision can repair a missing stats write. */
+  knownStatsKeys?: ReadonlySet<string>;
   /** A restore blocks fresh automatic prunes of the same kind and tool call across strategies. */
   restoredIdempotencyKeys?: ReadonlySet<string>;
   /** Omitted defaults to idle. The context handler passes the classified state. */
@@ -1876,7 +1878,7 @@ export interface PipelineResult {
   messages: MinimalMessage[];
   /** Decisions that were applied this call and are not yet persisted; caller should appendEntry these once. */
   newlyAppliedDecisions: PruneDecisionRecord[];
-  /** Stats records to persist 1:1 alongside `newlyAppliedDecisions` (same idempotencyKey, same order). */
+  /** Uncredited applications. Without knownStatsKeys these match newlyAppliedDecisions 1:1. */
   newlyAppliedStats: PruneStatsRecord[];
   /** Live (non-persisted) snapshot of raw vs effective context size for this call. */
   contextSizeSnapshot: ContextSizeSnapshot;
@@ -2078,6 +2080,8 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
     appliedTargetKeys.add(targetKey);
     if (!input.knownIdempotencyKeys.has(decision.idempotencyKey)) {
       newlyAppliedDecisions.push(decision);
+    }
+    if (!(input.knownStatsKeys ?? input.knownIdempotencyKeys).has(decision.idempotencyKey)) {
       const tokensRemoved =
         savingsByKey.get(decision.idempotencyKey) ??
         estimateDecisionSavings(input.messages, decision, estimateTokensForText, pairIndex)
@@ -2477,6 +2481,9 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
   let cumulativeStats: CumulativePruneStats = emptyCumulativeStats();
   let knownStatsKeys = new Set<string>();
   let lastContextSizeSnapshot: ContextSizeSnapshot | undefined;
+  // These already passed the gate and affected the request. Retry only on
+  // this branch, and only if the decision can still actually be applied.
+  const pendingDecisions = new Map<string, PruneDecisionRecord>();
 
   const rebuildState = (ctx: ExtensionContext) => {
     const branchEntries = ctx.sessionManager.getBranch() as unknown as MinimalSessionEntry[];
@@ -2492,12 +2499,85 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     config = await readConfig();
+    pendingDecisions.clear();
     rebuildState(ctx);
   });
 
   pi.on("session_tree", async (_event, ctx) => {
+    pendingDecisions.clear();
     rebuildState(ctx);
   });
+
+  // Pi may throw before committing (I/O rollback) or afterwards (a throwing
+  // entry_appended listener). Re-read the authoritative branch on either path.
+  const append = (
+    ctx: ExtensionContext,
+    type: string,
+    data: PruneDecisionRecord | PruneStatsRecord | RestoreRecord,
+    onSuccess: () => void,
+    isSaved: () => boolean,
+  ): boolean => {
+    try {
+      pi.appendEntry(type, data);
+    } catch {
+      rebuildState(ctx);
+      const saved = isSaved();
+      notify(
+        ctx,
+        `Context pruning: ${type.slice(EXTENSION_ID.length + 1)} ${saved ? "saved despite an append error" : "could not be saved"}.`,
+        "warning",
+      );
+      return saved;
+    }
+    onSuccess();
+    return true;
+  };
+
+  const persistDecision = (ctx: ExtensionContext, decision: PruneDecisionRecord) => {
+    const key = decision.idempotencyKey;
+    if (knownIdempotencyKeys.has(key)) return true;
+    return append(
+      ctx,
+      DECISION_ENTRY_TYPE,
+      decision,
+      () => {
+        knownIdempotencyKeys.add(key);
+        persistedDecisions.push(decision);
+        restoredIdempotencyKeys.delete(key);
+        lastDecisionByKey.set(key, decision);
+      },
+      () => knownIdempotencyKeys.has(key),
+    );
+  };
+
+  const persistStats = (ctx: ExtensionContext, record: PruneStatsRecord) => {
+    const key = record.idempotencyKey;
+    if (!knownIdempotencyKeys.has(key) || knownStatsKeys.has(key)) return;
+    append(
+      ctx,
+      STATS_ENTRY_TYPE,
+      record,
+      () => {
+        knownStatsKeys.add(key);
+        cumulativeStats = foldStatsRecord(cumulativeStats, record);
+      },
+      () => knownStatsKeys.has(key),
+    );
+  };
+
+  const persistRestore = (ctx: ExtensionContext, key: string) => {
+    return append(
+      ctx,
+      RESTORE_ENTRY_TYPE,
+      buildRestoreRecord(key),
+      () => {
+        persistedDecisions = persistedDecisions.filter((d) => d.idempotencyKey !== key);
+        knownIdempotencyKeys.delete(key);
+        restoredIdempotencyKeys.add(key);
+      },
+      () => restoredIdempotencyKeys.has(key),
+    );
+  };
 
   pi.on("context", async (event, ctx) => {
     if (!config.enabled) return undefined;
@@ -2506,77 +2586,36 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
       messages: event.messages as unknown as MinimalMessage[],
       ambiguousIds: sessionTargets(ctx).ambiguousIds,
       config,
-      persistedDecisions,
+      persistedDecisions: [...persistedDecisions, ...pendingDecisions.values()],
       knownIdempotencyKeys,
+      knownStatsKeys,
       restoredIdempotencyKeys,
       agentState: classifyAgentStateFromMessages(event.messages as unknown as MinimalMessage[]),
       cwd: ctx.sessionManager.getCwd(),
     });
 
     for (const decision of result.newlyAppliedDecisions) {
-      if (knownIdempotencyKeys.has(decision.idempotencyKey)) continue;
-      knownIdempotencyKeys.add(decision.idempotencyKey);
-      persistedDecisions.push(decision);
-      lastDecisionByKey.set(decision.idempotencyKey, decision);
-      try {
-        pi.appendEntry(DECISION_ENTRY_TYPE, decision);
-      } catch {
-        // Persisting a decision for a call that never completes (abort/retry)
-        // is harmless: pruning is recomputed fresh on every call. Swallow.
-      }
+      const target = buildDecisionTargetKey(decision);
+      if (persistDecision(ctx, decision)) pendingDecisions.delete(target);
+      else pendingDecisions.set(target, decision);
     }
-
-    for (const statRecord of result.newlyAppliedStats) {
-      if (knownStatsKeys.has(statRecord.idempotencyKey)) continue;
-      knownStatsKeys.add(statRecord.idempotencyKey);
-      cumulativeStats = foldStatsRecord(cumulativeStats, statRecord);
-      try {
-        pi.appendEntry(STATS_ENTRY_TYPE, statRecord);
-      } catch {
-        // Same reasoning as decision persistence above: safe to drop on abort/retry.
-      }
-    }
+    for (const statRecord of result.newlyAppliedStats) persistStats(ctx, statRecord);
 
     lastContextSizeSnapshot = result.contextSizeSnapshot;
     return { messages: result.messages as never };
   });
 
-  /** Persist + apply a manual prune decision immediately (accounting included), bypassing the net-benefit gate. */
   const persistManualPrune = (
+    ctx: ExtensionContext,
     messages: MinimalMessage[],
     toolCallId: string,
-  ): { decision: PruneDecisionRecord; tokensRemoved: number } => {
-    const proposal = buildManualPruneProposal(toolCallId);
-    const decision = proposalToDecisionRecord(proposal);
-    const estimate = estimateDecisionSavings(messages, decision, estimateTokensForText);
-    const tokensRemoved = estimate?.tokensRemoved ?? 0;
-    const statRecord = buildStatsRecord(decision, tokensRemoved);
-
-    pi.appendEntry(DECISION_ENTRY_TYPE, decision);
-    pi.appendEntry(STATS_ENTRY_TYPE, statRecord);
-
-    persistedDecisions = [
-      ...persistedDecisions.filter((d) => d.idempotencyKey !== decision.idempotencyKey),
-      decision,
-    ];
-    knownIdempotencyKeys.add(decision.idempotencyKey);
-    restoredIdempotencyKeys.delete(decision.idempotencyKey);
-    lastDecisionByKey.set(decision.idempotencyKey, decision);
-    if (!knownStatsKeys.has(statRecord.idempotencyKey)) {
-      knownStatsKeys.add(statRecord.idempotencyKey);
-      cumulativeStats = foldStatsRecord(cumulativeStats, statRecord);
-    }
-
-    return { decision, tokensRemoved };
-  };
-
-  /** Persist a restore (tombstone) for a currently-active decision. Idempotent: safe to call more than once. */
-  const persistRestore = (idempotencyKey: string): void => {
-    const record = buildRestoreRecord(idempotencyKey);
-    pi.appendEntry(RESTORE_ENTRY_TYPE, record);
-    persistedDecisions = persistedDecisions.filter((d) => d.idempotencyKey !== idempotencyKey);
-    knownIdempotencyKeys.delete(idempotencyKey);
-    restoredIdempotencyKeys.add(idempotencyKey);
+  ) => {
+    const decision = proposalToDecisionRecord(buildManualPruneProposal(toolCallId));
+    if (!persistDecision(ctx, decision)) return false;
+    pendingDecisions.delete(buildDecisionTargetKey(decision));
+    const estimate = estimateDecisionSavings(messages, decision);
+    if (estimate) persistStats(ctx, buildStatsRecord(decision, estimate.tokensRemoved));
+    return true;
   };
 
   pi.registerCommand("prune", {
@@ -2649,8 +2688,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
             "Restore this tool result?",
             formatPrunableItemDetail(item),
           );
-          if (confirmed) {
-            persistRestore(item.activeDecision.idempotencyKey);
+          if (confirmed && persistRestore(ctx, item.activeDecision.idempotencyKey)) {
             notify(
               ctx,
               `Restored ${item.toolName} result; it will show its original content on the next call.`,
@@ -2685,8 +2723,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
           `Prune ${item.toolName} result?`,
           formatPrunableItemDetail(item, cost),
         );
-        if (confirmed) {
-          persistManualPrune(latestMessages, item.toolCallId);
+        if (confirmed && persistManualPrune(ctx, latestMessages, item.toolCallId)) {
           notify(ctx, `Pruned ${item.toolName} result; it will apply on the next call.`, "info");
         }
       }
