@@ -50,6 +50,7 @@ async function defaultRun(file, args, options = {}) {
 
 const SEMVER_RE = "\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?";
 const TAG_RE = new RegExp(`^v${SEMVER_RE}$`);
+const RELEASE_VERSION_RE = new RegExp(`^${SEMVER_RE}$`);
 
 /** Previous release ref: explicit input, else latest reachable v* tag, else v<root version>. */
 async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
@@ -234,7 +235,7 @@ function scaffolds(version, ordered, versions, previousTag, bodyPath) {
     ],
     [
       `publish-checklist-v${version}.md`,
-      `# Publish checklist — v${version}\n\n## Target package versions\n\n${ordered.map((pkg) => `- [ ] \`${pkg.name}@${versions[pkg.name]}\``).join("\n")}\n\n## Validation evidence\n\n- [ ] record completed checks here\n- [ ] replace changelog placeholders in each package CHANGELOG.md\n- [ ] confirm no staged files\n\n## Agent-safe follow-up actions\n\n- [ ] run \`npm run release:contributors -- --from ${previousTag} --to HEAD "${bodyPath}"\` and fix any missing credits before committing and tagging\n- [ ] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- [ ] tag the release outside this tool\n- [ ] push the branch and tag outside this tool\n- [ ] after tagging, re-run \`npm run release:contributors -- --from ${previousTag} --to v${version} "${bodyPath}"\` as final verification before dispatching publish.yml\n- [ ] create the GitHub release outside this tool\n\n## Authorized trusted OIDC release actions\n\n- [ ] with an explicit user release request, run \`scripts/publish-release.mjs v${version} --dry-run\` and review the exact tag, body, package, and tarball evidence\n- [ ] dispatch the trusted \`publish.yml\` workflow only when the authenticated GitHub identity is permitted, from verified \`main\`, with the exact release tag in both \`release_tag\` and \`confirmation\` fields\n- [ ] inspect the verified package plan and confirm the audited contributor evidence and exact public-body/package evidence before approval\n- [ ] approve the protected \`npm-release\` environment deployment only with an eligible authenticated GitHub identity; required reviewers and the \`main\` deployment-branch restriction remain enforced and must never be bypassed or disabled; because the repository has a single maintainer, \`npm-release\` has \`prevent_self_review\` off, so record which identity dispatched and which approved, and note any self-approval explicitly in the release checklist\n- [ ] if GitHub rejects the identity's dispatch or approval, escalate to an eligible human; never bypass or disable protection\n- [ ] let the workflow publish through npm OIDC only; never run local \`npm publish\` or use legacy npm token/OTP credentials\n- [ ] after verified workflow publication success, wait five minutes before post-publish registry/package-page or npm-install verification\n\n${marker}\n`,
+      `# Publish checklist — v${version}\n\n## Target package versions\n\n${ordered.map((pkg) => `- [ ] \`${pkg.name}@${versions[pkg.name]}\``).join("\n")}\n\n## Validation evidence\n\n- [ ] record completed checks here\n- [ ] replace changelog placeholders in each package CHANGELOG.md\n- [ ] confirm no staged files\n\n## Agent-safe follow-up actions\n\n- [ ] run \`npm run release:contributors -- --from ${previousTag} --to HEAD "${bodyPath}"\` and fix any missing credits before committing and tagging\n- [ ] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- [ ] tag the release outside this tool\n- [ ] push the branch and tag outside this tool\n- [ ] after tagging, re-run \`npm run release:contributors -- --from ${previousTag} --to v${version} "${bodyPath}"\` as final verification before dispatching publish.yml\n- [ ] create the GitHub release outside this tool\n\n## Authorized trusted OIDC release actions\n\n- [ ] with an explicit user release request, run \`scripts/publish-release.mjs v${version} --dry-run\` and review the exact tag, body, package, and tarball evidence\n- [ ] before dispatch, confirm on npmjs.com that each selected package's \`publish.yml\` / \`npm-release\` trusted publisher shows Active. \`npm trust list\` cannot show expiry (see [#268](https://github.com/diegopetrucci/pi-extensions/issues/268)). If this check is skipped, record the maintainer's explicit waiver for this release.\n- [ ] dispatch the trusted \`publish.yml\` workflow only when the authenticated GitHub identity is permitted, from verified \`main\`, with the exact release tag in both \`release_tag\` and \`confirmation\` fields\n- [ ] inspect the verified package plan and confirm the audited contributor evidence and exact public-body/package evidence before approval\n- [ ] approve the protected \`npm-release\` environment deployment only with an eligible authenticated GitHub identity; required reviewers and the \`main\` deployment-branch restriction remain enforced and must never be bypassed or disabled; because the repository has a single maintainer, \`npm-release\` has \`prevent_self_review\` off, so record which identity dispatched and which approved, and note any self-approval explicitly in the release checklist\n- [ ] if GitHub rejects the identity's dispatch or approval, escalate to an eligible human; never bypass or disable protection\n- [ ] let the workflow publish through npm OIDC only; never run local \`npm publish\` or use legacy npm token/OTP credentials\n- [ ] after verified workflow publication success, wait five minutes before post-publish registry/package-page or npm-install verification\n\n${marker}\n`,
     ],
   ]);
 }
@@ -318,8 +319,13 @@ export async function prepareRelease({
   if (!inputPath) throw new Error("An explicit JSON input path is required");
   const root = await findRoot(cwd);
   const input = await readJson(path.resolve(cwd, inputPath));
-  if (!input || typeof input.versions !== "object" || Array.isArray(input.versions))
+  if (!input?.versions || typeof input.versions !== "object" || Array.isArray(input.versions))
     throw new Error("Input must contain a versions object");
+  if (
+    input.releaseVersion !== undefined &&
+    (typeof input.releaseVersion !== "string" || !RELEASE_VERSION_RE.test(input.releaseVersion))
+  )
+    throw new Error("Input releaseVersion must be an exact version string");
   const allPackages = await discoverPackages(root);
   const known = new Set(allPackages.map((pkg) => pkg.name));
   for (const name of Object.keys(input.versions))
@@ -327,6 +333,11 @@ export async function prepareRelease({
   const inspected = [];
   for (const pkg of allPackages) inspected.push(await inspectPackage(pkg, run));
   const changed = inspected.filter((pkg) => pkg.changed);
+  const unselectedMarkers = Object.keys(input.fleetMarkers ?? {}).filter(
+    (name) => !changed.some((pkg) => pkg.name === name),
+  );
+  if (unselectedMarkers.length)
+    throw new Error(`fleetMarkers contains unselected packages: ${unselectedMarkers.join(", ")}`);
   if (changed.length === 0) throw new Error("No changed packages were detected");
   for (const pkg of changed) {
     const target = input.versions[pkg.name];
@@ -346,7 +357,7 @@ export async function prepareRelease({
     );
   }
   const releaseVersion = input.releaseVersion ?? rootTargetVersion;
-  if (!releaseVersion || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(releaseVersion))
+  if (releaseVersion === undefined)
     throw new Error("Input needs an exact releaseVersion when the root package is unchanged");
   const docsDir = path.resolve(root, input.docsDir ?? "docs");
   const scaffoldEntries = [
@@ -503,7 +514,8 @@ Input JSON (explicit path required):
 - previousTag: optional v<semver> ref used as the checklist's contributor-audit
   --from. Default: latest reachable v* tag (git describe, excluding the release
   tag), else v<root manifest version>.
-- fleetMarkers: optional; only applied in --write mode.
+- fleetMarkers: optional; only for packages selected by artifact changes.
+  Markers do not select packages and are only applied in --write mode.
 - docsDir: optional; release-document directory (default "docs").`;
 
 function parseArgs(argv) {

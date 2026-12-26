@@ -242,6 +242,33 @@ for (const fixture of PROVIDER_POLICY_CONTRACT.availabilityErrorCases) {
   });
 }
 
+for (const [role, method] of [
+  ["oracle", "selectOracleModel"],
+  ["contrarian", "selectContrarianModel"],
+  ["code-reviewer", "selectCodeReviewerModel"],
+]) {
+  test(`${role} distinguishes model versions from snapshot dates and size labels`, async () => {
+    const utils = await loadRoleTestUtils(role);
+    const base = { provider: "custom", reasoning: true, maxTokens: 4096, contextWindow: 128000 };
+    for (const [older, newer] of [
+      [{ id: "solver-1-mini-20240101" }, { id: "solver-2-pro" }],
+      [{ id: "solver-1-2024-12-30" }, { id: "solver-1.1" }],
+      [{ id: "solver-1", name: "Solver Mini 2025_11_22" }, { id: "solver-2" }],
+      [{ id: "solver-1-70B", name: "Solver 1 (128K)" }, { id: "solver-2" }],
+      [{ id: "solver-2-pro" }, { id: "solver-2.1-mini-20240712" }],
+    ]) {
+      const available = [
+        { ...base, ...older },
+        { ...base, ...newer },
+      ];
+      const result = await utils[method](
+        createModelSelectionContext({ model: available[0], available }),
+      );
+      assert.equal(result.selection.modelId ?? result.selection.id, newer.id, older.id);
+    }
+  });
+}
+
 test("fallback ranking retains the version separators each role recognizes", async () => {
   const { orderModels } = await import("../shared/model-selection/model-ranking.ts");
   const candidates = ["model-5-6", "model-5.8"].map((id) => ({ id, provider: "custom" }));
