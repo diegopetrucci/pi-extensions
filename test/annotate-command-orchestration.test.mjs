@@ -647,8 +647,8 @@ async function loadClipboardReview(t) {
     path.join(repoRoot, "extensions/annotate-git-diff/web/index.html"),
     "utf8",
   );
-  const bridge = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)].find(([, source]) =>
-    source.includes("clipboard-write"),
+  const bridge = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)].find(
+    ([, source]) => source.includes("clipboard-write"),
   );
   assert.ok(bridge, "Missing clipboard script in the review template");
   class Textarea extends EventTarget {
