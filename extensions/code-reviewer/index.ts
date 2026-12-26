@@ -30,7 +30,7 @@ import {
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { formatToolHistory, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -597,24 +597,9 @@ function formatToolCall(call: ToolCall): string {
   return call.name;
 }
 
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const seconds = Math.round(ms / 100) / 10;
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.round((seconds % 60) * 10) / 10;
-  return `${minutes}m ${remainingSeconds}s`;
-}
-
 function appendRunDetails(report: string, details: ReviewDetails): string {
   const trimmed = report.trim();
-  const toolSummary = formatToolHistory(details, formatToolCall);
-  const duration = formatDuration((details.endedAt ?? Date.now()) - details.startedAt);
-  const modelSummary = details.modelRef ? `model ${details.modelRef}` : "model unknown";
-  const thinkingSummary = details.effectiveThinkingLevel
-    ? `thinking ${details.effectiveThinkingLevel}${details.thinkingLevelNote ? ` (${details.thinkingLevelNote})` : ""}`
-    : "thinking unknown";
-  const suffix = `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${totalToolCalls(details)} tool call(s); duration ${duration}; cwd ${details.cwd}; ${toolSummary}.`;
+  const suffix = formatRunSummary(details, formatToolCall);
   if (!trimmed)
     return `## Verdict\nNo review output was produced.\n\n## Findings\n- major — Missing review output. Evidence: the isolated code_reviewer session returned no assistant text. Why it matters: the review could not be completed.\n\n## Validation\n- none\n\n## Scope check\nReview could not be completed.${suffix}`;
   return `${trimmed}${suffix}`;
