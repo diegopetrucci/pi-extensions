@@ -241,6 +241,24 @@ test("empty defaults skip only servers with an empty expanded command or url", a
   assert.match(notifications[1].message, /"remote".*url must be a non-empty string/);
 });
 
+test("invalid callback ports are skipped before registration, valid bounds and omission pass", async (t) => {
+  const url = "https://example.invalid";
+  const { registered, notifications } = await startWithServers(t, {
+    bad: { url, oauth: { callbackPort: 70000 } },
+    low: { url, oauth: { callbackPort: 1 } },
+    high: { url, oauth: { callbackPort: 65535 } },
+    omitted: { url, oauth: { scope: "read" } },
+  });
+  assert.deepEqual(registered, [
+    { name: "low", config: { type: "http", url, oauth: { callbackPort: 1 } } },
+    { name: "high", config: { type: "http", url, oauth: { callbackPort: 65535 } } },
+    { name: "omitted", config: { type: "http", url, oauth: { scope: "read" } } },
+  ]);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].type, "warning");
+  assert.match(notifications[0].message, /"bad".*oauth\.callbackPort/);
+});
+
 // ---------------------------------------------------------------------------
 // Tests: saved trust store branch (step 2b)
 // ---------------------------------------------------------------------------

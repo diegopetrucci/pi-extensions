@@ -590,8 +590,13 @@ function parseHttpEntry(
 
     const rawCallbackPort = rawOauth["callbackPort"];
     if (rawCallbackPort !== undefined) {
-      if (typeof rawCallbackPort !== "number") {
-        warn("oauth.callbackPort must be a number; skipping");
+      if (
+        typeof rawCallbackPort !== "number" ||
+        !Number.isInteger(rawCallbackPort) ||
+        rawCallbackPort < 1 ||
+        rawCallbackPort > 65535
+      ) {
+        warn("oauth.callbackPort must be an integer from 1 to 65535; skipping");
         return null;
       }
       oauth.callbackPort = rawCallbackPort;

@@ -116,6 +116,8 @@ The extension maps a subset of Claude Code's `.mcp.json` schema to Pi's
 - **http / streamable-http** servers: `url`, `headers`, `oauth`
   (`clientId`, `clientSecret`, `callbackPort`, `callbackUrl`, `scope`),
   `timeout`, `description`, `protocol`
+- If supplied, `oauth.callbackPort` must be an integer from 1 to 65535.
+  An invalid port skips that server with a warning.
 - `protocol` (stdio and http) must be `"auto"` or `"2026-07-28"` and is passed
   through unchanged to Pi (Pi 1.8.0+ uses it to pick the MCP protocol version;
   older Pi ignores it). Any other value skips that server with a warning.

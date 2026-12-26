@@ -455,6 +455,18 @@ test("parseMcpJson: http oauth subset fields are parsed", () => {
   assert.equal(resolveConfigValue(encodedSecret, {}), "csecret");
 });
 
+test("parseMcpJson: invalid OAuth callback ports are rejected without echoing their values", () => {
+  // Use raw JSON so the overflow case reaches the parser as a number instead of null.
+  for (const port of ["-1", "0", "1.5", "65536", "70000", "1e400", '"8080"', "null"]) {
+    const input = `{"mcpServers":{"s":{"url":"https://example.invalid","oauth":{"callbackPort":${port}}}}}`;
+    const { servers, warnings } = parseMcpJson(input);
+    assert.deepEqual(servers, [], port);
+    assert.deepEqual(warnings, [
+      'project-mcp-json: server "s": oauth.callbackPort must be an integer from 1 to 65535; skipping',
+    ]);
+  }
+});
+
 test("parseMcpJson: oauth.clientSecret with $ is encoded as Pi literal", () => {
   const input = json({ s: { url: "https://x.com", oauth: { clientSecret: "$SEC" } } });
   const { servers } = parseMcpJson(input);
