@@ -504,6 +504,7 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData, windowOverrides =
     "cancel-button",
     "overall-comment-button",
     "file-comment-button",
+    "file-collapse-button",
     "toggle-reviewed-button",
     "toggle-unchanged-button",
     "toggle-wrap-button",
@@ -1056,6 +1057,20 @@ test("added files restore both scroll axes independently of the diff and All Fil
   elements.get("scope-all-button").click();
   pick(1);
   assert.deepEqual([modified.top, modified.left], [0, 0]);
+});
+
+test("file collapse announces the action available after each toggle", async (t) => {
+  const { ready, elements } = await loadMonacoReview(t);
+  ready();
+  const button = elements.get("file-collapse-button");
+  for (const expanded of [false, true, false, true]) {
+    button.click();
+    const action = expanded ? "Collapse file" : "Expand file";
+    assert.equal(elements.get("editor-container").style.display !== "none", expanded);
+    assert.equal(button.title, action);
+    assert.equal(button["aria-label"], action);
+    assert.equal(button["aria-expanded"], String(expanded));
+  }
 });
 
 async function loadClipboardReview(t) {

@@ -2581,6 +2581,8 @@ if (fileCollapseButton) {
     editorContainerEl.style.display = collapsed ? "" : "none";
     fileCollapseButton.dataset.active = collapsed ? "true" : "false";
     fileCollapseButton.title = collapsed ? "Collapse file" : "Expand file";
+    fileCollapseButton.setAttribute("aria-label", fileCollapseButton.title);
+    fileCollapseButton.setAttribute("aria-expanded", String(collapsed));
     const svg = fileCollapseButton.querySelector("svg path");
     if (svg) {
       svg.setAttribute(
