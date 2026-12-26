@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { packArgs, singlePackResult } from "./release-pack.mjs";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
 import {
   assertStablePackageVersion,
@@ -148,15 +149,7 @@ function assertEvidenceOrder(selected, evidence) {
 }
 
 function parsePack(stdout, label) {
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    throw new Error(`Invalid npm pack JSON for ${label}`);
-  }
-  if (!Array.isArray(parsed) || parsed.length !== 1)
-    throw new Error(`Expected one npm pack result for ${label}`);
-  const pack = parsed[0];
+  const pack = singlePackResult(stdout, label);
   const files = Array.isArray(pack.files)
     ? pack.files
         .map((file) => ({ path: file.path, size: file.size ?? null, mode: file.mode ?? null }))
@@ -191,14 +184,7 @@ async function packArtifact(pkg, run, destination) {
   const result = await checked(
     run,
     "npm",
-    [
-      "pack",
-      "--json",
-      "--ignore-scripts",
-      "--pack-destination",
-      destination,
-      `--registry=${PUBLIC_REGISTRY}`,
-    ],
+    packArgs(destination, PUBLIC_REGISTRY),
     { cwd: pkg.root },
     `local pack for ${pkg.name}`,
   );
@@ -251,15 +237,7 @@ async function publishedPayloadMatches(spec, expectedPack, run, root) {
     const result = await checked(
       run,
       "npm",
-      [
-        "pack",
-        spec,
-        "--json",
-        "--ignore-scripts",
-        "--pack-destination",
-        tempRoot,
-        `--registry=${PUBLIC_REGISTRY}`,
-      ],
+      packArgs(tempRoot, PUBLIC_REGISTRY, spec),
       { cwd: root, timeout: REGISTRY_READ_TIMEOUT_MS },
       `download published tarball for ${spec}`,
     );

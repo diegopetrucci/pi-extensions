@@ -13,6 +13,7 @@ import {
   parseChangelogEntries,
 } from "./changelog.mjs";
 import { evidenceMarker, readEvidenceMarker, packageEvidence } from "./release-evidence.mjs";
+import { packArgs, singlePackResult } from "./release-pack.mjs";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
 import {
   assertStablePackageVersion,
@@ -89,15 +90,7 @@ async function readJson(filePath) {
 }
 
 function parsePack(stdout, label) {
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    throw new Error(`Invalid npm pack JSON for ${label}`);
-  }
-  if (!Array.isArray(parsed) || parsed.length !== 1)
-    throw new Error(`Expected one npm pack result for ${label}`);
-  const pack = parsed[0];
+  const pack = singlePackResult(stdout, label);
   return {
     filename: typeof pack.filename === "string" ? pack.filename : null,
     shasum: pack.shasum,
@@ -116,15 +109,7 @@ async function checked(run, file, args, options, label) {
 
 async function packArtifact(pkg, run, destination, spec) {
   await mkdir(destination, { recursive: true });
-  const args = ["pack"];
-  if (spec) args.push(spec);
-  args.push(
-    "--json",
-    "--ignore-scripts",
-    "--pack-destination",
-    destination,
-    `--registry=${PUBLIC_REGISTRY}`,
-  );
+  const args = packArgs(destination, PUBLIC_REGISTRY, spec);
   const result = await checked(
     run,
     "npm",
