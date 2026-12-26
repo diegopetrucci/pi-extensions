@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isExactNotFound } from "../scripts/release-workspace.mjs";
+import { isExactNotFound, releaseOrder } from "../scripts/release-workspace.mjs";
+
+test("a workspace cannot precede a selected root it depends on", () => {
+  const root = { name: "root", manifest: {}, umbrella: true };
+  const addon = { name: "addon", manifest: { dependencies: { root: "^1.0.0" } } };
+  assert.throws(() => releaseOrder([addon, root]), /addon depends on .*root.*last/);
+  assert.deepEqual(releaseOrder([addon]), [addon]);
+  const other = { name: "other", manifest: {} };
+  assert.deepEqual(releaseOrder([root, other]), [other, root]);
+});
 
 test("isExactNotFound accepts exact 404 and ETARGET on stdout or stderr and rejects mixed failures", () => {
   const notFound = "npm error code E404\nnpm error 404 Not Found";
