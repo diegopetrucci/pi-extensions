@@ -679,11 +679,19 @@ async function loadClipboardReview(t) {
     assert.ok(event.defaultPrevented);
     return ui.sentPayloads[index];
   }
-  function reply(request, success) {
+  function reply(request, result) {
+    if (request.type === "clipboard-read") {
+      ui.window.__reviewReceive({
+        type: "clipboard-data",
+        requestId: request.requestId,
+        text: result,
+      });
+      return;
+    }
     ui.window.__reviewReceive({
       type: "clipboard-write-result",
       requestId: request.requestId,
-      success,
+      success: result,
     });
   }
   return { ...ui, Textarea, field, input, press, reply };
@@ -741,31 +749,103 @@ test("Cut ignores superseded, malformed and expired write confirmations", async 
   assert.equal(input.mock.callCount(), 0);
 });
 
-test("Cut only deletes the original selection in the same editable field", async (t) => {
-  const { Textarea, field, document, press, reply } = await loadClipboardReview(t);
-  for (const change of [
-    { value: "keep this change" },
-    { selectionStart: 0 },
-    { selectionEnd: 12 },
-    { readOnly: true },
-    { disabled: true },
-    { isConnected: false },
-  ]) {
-    const target = new Textarea();
-    document.activeElement = target;
-    const request = press();
-    Object.assign(target, change);
-    reply(request, true);
+for (const [action, key, result] of [
+  ["Cut", "x", true],
+  ["Paste", "v", "new text"],
+]) {
+  test(`${action} leaves both comments alone if focus moves before the reply`, async (t) => {
+    const { Textarea, field, document, press, reply, input } = await loadClipboardReview(t);
+    const request = press(key);
+    const other = new Textarea();
+    other.addEventListener("input", input);
+    document.activeElement = other;
+    reply(request, result);
     await flushAsyncWork();
-    assert.equal(target.value, change.value ?? "keep this review");
-  }
-  document.activeElement = field;
-  const request = press();
-  document.activeElement = new Textarea();
-  reply(request, true);
+    assert.equal(field.value, "keep this review");
+    assert.equal(other.value, "keep this review");
+    assert.equal(input.mock.callCount(), 0);
+  });
+
+  test(`${action} ignores a reply if the field or selection changed`, async (t) => {
+    const { Textarea, document, press, reply } = await loadClipboardReview(t);
+    for (const change of [
+      { value: "keep this change" },
+      { selectionStart: 0 },
+      { selectionEnd: 12 },
+      { readOnly: true },
+      { disabled: true },
+      { isConnected: false },
+    ]) {
+      const target = new Textarea();
+      document.activeElement = target;
+      const request = press(key);
+      Object.assign(target, change);
+      reply(request, result);
+      await flushAsyncWork();
+      assert.equal(target.value, change.value ?? "keep this review");
+    }
+  });
+}
+
+test("Paste replaces the selection once when the clipboard reply arrives", async (t) => {
+  const { field, input, press, reply } = await loadClipboardReview(t);
+  const request = press("v");
+  assert.equal(request.type, "clipboard-read");
+  assert.equal(field.value, "keep this review");
+  reply(request, "my ");
+  await flushAsyncWork();
+  assert.equal(field.value, "keep my review");
+  assert.equal(field.selectionStart, 8);
+  assert.equal(field.selectionEnd, 8);
+  assert.equal(input.mock.callCount(), 1);
+});
+
+test("Paste from the browser clipboard only inserts at an unchanged caret", async (t) => {
+  const { context, field, input, press, window } = await loadClipboardReview(t);
+  delete window.glimpse;
+  field.selectionEnd = field.selectionStart;
+  const read = createDeferred();
+  context.navigator.clipboard = { readText: () => read.promise };
+  press("v");
+  field.selectionStart = field.selectionEnd = 0;
+  read.resolve("please ");
   await flushAsyncWork();
   assert.equal(field.value, "keep this review");
-  assert.equal(document.activeElement.value, "keep this review");
+  assert.equal(input.mock.callCount(), 0);
+  press("v");
+  await flushAsyncWork();
+  assert.equal(field.value, "please keep this review");
+  assert.equal(input.mock.callCount(), 1);
+});
+
+test("Paste into editable content checks the original caret before inserting", async (t) => {
+  const { document, window, press, reply } = await loadClipboardReview(t);
+  const node = { textContent: "review" };
+  document.activeElement = {
+    isContentEditable: true,
+    isConnected: true,
+    textContent: node.textContent,
+    contains: (child) => child === node,
+  };
+  const selection = {
+    rangeCount: 1,
+    anchorNode: node,
+    focusNode: node,
+    anchorOffset: 0,
+    focusOffset: 0,
+    toString: () => "",
+  };
+  window.getSelection = () => selection;
+  const commands = [];
+  document.execCommand = (...args) => commands.push(args);
+  const request = press("v");
+  selection.anchorOffset = selection.focusOffset = 2;
+  reply(request, "stale");
+  await flushAsyncWork();
+  assert.deepEqual(commands, []);
+  reply(press("v"), "new");
+  await flushAsyncWork();
+  assert.deepEqual(commands, [["insertText", false, "new"]]);
 });
 
 test("Cut only removes text after the browser clipboard write resolves", async (t) => {
