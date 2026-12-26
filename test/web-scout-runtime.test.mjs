@@ -284,3 +284,35 @@ test("Exa body failures distinguish disconnects, caller aborts, and deadlines fr
     /empty response/,
   );
 });
+
+test("Exa selects the matching JSON-RPC response and rejects missing or invalid replies", async () => {
+  const { callExaTool } = (await loadRuntime()).__test__;
+  const request = (body) =>
+    callExaTool("web_search_exa", {}, { fetchImpl: async () => new Response(body) });
+  const reply = { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "answer" }] } };
+  const progress = { jsonrpc: "2.0", method: "notifications/progress" };
+  const other = { ...reply, id: 2 };
+  assert.equal(await request(sse(progress) + sse(reply) + sse(other) + sse(progress)), "answer");
+  assert.equal(await request(JSON.stringify(reply)), "answer");
+  assert.equal(await request(sse({ ...reply, result: { content: [] } })), "(no results)");
+  await assert.rejects(
+    request(
+      sse({ jsonrpc: "2.0", id: 1, error: { message: "unavailable", code: -32100 } }) +
+        sse(progress),
+    ),
+    /Exa error: unavailable/,
+  );
+  for (const malformed of [
+    progress,
+    other,
+    {},
+    null,
+    { ...reply, id: "1" },
+    { ...reply, result: {} },
+    { ...reply, result: { content: [{}] } },
+    { ...reply, error: {} },
+    { ...reply, result: { content: [{ type: "text", text: 5 }] } },
+  ]) {
+    await assert.rejects(request(sse(malformed)), /Exa.*response/);
+  }
+});
