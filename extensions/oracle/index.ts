@@ -638,6 +638,8 @@ async function runOracle(
         return;
       }
 
+      if (!event || typeof event !== "object" || Array.isArray(event)) return;
+
       if (event.type === "message_start" && event.message?.role === "assistant") {
         // A later assistant turn supersedes any earlier tool/intermediate answer.
         // Keep only the current message so a tool-only final turn cannot return stale text.

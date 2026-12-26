@@ -487,6 +487,19 @@ const streamedToolTurn = [
 ];
 
 for (const role of ["oracle", "contrarian"]) {
+  test(`${role} ignores non-event JSON values before the assistant answer`, async () => {
+    const result = await runAssistantTurns(role, [
+      null,
+      false,
+      1,
+      "unrelated",
+      [],
+      messageEndEvent({ text: "answer" }),
+    ]);
+    assert.equal(result.ok, true);
+    assert.equal(result.output, "answer");
+  });
+
   test(`${role} recovers streamed text from a completed answer after a tool call`, async () => {
     const updates = [];
     const result = await runAssistantTurns(
