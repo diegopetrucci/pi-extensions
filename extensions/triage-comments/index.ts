@@ -1053,12 +1053,6 @@ function normalizeReviewComment(
       host: pr.host,
       databaseId,
       nodeId,
-      reviewThread: compactRecord({
-        threadId: reviewThread.threadId,
-        isResolved: reviewThread.isResolved,
-        isOutdated: reviewThread.isOutdated,
-        metadataAvailable: reviewThread.metadataAvailable,
-      }),
       pullRequestReviewId: asFiniteNumber(
         record.pull_request_review_id ?? record.pullRequestReviewId,
       ),
@@ -1171,7 +1165,6 @@ function assignDisplayNumbers(comments: CommandComment[]): CommandComment[] {
   return comments.map((comment, index) => ({
     ...comment,
     displayNumber: index + 1,
-    metadata: compactRecord({ ...comment.metadata, displayNumber: index + 1 }),
   }));
 }
 
@@ -1589,7 +1582,6 @@ function createPastedComment(body: string): CommandComment {
     body,
     metadata: {
       source: "pasted_feedback",
-      displayNumber: 1,
       capturedBy: "/triage-comments",
     },
     sourceLabel: "pasted feedback",
@@ -1610,7 +1602,11 @@ function toPayloadComment(comment: CommandComment): Record<string, unknown> {
     author: comment.author,
     url: comment.url,
     createdAt: comment.createdAt,
-    metadata: comment.metadata,
+    metadata: compactRecord({
+      ...comment.metadata,
+      displayNumber: comment.displayNumber,
+      reviewThread: comment.reviewThread && compactRecord({ ...comment.reviewThread }),
+    }),
   });
 }
 
