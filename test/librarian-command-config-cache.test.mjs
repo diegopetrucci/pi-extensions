@@ -891,12 +891,26 @@ test("librarian-config reports status, mutates defaults, offers completions, and
     "clear",
   ]);
   assert.deepEqual(completionValues(command.getArgumentCompletions("thi")), ["thinking"]);
+  const levels = command.getArgumentCompletions("thinking ");
+  assert.ok(levels.some(({ label, value }) => label === "medium" && value === "thinking medium"));
   assert.deepEqual(completionValues(command.getArgumentCompletions("thinking m")), [
-    "minimal",
-    "medium",
-    "max",
+    "thinking minimal",
+    "thinking medium",
+    "thinking max",
   ]);
-  assert.deepEqual(completionValues(command.getArgumentCompletions("thinking max")), ["max"]);
+  assert.deepEqual(completionValues(command.getArgumentCompletions("thinking max")), [
+    "thinking max",
+  ]);
+  assert.deepEqual(completionValues(command.getArgumentCompletions("clear ")), [
+    "clear all",
+    "clear model",
+    "clear thinking",
+  ]);
+  assert.deepEqual(completionValues(command.getArgumentCompletions("  CLEAR  t")), [
+    "clear thinking",
+  ]);
+  assert.deepEqual(completionValues(command.getArgumentCompletions("model ")), ["model auto"]);
+  assert.deepEqual(completionValues(command.getArgumentCompletions("thinking low ")), []);
 
   await command.handler("status", ctx);
   assert.match(

@@ -109,7 +109,7 @@ function parseArgs(args: string): ParsedArgs {
   const parsed: ParsedArgs = { help: false, yes: false, planOnly: false };
 
   for (const part of parts) {
-    if (part === "--help" || part === "-h" || part === "help") {
+    if (part === "--help" || part === "-h" || (part === "help" && parts.length === 1)) {
       parsed.help = true;
       continue;
     }
@@ -257,20 +257,17 @@ function renderCollapsedReport(report: string, lineLimit = COLLAPSED_REPORT_LINE
   ].join("\n");
 }
 
-function summarizeGitStatus(status: string | undefined): { dirtyCount: number } {
-  const lines =
-    status
-      ?.split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean) ?? [];
+function summarizeGitStatus(status: string): { dirtyCount: number } {
+  const lines = status
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
   const dirty = lines.filter((line) => !line.startsWith("##"));
   return { dirtyCount: dirty.length };
 }
 
 function appendRunBoundary(report: string, details: AuditDetails): string {
-  const initial = summarizeGitStatus(details.initialGitStatus);
-  const final = summarizeGitStatus(details.finalGitStatus);
-  const statusChanged = (details.initialGitStatus ?? "") !== (details.finalGitStatus ?? "");
+  const { initialGitStatus, finalGitStatus } = details;
   const duration = details.endedAt
     ? formatDuration(details.endedAt - details.startedAt)
     : "unknown duration";
@@ -281,10 +278,16 @@ function appendRunBoundary(report: string, details: AuditDetails): string {
     `- Child run: ${details.turns} turn(s), ${totalToolCalls(details)} tool call(s), ${duration}.`,
   ];
 
-  if (details.initialGitStatus !== undefined || details.finalGitStatus !== undefined) {
+  if (initialGitStatus !== undefined && finalGitStatus !== undefined) {
+    const initial = summarizeGitStatus(initialGitStatus);
+    const final = summarizeGitStatus(finalGitStatus);
+    const statusChanged = initialGitStatus !== finalGitStatus;
     lines.push(
       `- Git status check: ${statusChanged ? "changed" : "unchanged"} (${initial.dirtyCount} dirty item(s) before, ${final.dirtyCount} dirty item(s) after).`,
     );
+  } else if (initialGitStatus !== undefined || finalGitStatus !== undefined) {
+    const missing = initialGitStatus === undefined ? "initial" : "final";
+    lines.push(`- Git status check: incomplete (${missing} status unavailable).`);
   }
 
   return `${report.trim()}\n\n${lines.join("\n")}`.trim();
@@ -463,10 +466,7 @@ function splitShellSegments(command: string): string[] | { reason: string } {
       reason: "Agent Workflow Audit bash allows only simple commands optionally joined by &&.",
     };
   }
-  return command
-    .split(/&&/)
-    .map((segment) => segment.trim())
-    .filter(Boolean);
+  return command.split("&&").map((segment) => segment.trim());
 }
 
 function tokenizeSegment(segment: string): TokenizedSegment {
@@ -1396,7 +1396,14 @@ type UsageRecord = {
   cacheWrite1h?: number;
   reasoning?: number;
   totalTokens: number;
-  cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+  cost: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    total: number;
+    totalFromProvider?: boolean;
+  };
 };
 
 // Test seam: lets tests substitute the child session factory and run timeout.
@@ -1429,7 +1436,14 @@ function createUsageRecorder(fallback?: { provider?: string; model?: string }) {
           cacheRead: 0,
           cacheWrite: 0,
           totalTokens: 0,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          cost: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0,
+            totalFromProvider: true,
+          },
         },
       };
       totals.set(key, entry);
@@ -1447,6 +1461,8 @@ function createUsageRecorder(fallback?: { provider?: string; model?: string }) {
     t.cost.cacheRead += num(u.cost?.cacheRead);
     t.cost.cacheWrite += num(u.cost?.cacheWrite);
     t.cost.total += num(u.cost?.total);
+    // A model total is provider-billed only if every contributing record is.
+    if (u.cost?.totalFromProvider !== true) delete t.cost.totalFromProvider;
   }
 
   return {
@@ -1512,7 +1528,8 @@ async function runAudit(
   ctx: ExtensionCommandContext,
   options: { focus?: string; planOnly: boolean; initialGitStatus?: string },
 ): Promise<{ report: string; details: AuditDetails }> {
-  if (!ctx.model)
+  const model = ctx.model;
+  if (!model)
     throw new Error("/agent-workflow-audit needs an active model, but ctx.model is unavailable.");
 
   const cwd = path.resolve(ctx.cwd);
@@ -1534,13 +1551,12 @@ async function runAudit(
   let session: AgentSession | undefined;
   let unsubscribe: (() => void) | undefined;
 
-  let abortListenerAdded = false;
+  let subscribedSignal: AbortSignal | undefined;
   let escArmedAt: number | undefined;
   let unsubscribeTerminalInput: (() => void) | undefined;
-  const usageRecorder = createUsageRecorder({
-    provider: ctx.model?.provider,
-    model: ctx.model?.id,
-  });
+  // The parent can switch models or expire while this child is still running.
+  const usageFallback = { provider: model.provider, model: model.id };
+  const usageRecorder = createUsageRecorder(usageFallback);
 
   const emit = () => updateAuditUi(ctx, details, lastContent);
   // Once the outcome is set, late child events only feed the usage recorder.
@@ -1617,10 +1633,11 @@ async function runAudit(
       }
     }
 
-    if (ctx.signal?.aborted) abortFromCaller();
-    if (ctx.signal && !ctx.signal.aborted) {
-      ctx.signal.addEventListener("abort", abortFromCaller);
-      abortListenerAdded = true;
+    const signal = ctx.signal;
+    if (signal?.aborted) abortFromCaller();
+    else if (signal) {
+      signal.addEventListener("abort", abortFromCaller);
+      subscribedSignal = signal;
     }
 
     emit();
@@ -1679,7 +1696,7 @@ async function runAudit(
           resourceLoader,
           settingsManager: isolatedSettingsManager,
           sessionManager: SessionManager.inMemory(cwd),
-          model: ctx.model,
+          model,
           thinkingLevel: pi.getThinkingLevel(),
           tools,
         }),
@@ -1815,7 +1832,7 @@ async function runAudit(
     } catch {
       // Best-effort cleanup.
     }
-    if (ctx.signal && abortListenerAdded) ctx.signal.removeEventListener("abort", abortFromCaller);
+    subscribedSignal?.removeEventListener("abort", abortFromCaller);
     try {
       // Keep the recorder subscribed until the child settles: Pi emits the final
       // message_end (possibly with partial usage) only after the abort completes.
@@ -1842,16 +1859,7 @@ async function runAudit(
     if (deferDispose) {
       const deferredSession = session;
       const deferredUnsubscribe = unsubscribe;
-      // Snapshot before any await: ctx getters throw once the parent session is replaced.
-      let fallbackProvider: string | undefined;
-      let fallbackModel: string | undefined;
-      try {
-        fallbackProvider = ctx.model?.provider;
-        fallbackModel = ctx.model?.id;
-      } catch {
-        // Stale ctx: fall back to unknown model identity.
-      }
-      const late = createUsageRecorder({ provider: fallbackProvider, model: fallbackModel });
+      const late = createUsageRecorder(usageFallback);
       lateRecorder = late;
       usageRecorder.flush(pi);
       let teardown: Promise<void> | undefined;

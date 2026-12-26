@@ -1,3 +1,4 @@
+import { scriptJson, escapeInlineScriptSource } from "./inline-script.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,14 +6,6 @@ import type { ReviewWindowData } from "./types.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const webDir = join(__dirname, "web");
-
-function escapeForInlineScript(value: string): string {
-  return value.replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
-}
-
-function escapeInlineScriptSource(value: string): string {
-  return value.replace(/<\/(script)/gi, "<\\/$1");
-}
 
 export interface ReviewUiAssets {
   tailwindBrowserJs: string;
@@ -23,13 +16,8 @@ export interface ReviewUiAssets {
 export function buildReviewHtml(data: ReviewWindowData, assets: ReviewUiAssets): string {
   const templateHtml = readFileSync(join(webDir, "index.html"), "utf8");
   const appJs = escapeInlineScriptSource(readFileSync(join(webDir, "app.js"), "utf8"));
-  const payload = escapeForInlineScript(JSON.stringify(data));
-  const assetConfig = escapeForInlineScript(
-    JSON.stringify({
-      monacoVsBaseUrl: assets.monacoVsBaseUrl,
-      bootstrapError: null,
-    }),
-  );
+  const payload = scriptJson(data);
+  const assetConfig = scriptJson({ monacoVsBaseUrl: assets.monacoVsBaseUrl, bootstrapError: null });
   const replacements = new Map([
     ['"__INLINE_DATA__"', payload],
     ["__INLINE_ASSET_CONFIG__", assetConfig],

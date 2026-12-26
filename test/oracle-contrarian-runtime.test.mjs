@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { getPackageDir } from "@earendil-works/pi-coding-agent";
 
 import { createExtensionHarness } from "./extension-test-helpers.mjs";
 import { loadRoleTestUtils } from "./support/provider-policy-contract-support.mjs";
@@ -487,6 +490,124 @@ const streamedToolTurn = [
 ];
 
 for (const role of ["oracle", "contrarian"]) {
+  test(`${role} ignores non-event JSON values before the assistant answer`, async () => {
+    const result = await runAssistantTurns(role, [
+      null,
+      false,
+      1,
+      "unrelated",
+      [],
+      messageEndEvent({ text: "answer" }),
+    ]);
+    assert.equal(result.ok, true);
+    assert.equal(result.output, "answer");
+  });
+
+  for (const [source, message] of [
+    ["stderr", "configuration file not found"],
+    ["stderr", "404 model not found"],
+    ["aborted", "permission denied"],
+    ["aborted", "404 model not found"],
+    ["error", "configuration file not found"],
+    ["error", "permission denied"],
+    ["error", "404 model unavailable after timeout"],
+  ]) {
+    test(`${role} stops after ${source} reports ${message}`, async () => {
+      const utils = await loadRoleTestUtils(role);
+      const register =
+        role === "oracle" ? utils.createOracleExtension : utils.createContrarianExtension;
+      const { spawnImpl, calls } = createSpawnQueue([
+        {
+          start(proc) {
+            if (source === "stderr") {
+              proc.stderr.emit("data", Buffer.from(message));
+              endProcess(proc, { code: 1 });
+            } else {
+              emitJsonLines(proc, [messageEndEvent({ stopReason: source, errorMessage: message })]);
+            }
+          },
+        },
+        { start: (proc) => emitJsonLines(proc, [messageEndEvent({ text: "unexpected retry" })]) },
+      ]);
+      const { pi, tools } = createExtensionHarness();
+      register(pi, { spawnImpl });
+      const result = await tools
+        .get(role)
+        .execute(
+          "call",
+          { task: "inspect", model: "openai/first" },
+          undefined,
+          undefined,
+          createToolContext({ provider: "anthropic", id: "fallback", reasoning: true }),
+        );
+      assert.equal(calls.length, 1);
+      assert.equal(result.details.exitCode, 1);
+      assert.ok(result.content[0].text.includes(message));
+    });
+  }
+
+  test(`${role} launches Pi instead of replaying an embedding Node script`, async (t) => {
+    const utils = await loadRoleTestUtils(role);
+    const run = role === "oracle" ? utils.runOracle : utils.runContrarian;
+    const { spawnImpl, invocations } = createSpawnQueue([
+      { start: (proc) => emitJsonLines(proc, [messageEndEvent({ text: "answer" })]) },
+    ]);
+    const original = process.argv;
+    t.after(() => {
+      process.argv = original;
+    });
+    process.argv = [process.execPath, fileURLToPath(import.meta.url)];
+
+    await run(
+      { modelRef: "test/model", thinkingLevel: "off" },
+      { task: "inspect" },
+      undefined,
+      undefined,
+      "/repo",
+      spawnImpl,
+    );
+    const [{ command, args }] = invocations;
+    assert.equal(command, process.execPath);
+    assert.deepEqual(args.slice(0, 3), [
+      path.join(getPackageDir(), "dist", "bundle", "cli.js"),
+      "--mode",
+      "json",
+    ]);
+  });
+
+  test(`${role} clears the active run when the initial widget update throws`, async () => {
+    const utils = await loadRoleTestUtils(role);
+    const register =
+      role === "oracle" ? utils.createOracleExtension : utils.createContrarianExtension;
+    const { spawnImpl } = createSpawnQueue([
+      { start: (proc) => emitJsonLines(proc, [messageEndEvent({ text: "answer" })]) },
+    ]);
+    const { pi, tools } = createExtensionHarness();
+    register(pi, { spawnImpl });
+    const statuses = [];
+    let fail = true;
+    const ctx = {
+      ...createToolContext({ provider: "test", id: "model" }),
+      hasUI: true,
+      ui: {
+        theme: { fg: (_kind, text) => text },
+        setStatus: (_key, value) => statuses.push(value),
+        setWidget() {
+          if (fail) {
+            fail = false;
+            throw new Error("widget unavailable");
+          }
+        },
+      },
+    };
+    const call = (id) =>
+      tools.get(role).execute(id, { task: "inspect" }, undefined, undefined, ctx);
+    await assert.rejects(call("failed"), /widget unavailable/);
+    await call("next");
+    assert.equal(statuses.at(-1), undefined);
+    assert.ok(!statuses.some((status) => status?.includes("2 active")));
+  });
+
   test(`${role} recovers streamed text from a completed answer after a tool call`, async () => {
     const updates = [];
     const result = await runAssistantTurns(

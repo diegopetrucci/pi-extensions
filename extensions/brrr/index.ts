@@ -165,7 +165,7 @@ async function shouldSkipForIdleThreshold(idleSeconds: number | null): Promise<b
 
 function formatTemplate(template: string, cwd: string): string {
   const project = basename(cwd || process.cwd());
-  return template.replaceAll("{project}", project).replaceAll("{cwd}", cwd);
+  return template.replace(/\{(project|cwd)\}/g, (_, key) => (key === "project" ? project : cwd));
 }
 
 function extractTextContent(content: unknown): string {
@@ -216,7 +216,9 @@ function sessionMessages(sessionManager: SessionMessageSource | undefined): read
 function truncateMessage(value: string): string {
   const trimmed = value.trim();
   if (trimmed.length <= 800) return trimmed;
-  return `${trimmed.slice(0, 797).trimEnd()}...`;
+  const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  const end = graphemes.segment(trimmed).containing(797)!.index;
+  return `${trimmed.slice(0, end).trimEnd()}...`;
 }
 
 async function sendBrrr(

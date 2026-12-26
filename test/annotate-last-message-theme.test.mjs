@@ -118,3 +118,12 @@ test("theme bridge converts ANSI and indexed values without exposing arbitrary C
   assert.equal(__testing.colorValueToHex({ kind: "rgb", r: "url(x)", g: 0, b: 0 }), null);
   assert.equal(__testing.colorValueToHex({ kind: "indexed", index: 300 }), null);
 });
+
+test("standalone annotation CSS matches every dark theme fallback", async () => {
+  const template = await readFile(path.join(path.dirname(themePath), "web/index.html"), "utf8");
+  const root = template.match(/:root\s*\{([^}]+)\}/)[1];
+  const properties = Object.fromEntries(
+    Array.from(root.matchAll(/(--[\w-]+):\s*([^;]+);/g), ([, name, value]) => [name, value.trim()]),
+  );
+  assert.deepEqual(properties, getThemeCssVars());
+});

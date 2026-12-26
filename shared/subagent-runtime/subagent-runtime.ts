@@ -1,9 +1,9 @@
 type Child = { abort(): Promise<void> };
 
-function abortChild(session: Child | undefined): void {
+function abortChild(session: Child | undefined): Promise<void> | undefined {
   // Never wait inside a session event. Pi's abort waits for that event to finish.
   try {
-    void session?.abort().catch(() => {});
+    return session?.abort().catch(() => {});
   } catch {
     // Cleanup must survive a session that already shut down.
   }
@@ -26,7 +26,7 @@ export function createSubagentRun(label: string, limitMs: number) {
   function stop(session: Child | undefined) {
     stopped = true;
     shortenWait?.();
-    abortChild(session);
+    return abortChild(session);
   }
 
   function check() {
@@ -40,7 +40,8 @@ export function createSubagentRun(label: string, limitMs: number) {
   async function step<T>(
     start: () => Promise<T>,
     retire?: (value: T) => Promise<void> | void,
-    onTimeout?: () => void,
+    onTimeout?: () => void | Promise<void>,
+    usageWaitMs = 0,
   ): Promise<T> {
     check();
     const work = Promise.resolve(start());
@@ -56,7 +57,13 @@ export function createSubagentRun(label: string, limitMs: number) {
             timer = setTimeout(() => reject(cancelled), Math.max(0, Math.min(1000, remaining())));
           };
           if (stopped) shortenWait();
-          else timer = setTimeout(() => reject(timeout), Math.max(0, remaining()));
+          else {
+            // Reserve time within this deadline for a final message_end during abort.
+            // Even short runs keep at least half the remaining time for the prompt.
+            const available = Math.max(0, remaining());
+            const reserve = Math.min(usageWaitMs, Math.floor(available / 2));
+            timer = setTimeout(() => reject(timeout), available - reserve);
+          }
         }),
       ]);
       // A fulfilled promise can run before the timer callback in the same tick.
@@ -66,8 +73,19 @@ export function createSubagentRun(label: string, limitMs: number) {
       if (error === cancelled || error === timeout || remaining() <= 0) {
         if (retire) pending = work.then(retire).catch(() => {});
         if (error === cancelled) throw error;
+        shortenWait = undefined;
+        clearTimeout(timer);
         expiry.abort(timeout);
-        onTimeout?.();
+        const abort = onTimeout?.();
+        const waitMs = Math.min(usageWaitMs, remaining());
+        if (waitMs > 0) {
+          await Promise.race([
+            Promise.allSettled([pending, abort]),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, waitMs);
+            }),
+          ]);
+        }
         throw timeout;
       }
       throw error;
@@ -159,11 +177,12 @@ export function createSubagentRun(label: string, limitMs: number) {
         () => stop(session),
       );
     },
-    prompt(session: Child, start: () => Promise<void>) {
+    prompt(session: Child, start: () => Promise<void>, usageWaitMs = 0) {
       return step(
         start,
         () => {},
         () => stop(session),
+        usageWaitMs,
       );
     },
   };

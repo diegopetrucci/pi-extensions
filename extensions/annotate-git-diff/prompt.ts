@@ -48,6 +48,7 @@ export function composeReviewPrompt(files: ReviewFile[], payload: ReviewSubmitPa
   lines.push("");
 
   const overallComment = payload.overallComment.trim();
+  if (!overallComment && !comments.length) return "";
   if (overallComment.length > 0) {
     lines.push(overallComment);
     lines.push("");
