@@ -140,6 +140,8 @@
   }
 
   .panel {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
     min-height: 0;
     border: 1px solid var(--border);
     border-radius: 14px;
@@ -160,7 +162,7 @@
   }
 
   .message-lines {
-    height: 100%;
+    min-height: 0;
     overflow: auto;
     padding: 8px 0 16px;
   }
