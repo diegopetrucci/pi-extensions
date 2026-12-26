@@ -151,10 +151,19 @@ function registerAnnotateLastMessageCommand(pi: ExtensionAPI): void {
         };
 
         const onMessage = (data: unknown): void => {
-          if (isSubmitPayload(data) || isCancelPayload(data)) {
-            settle(data);
-            requestWindowClose();
-          }
+          if (isSubmitPayload(data)) {
+            if (attempt !== annotationAttempt) return;
+            const latest = findLastAssistantMessage(ctx.sessionManager.getBranch());
+            if (!latest.ok || latest.entryId !== messageResult.entryId) {
+              const warning =
+                "The selected reply changed. Return to the original reply to submit these notes, or copy them before closing.";
+              window.send(`setStatus(${JSON.stringify(warning)}, "error")`);
+              ctx.ui.notify(warning, "warning");
+              return;
+            }
+          } else if (!isCancelPayload(data)) return;
+          settle(data);
+          requestWindowClose();
         };
 
         const onClosed = (): void => {

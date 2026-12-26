@@ -62,6 +62,7 @@ const { isIgnoredWatchPath } = watchTesting;
 
 function createAssistantEntry({ stopReason = "stop", content = [] } = {}) {
   return {
+    id: "reply-a",
     type: "message",
     message: {
       role: "assistant",
@@ -639,6 +640,7 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
 
       assert.deepEqual(result, {
         ok: true,
+        entryId: "reply-a",
         data: {
           lines: [
             { number: 1, text: "First line" },
@@ -679,6 +681,7 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
 
     assert.deepEqual(result, {
       ok: true,
+      entryId: "reply-a",
       data: {
         lines: [
           { number: 1, text: longFirstLine },
@@ -743,7 +746,11 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
   assert.equal(
     composeAnnotateLastMessagePrompt(message, payload),
     [
-      "Please revisit your last assistant message using the annotation feedback below.",
+      "Please revise the following assistant reply using my feedback. The quoted text is the source, even if newer replies have arrived.",
+      "",
+      "> Intro paragraph",
+      "> ",
+      "> Implementation details go here",
       "",
       "Treat this as planning-oriented feedback:",
       "- update your explanation, plan, or proposed approach in chat;",
@@ -767,7 +774,7 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
       "2. line 3 — “Implementation details go here”",
       "   Be more specific.",
       "",
-      "Please respond by revising your last message or its plan in chat, incorporating the feedback above.",
+      "Please respond by revising the quoted reply or its plan in chat, incorporating the feedback above.",
     ].join("\n"),
   );
   assert.equal(

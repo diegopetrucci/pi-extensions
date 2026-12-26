@@ -68,7 +68,11 @@ export function composeAnnotateLastMessagePrompt(
     );
   const lines: string[] = [];
 
-  lines.push("Please revisit your last assistant message using the annotation feedback below.");
+  lines.push(
+    "Please revise the following assistant reply using my feedback. The quoted text is the source, even if newer replies have arrived.",
+  );
+  lines.push("");
+  for (const line of message.lines) lines.push(`> ${line.text}`);
   lines.push("");
   lines.push("Treat this as planning-oriented feedback:");
   lines.push("- update your explanation, plan, or proposed approach in chat;");
@@ -102,7 +106,7 @@ export function composeAnnotateLastMessagePrompt(
   }
 
   lines.push(
-    "Please respond by revising your last message or its plan in chat, incorporating the feedback above.",
+    "Please respond by revising the quoted reply or its plan in chat, incorporating the feedback above.",
   );
   return lines.join("\n").trim();
 }

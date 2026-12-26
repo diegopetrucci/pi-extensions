@@ -106,7 +106,7 @@ export function findLastAssistantMessage(branch: SessionEntry[]): LastAssistantM
       lines: lines.map((line, lineIndex) => ({ number: lineIndex + 1, text: line })),
       sections: buildSections(lines),
     };
-    return { ok: true, data };
+    return { ok: true, entryId: entry.id, data };
   }
 
   return {

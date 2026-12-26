@@ -26,7 +26,7 @@ The message preview renders headings, lists, blockquotes, emphasis, inline code,
 
 The window follows the active Pi theme through `ctx.ui.theme`, including Markdown colors and dark/light appearance, with readable local fallbacks when a theme token is unavailable. Opening the window does not change Pi's host theme or settings.
 
-When you submit, the extension sends a structured planning-oriented feedback prompt directly to the agent as a follow-up message. Your existing editor text is left untouched. It does not auto-apply changes or rewrite the previous assistant message in place.
+When you submit, the extension sends a structured planning-oriented feedback prompt directly to the agent as a follow-up message. The prompt quotes the selected reply so it stays identifiable if another turn finishes while the feedback is queued. If the latest reply has already changed when you submit, the window keeps your notes open. Return to the original reply or copy your notes before closing. Your existing editor text is left untouched. It does not auto-apply changes or rewrite the previous assistant message in place.
 
 ## Rollback
 

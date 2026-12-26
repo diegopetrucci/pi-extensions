@@ -166,6 +166,7 @@ function createAnnotateLastMessageState(overrides = {}) {
     },
     findResult: {
       ok: true,
+      entryId: "reply-a",
       data: {
         lines: [{ number: 1, text: "Latest assistant message" }],
         sections: [
@@ -1094,6 +1095,39 @@ test(
         );
       },
     );
+
+    await t.test("keeps stale drafts open until the original reply is current again", async () => {
+      const window = createMockWindow();
+      const state = createAnnotateLastMessageState({ windows: [window] });
+      const { pi, commands, sentUserMessages } = createExtensionHarness();
+      (await loadAnnotateLastMessageExtension(state))(pi);
+      const { ctx } = createCommandContext();
+      await commands.get("annotate-last-message").handler({}, ctx);
+      const source = state.findResult;
+      const submit = {
+        type: "submit",
+        overallComment: "Shorten it",
+        inlineComments: [],
+        sectionComments: [],
+      };
+      for (const other of [
+        { ...source, entryId: "reply-b" },
+        { ok: false, code: "missing" },
+      ]) {
+        state.findResult = other;
+        window.emit("message", submit);
+        await flushAsyncWork();
+        assert.equal(window.closeCalls, 0);
+        assert.equal(sentUserMessages.length, 0);
+        assert.match(window.sendCalls.at(-1), /original reply/);
+      }
+      state.findResult = source;
+      window.emit("message", submit);
+      await flushAsyncWork();
+      assert.equal(window.closeCalls, 1);
+      assert.equal(sentUserMessages.length, 1);
+      assert.equal(state.composeCalls[0].payload.overallComment, "Shorten it");
+    });
 
     await t.test(
       "sends composed prompts once via follow-up and reports blank submits without editing",

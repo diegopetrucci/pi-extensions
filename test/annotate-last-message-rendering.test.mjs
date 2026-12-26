@@ -83,7 +83,9 @@ function runApp(data) {
       send(payload) {
         sentPayloads.push(payload);
       },
-      close() {},
+      close() {
+        assert.fail("The host must accept a submission before closing the draft");
+      },
     },
   };
   const context = vm.createContext({ document, window });

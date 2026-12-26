@@ -374,7 +374,6 @@ function collectPayload() {
 
 function sendPayload(payload) {
   window.glimpse?.send?.(payload);
-  window.glimpse?.close?.();
 }
 
 function submit() {
