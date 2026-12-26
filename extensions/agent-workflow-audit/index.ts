@@ -257,20 +257,17 @@ function renderCollapsedReport(report: string, lineLimit = COLLAPSED_REPORT_LINE
   ].join("\n");
 }
 
-function summarizeGitStatus(status: string | undefined): { dirtyCount: number } {
-  const lines =
-    status
-      ?.split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean) ?? [];
+function summarizeGitStatus(status: string): { dirtyCount: number } {
+  const lines = status
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
   const dirty = lines.filter((line) => !line.startsWith("##"));
   return { dirtyCount: dirty.length };
 }
 
 function appendRunBoundary(report: string, details: AuditDetails): string {
-  const initial = summarizeGitStatus(details.initialGitStatus);
-  const final = summarizeGitStatus(details.finalGitStatus);
-  const statusChanged = (details.initialGitStatus ?? "") !== (details.finalGitStatus ?? "");
+  const { initialGitStatus, finalGitStatus } = details;
   const duration = details.endedAt
     ? formatDuration(details.endedAt - details.startedAt)
     : "unknown duration";
@@ -281,10 +278,16 @@ function appendRunBoundary(report: string, details: AuditDetails): string {
     `- Child run: ${details.turns} turn(s), ${totalToolCalls(details)} tool call(s), ${duration}.`,
   ];
 
-  if (details.initialGitStatus !== undefined || details.finalGitStatus !== undefined) {
+  if (initialGitStatus !== undefined && finalGitStatus !== undefined) {
+    const initial = summarizeGitStatus(initialGitStatus);
+    const final = summarizeGitStatus(finalGitStatus);
+    const statusChanged = initialGitStatus !== finalGitStatus;
     lines.push(
       `- Git status check: ${statusChanged ? "changed" : "unchanged"} (${initial.dirtyCount} dirty item(s) before, ${final.dirtyCount} dirty item(s) after).`,
     );
+  } else if (initialGitStatus !== undefined || finalGitStatus !== undefined) {
+    const missing = initialGitStatus === undefined ? "initial" : "final";
+    lines.push(`- Git status check: incomplete (${missing} status unavailable).`);
   }
 
   return `${report.trim()}\n\n${lines.join("\n")}`.trim();
