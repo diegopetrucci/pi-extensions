@@ -46,6 +46,16 @@ test("agent-workflow-audit parses flags, aliases, and focus text", async () => {
     yes: false,
     planOnly: false,
   });
+  assert.deepEqual(parseArgs("--plan-only check help output"), {
+    help: false,
+    yes: false,
+    planOnly: true,
+    focus: "check help output",
+  });
+  assert.equal(parseArgs("help text").focus, "help text");
+  assert.equal(parseArgs("--plan-only help").focus, "help");
+  assert.equal(parseArgs("check --help").help, true);
+  assert.equal(parseArgs("-h check").help, true);
   assert.match(parseArgs("--bogus").error, /Unknown \/agent-workflow-audit option: --bogus/);
 });
 

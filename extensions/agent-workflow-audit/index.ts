@@ -109,7 +109,7 @@ function parseArgs(args: string): ParsedArgs {
   const parsed: ParsedArgs = { help: false, yes: false, planOnly: false };
 
   for (const part of parts) {
-    if (part === "--help" || part === "-h" || part === "help") {
+    if (part === "--help" || part === "-h" || (part === "help" && parts.length === 1)) {
       parsed.help = true;
       continue;
     }
