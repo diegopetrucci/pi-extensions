@@ -155,6 +155,24 @@ test("inline links preserve nested, adjacent, and escaped labels", () => {
   ]);
 });
 
+test("balanced and escaped URL parentheses stay inside an inert destination", () => {
+  const { tokenizeLine } = loadRenderer();
+  for (const url of ["a(b)c", "https://example.test/a(b(c))/_c_", "a\\)b", "a\\(b"]) {
+    assert.deepEqual(jsonValue(tokenizeLine("[doc](" + url + ") after")), [
+      { type: "link", labelTokens: [{ type: "text", text: "doc" }], url },
+      { type: "text", text: " after" },
+    ]);
+  }
+  assert.deepEqual(jsonValue(tokenizeLine("[doc](a(b)")), [{ type: "text", text: "[doc](a(b)" }]);
+  const url = "https://example.test/a(b)/_c_";
+  const { elements } = runApp({ lines: [{ number: 1, text: "[doc](" + url + ")" }], sections: [] });
+  const [label, destination] =
+    elements.get("message-lines")._children[0]._children[0]._children[1]._children;
+  assert.equal(label.href, undefined);
+  assert.equal(destination.className, "md-link-url");
+  assert.equal(destination.textContent, " (" + url + ")");
+});
+
 test("escaped brackets and code spans inside labels cannot change their nesting", () => {
   const { tokenizeLine } = loadRenderer();
   for (const bracket of ["[", "]"]) {
@@ -228,6 +246,7 @@ test("large delimiter runs preserve literal tokens within a generous bound", () 
     { name: "unmatched asterisks", text: "x " + "*".repeat(80_000) },
     { name: "unmatched underscores", text: "x " + "_".repeat(80_000) },
     { name: "unmatched backticks", text: "x " + "`".repeat(80_000) },
+    { name: "unclosed destinations", text: "[a](".repeat(20_000) },
     { name: "unmatched brackets", text: "[".repeat(80_000) },
     {
       name: "balanced nested brackets without a destination",

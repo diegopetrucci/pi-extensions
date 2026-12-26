@@ -255,11 +255,30 @@
     }
   }
 
+  // Index each delimiter pair once, including nested destinations. Only
+  // labels interpret inline code. The URL itself stays literal.
+  function matchPairs(text, open, close) {
+    const matches = new Map();
+    const stack = [];
+    for (let k = 0; k < text.length; k++) {
+      if (text[k] === "\\") {
+        k++;
+      } else if (open === "[" && text[k] === "`") {
+        k = readCodeSpan(text, k).end - 1;
+      } else if (text[k] === open) {
+        stack.push(k);
+      } else if (text[k] === close && stack.length > 0) {
+        matches.set(stack.pop(), k);
+      }
+    }
+    return matches;
+  }
+
   function parseInlineSpans(text) {
     const tokens = [];
     let i = 0;
     let buf = "";
-    let bracketMatches = null;
+    let bracketMatches, parenthesisMatches;
     const closers = new Map();
 
     // Openers advance monotonically. Reuse each search until we pass its
@@ -271,26 +290,6 @@
         closers.set(marker, close);
       }
       return close;
-    }
-
-    // Match label brackets once per parse call; suffix rescans make runs quadratic.
-    function getBracketMatches() {
-      if (bracketMatches !== null) return bracketMatches;
-
-      bracketMatches = new Map();
-      const stack = [];
-      for (let k = 0; k < text.length; k++) {
-        if (text[k] === "\\") {
-          k++;
-        } else if (text[k] === "`") {
-          k = readCodeSpan(text, k).end - 1;
-        } else if (text[k] === "[") {
-          stack.push(k);
-        } else if (text[k] === "]" && stack.length > 0) {
-          bracketMatches.set(stack.pop(), k);
-        }
-      }
-      return bracketMatches;
     }
 
     function flush() {
@@ -325,11 +324,13 @@
 
       // Link: [label](url)
       if (ch === "[") {
-        const closeLabel = getBracketMatches().get(i) ?? -1;
+        bracketMatches ??= matchPairs(text, "[", "]");
+        const closeLabel = bracketMatches.get(i) ?? -1;
         if (closeLabel !== -1 && text[closeLabel + 1] === "(") {
           const urlStart = closeLabel + 2;
-          const closeUrl = text.indexOf(")", urlStart);
-          if (closeUrl !== -1) {
+          parenthesisMatches ??= matchPairs(text, "(", ")");
+          const closeUrl = parenthesisMatches.get(closeLabel + 1);
+          if (closeUrl !== undefined) {
             flush();
             const labelText = text.slice(i + 1, closeLabel);
             const url = text.slice(urlStart, closeUrl);
