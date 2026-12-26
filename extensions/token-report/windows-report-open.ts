@@ -21,3 +21,20 @@ export function windowsReportOpenCommand(
     cwd: system32,
   };
 }
+
+export function reportOpenCommands(
+  target: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  fallback: "gio" | "none",
+): {
+  command: string;
+  args: string[];
+  cwd?: string;
+}[] {
+  if (platform === "win32") return [windowsReportOpenCommand(target, env)];
+  if (platform === "darwin") return [{ command: "open", args: [target] }];
+  const commands = [{ command: "xdg-open", args: [target] }];
+  if (fallback === "gio") commands.push({ command: "gio", args: ["open", target] });
+  return commands;
+}

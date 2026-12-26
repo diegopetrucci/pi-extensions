@@ -19,7 +19,7 @@ import {
   type UsageTimelineTurn,
   type UsageTotals,
 } from "./tokens-analyzer.ts";
-import { windowsReportOpenCommand } from "./windows-report-open.ts";
+import { reportOpenCommands } from "./windows-report-open.ts";
 
 const TOKENS_COMMAND_HELP = "Usage: /tokens";
 const REPORT_FILE_NAME = "tokens-report.html";
@@ -645,17 +645,7 @@ function buildOpenReportCommands(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): OpenCommand[] {
-  switch (platform) {
-    case "win32":
-      return [windowsReportOpenCommand(path, env)];
-    case "darwin":
-      return [{ command: "open", args: [path] }];
-    default:
-      return [
-        { command: "xdg-open", args: [path] },
-        { command: "gio", args: ["open", path] },
-      ];
-  }
+  return reportOpenCommands(path, platform, env, "gio");
 }
 
 function normalizeOpenError(error: unknown): Error {
