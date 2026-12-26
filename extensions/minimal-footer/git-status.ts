@@ -314,7 +314,6 @@ export class GitFooterCache {
   private refreshInFlight: Promise<void> | undefined;
   private statusSnapshot: GitStatusSnapshot | undefined;
   private pullRequestSnapshot: PullRequestSnapshot | undefined;
-  private lastSeenBranch: string | undefined;
 
   constructor(options: GitFooterCacheOptions) {
     this.cwd = options.cwd;
@@ -360,7 +359,6 @@ export class GitFooterCache {
     const previousPullRequestSnapshot = this.pullRequestSnapshot;
     this.statusSnapshot = undefined;
     this.pullRequestSnapshot = undefined;
-    this.lastSeenBranch = undefined;
     this.emitChangeIfSnapshotsChanged(previousStatusSnapshot, previousPullRequestSnapshot);
     return false;
   }
@@ -388,7 +386,6 @@ export class GitFooterCache {
     if (result.kind === "not-a-repo" || result.kind === "unavailable") {
       this.statusSnapshot = undefined;
       this.pullRequestSnapshot = undefined;
-      this.lastSeenBranch = undefined;
       this.emitChangeIfSnapshotsChanged(previousStatusSnapshot, previousPullRequestSnapshot);
       return;
     }
@@ -397,10 +394,10 @@ export class GitFooterCache {
     this.statusSnapshot = status;
 
     const branch = status.detached ? undefined : status.branch;
-    const branchChanged = branch !== this.lastSeenBranch;
+    const branchChanged =
+      branch !== previousStatusSnapshot?.branch || !!previousStatusSnapshot?.detached;
 
     if (branchChanged) this.pullRequestSnapshot = undefined;
-    this.lastSeenBranch = branch;
 
     if (!branch) {
       this.pullRequestSnapshot = undefined;
