@@ -377,27 +377,6 @@ const UNCOMMITTED_PROMPT =
 const LOCAL_CHANGES_REVIEW_INSTRUCTIONS =
   "Also include local working-tree changes (staged, unstaged, and untracked files) from this branch. Use `git status --porcelain`, `git diff`, `git diff --staged`, and `git ls-files --others --exclude-standard` so local fixes are part of this review cycle.";
 
-const BASE_BRANCH_PROMPT_WITH_MERGE_BASE =
-  "Review the code changes against the base branch '{baseBranch}'. The merge base commit for this comparison is {mergeBaseSha}. Run `git diff {mergeBaseSha}` to inspect the changes relative to {baseBranch}. Provide prioritized, actionable findings.";
-
-const BASE_BRANCH_PROMPT_FALLBACK =
-  'Review the code changes against the base branch \'{branch}\'. Start by finding the merge diff between the current branch and {branch}\'s upstream e.g. (`git merge-base HEAD "$(git rev-parse --abbrev-ref "{branch}@{upstream}")"`), then run `git diff` against that SHA to see what changes we would merge into the {branch} branch. Provide prioritized, actionable findings.';
-
-const COMMIT_PROMPT_WITH_TITLE =
-  'Review the code changes introduced by commit {sha} ("{title}"). Provide prioritized, actionable findings.';
-
-const COMMIT_PROMPT =
-  "Review the code changes introduced by commit {sha}. Provide prioritized, actionable findings.";
-
-const PULL_REQUEST_PROMPT =
-  "Review pull request #{prNumber} (\"{title}\") against the base branch '{baseBranch}'. The merge base commit for this comparison is {mergeBaseSha}. Run `git diff {mergeBaseSha}` to inspect the changes that would be merged. Provide prioritized, actionable findings.";
-
-const PULL_REQUEST_PROMPT_FALLBACK =
-  "Review pull request #{prNumber} (\"{title}\") against the base branch '{baseBranch}'. Start by finding the merge base between the current branch and {baseBranch} (e.g., `git merge-base HEAD {baseBranch}`), then run `git diff` against that SHA to see the changes that would be merged. Provide prioritized, actionable findings.";
-
-const FOLDER_REVIEW_PROMPT =
-  "Review the code in the following paths: {paths}. This is a snapshot review (not a diff). Read the files directly in these paths and provide prioritized, actionable findings.";
-
 // Shared by the review rubric and the /end-review summary so the callout list
 // and the "informational, not a fix item" rule cannot drift.
 const HUMAN_REVIEWER_CALLOUTS = `## Human Reviewer Callouts (Non-Blocking)
@@ -824,44 +803,36 @@ async function buildReviewPrompt(
       return UNCOMMITTED_PROMPT;
 
     case "baseBranch": {
-      const mergeBase = await getMergeBase(pi, target.branch);
-      const basePrompt = mergeBase
-        ? BASE_BRANCH_PROMPT_WITH_MERGE_BASE.replace(/{baseBranch}/g, target.branch).replace(
-            /{mergeBaseSha}/g,
-            mergeBase,
-          )
-        : BASE_BRANCH_PROMPT_FALLBACK.replace(/{branch}/g, target.branch);
+      const { branch } = target;
+      const mergeBase = await getMergeBase(pi, branch);
+      const comparison = mergeBase
+        ? `The merge base commit for this comparison is ${mergeBase}. Run \`git diff ${mergeBase}\` to inspect the changes relative to ${branch}.`
+        : `Start by finding the merge diff between the current branch and ${branch}'s upstream e.g. (\`git merge-base HEAD "$(git rev-parse --abbrev-ref "${branch}@{upstream}")"\`), then run \`git diff\` against that SHA to see what changes we would merge into the ${branch} branch.`;
+      const basePrompt = `Review the code changes against the base branch '${branch}'. ${comparison} Provide prioritized, actionable findings.`;
       return includeLocalChanges
         ? `${basePrompt} ${LOCAL_CHANGES_REVIEW_INSTRUCTIONS}`
         : basePrompt;
     }
 
-    case "commit":
-      if (target.title) {
-        return COMMIT_PROMPT_WITH_TITLE.replace("{sha}", target.sha).replace(
-          "{title}",
-          target.title,
-        );
-      }
-      return COMMIT_PROMPT.replace("{sha}", target.sha);
+    case "commit": {
+      const title = target.title ? ` ("${target.title}")` : "";
+      return `Review the code changes introduced by commit ${target.sha}${title}. Provide prioritized, actionable findings.`;
+    }
 
     case "pullRequest": {
-      const mergeBase = await getMergeBase(pi, target.baseBranch);
-      const basePrompt = mergeBase
-        ? PULL_REQUEST_PROMPT.replace(/{prNumber}/g, String(target.prNumber))
-            .replace(/{title}/g, target.title)
-            .replace(/{baseBranch}/g, target.baseBranch)
-            .replace(/{mergeBaseSha}/g, mergeBase)
-        : PULL_REQUEST_PROMPT_FALLBACK.replace(/{prNumber}/g, String(target.prNumber))
-            .replace(/{title}/g, target.title)
-            .replace(/{baseBranch}/g, target.baseBranch);
+      const { prNumber, title, baseBranch } = target;
+      const mergeBase = await getMergeBase(pi, baseBranch);
+      const comparison = mergeBase
+        ? `The merge base commit for this comparison is ${mergeBase}. Run \`git diff ${mergeBase}\` to inspect the changes that would be merged.`
+        : `Start by finding the merge base between the current branch and ${baseBranch} (e.g., \`git merge-base HEAD ${baseBranch}\`), then run \`git diff\` against that SHA to see the changes that would be merged.`;
+      const basePrompt = `Review pull request #${prNumber} ("${title}") against the base branch '${baseBranch}'. ${comparison} Provide prioritized, actionable findings.`;
       return includeLocalChanges
         ? `${basePrompt} ${LOCAL_CHANGES_REVIEW_INSTRUCTIONS}`
         : basePrompt;
     }
 
     case "folder":
-      return FOLDER_REVIEW_PROMPT.replace("{paths}", target.paths.join(", "));
+      return `Review the code in the following paths: ${target.paths.join(", ")}. This is a snapshot review (not a diff). Read the files directly in these paths and provide prioritized, actionable findings.`;
   }
 }
 

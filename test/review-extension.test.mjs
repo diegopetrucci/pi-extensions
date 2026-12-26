@@ -671,6 +671,36 @@ test(
   },
 );
 
+test("review prompts preserve literal replacement tokens and placeholder-like input", async () => {
+  const { buildReviewPrompt } = reviewTestApi;
+  const path = "a$&b/$$/src";
+  const title = "Keep {baseBranch} {mergeBaseSha} $& $$";
+  const sha = "$&{title}";
+  const branch = "release/$&-{mergeBaseSha}";
+  const fallback = createGitPi(async () => ({ code: 1, stdout: "" }));
+  const merged = createGitPi(async () => ({ code: 0, stdout: "abc123" }));
+
+  const folder = await buildReviewPrompt(fallback, { type: "folder", paths: [path] });
+  assert.ok(folder.includes(path));
+  const commit = await buildReviewPrompt(fallback, { type: "commit", sha, title });
+  assert.ok(commit.includes(`commit ${sha} ("${title}")`));
+  const untitled = await buildReviewPrompt(fallback, { type: "commit", sha });
+  assert.ok(untitled.includes(`commit ${sha}.`));
+
+  for (const pi of [merged, fallback]) {
+    const base = await buildReviewPrompt(pi, { type: "baseBranch", branch });
+    assert.ok(base.includes(`base branch '${branch}'`));
+    if (pi === fallback) assert.ok(base.includes(`${branch}@{upstream}`));
+    const pr = await buildReviewPrompt(pi, {
+      type: "pullRequest",
+      prNumber: 12,
+      baseBranch: branch,
+      title,
+    });
+    assert.ok(pr.includes(`#12 ("${title}") against the base branch '${branch}'`));
+  }
+});
+
 test("review scopes the diff requirements to changes and allows existing defects in snapshots", async () => {
   reviewTestApi.resetReviewRuntimeState();
   const harness = createReviewHarness({ execImpl: createCleanGitExec() });
