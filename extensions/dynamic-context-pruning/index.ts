@@ -1,3 +1,4 @@
+import { isObjectLike } from "./object-guards.ts";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -92,9 +93,7 @@ export interface MinimalSessionProjection {
   messages?: MinimalMessage[];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
+const isRecord = isObjectLike;
 
 function isMinimalMessage(value: unknown): value is MinimalMessage {
   return isRecord(value) && typeof value.role === "string" && value.role.length > 0;

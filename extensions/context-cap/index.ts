@@ -1,3 +1,4 @@
+import { isNonArrayRecord } from "./object-guards.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Model, Api } from "@earendil-works/pi-ai";
 
@@ -49,9 +50,7 @@ function modelKey(model: AnyModel): string {
   return `${model.provider}/${model.id}`;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const isRecord = isNonArrayRecord;
 
 function isKnownContextWindow(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;

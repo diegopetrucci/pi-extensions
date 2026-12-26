@@ -16,6 +16,7 @@
     "directory": "extensions/dynamic-context-pruning"
   },
   "files": [
+    "object-guards.ts",
     "index.ts",
     "README.md",
     "CHANGELOG.md",

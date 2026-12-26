@@ -1,3 +1,4 @@
+import { isNonArrayRecord as isRecord } from "./object-guards.js";
 import { scriptJson } from "./inline-script.js";
 import { createWindowResult } from "./window-result.js";
 // Standalone /annotate-git-diff extension.
@@ -32,10 +33,6 @@ import type {
   ReviewWindowMessage,
 } from "./types.js";
 import { createRepoChangeWatcher, type RepoChangeWatcher } from "./watch.js";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isString(value: unknown): value is string {
   return typeof value === "string";

@@ -137,15 +137,17 @@ async function importTsEntryWithStubs(relativePath, stubs, state) {
 
   await mkdir(moduleDir, { recursive: true });
   await writeFile(entryPath, transpiled.outputText);
-  for (const name of ["window-result", "inline-script"]) {
-    const sourcePath = path.join(repoRoot, path.dirname(relativePath), name + ".ts");
+  const replacements = stubs(stateKey);
+  for (const { fileName } of ts.preProcessFile(transpiled.outputText).importedFiles) {
+    if (!fileName.startsWith("./") || Object.hasOwn(replacements, fileName)) continue;
+    const sourcePath = path.join(path.dirname(absolutePath), fileName.replace(/\.js$/, ".ts"));
     const helper = ts.transpileModule(await readFile(sourcePath, "utf8"), {
       compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
     });
-    await writeFile(path.join(moduleDir, name + ".js"), helper.outputText);
+    await writeFile(path.join(moduleDir, fileName), helper.outputText);
   }
 
-  for (const [specifier, content] of Object.entries(stubs(stateKey))) {
+  for (const [specifier, content] of Object.entries(replacements)) {
     const stubPath = path.join(moduleDir, specifier);
     await mkdir(path.dirname(stubPath), { recursive: true });
     await writeFile(stubPath, content);
