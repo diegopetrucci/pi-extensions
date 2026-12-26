@@ -11,6 +11,27 @@ test("a workspace cannot precede a selected root it depends on", () => {
   assert.deepEqual(releaseOrder([root, other]), [other, root]);
 });
 
+test("registry errors distinguish version digits from HTTP statuses", () => {
+  const target =
+    "npm error code ETARGET\nnpm error notarget No matching version found for foo@1.2.500.";
+  assert.equal(isExactNotFound({ code: 1, stderr: target }), true);
+  assert.equal(
+    isExactNotFound({ code: 1, stderr: "npm error code E404\nnpm error 404 foo@401.429.503" }),
+    true,
+  );
+  for (const status of [
+    "500 Internal Server Error",
+    "npm error 401 Unauthorized",
+    "npm ERR! 403 Forbidden",
+    "npm http fetch GET 502 https://registry.example/foo",
+    "HTTP/1.1 503 Service Unavailable",
+    "request failed with status code 429",
+    '{"statusCode": 500}',
+  ]) {
+    assert.equal(isExactNotFound({ code: 1, stderr: target, stdout: status }), false, status);
+  }
+});
+
 test("isExactNotFound accepts exact 404 and ETARGET on stdout or stderr and rejects mixed failures", () => {
   const notFound = "npm error code E404\nnpm error 404 Not Found";
   const target =

@@ -157,5 +157,8 @@ export function isExactNotFound(result) {
     codes.length > 0 &&
     codes.every((code) => code === "ETARGET") &&
     /No matching version found/i.test(output);
-  return (hasOnly404Codes || hasOnlyTargetCodes) && !/\b(?!404\b)[45]\d\d\b/.test(output);
+  // npm diagnostics also include package versions, e.g. foo@1.2.500.
+  const conflictingStatus =
+    /(?:^\s*|\b(?:http(?:\/[\d.]+)?|status(?:\s*code)?|code|error|err!|get|head)["']?[\s:=]+["']?)(?!404\b)[45]\d\d\b(?!\.\d)/im;
+  return (hasOnly404Codes || hasOnlyTargetCodes) && !conflictingStatus.test(output);
 }
