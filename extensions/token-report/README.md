@@ -29,6 +29,7 @@ On macOS/Linux the report file is `0600` in a `0700` directory. On Windows, POSI
 - Compaction and branch-summary usage.
 - Pi-standard `ToolResultMessage.usage`, attributed as nested spend to the tool name. It is the source of truth for tool spend and is shown per tool.
 - Estimated per-tool and MCP payload sizes, and observed tool latency.
+- Source totals sum each tool's estimated argument and result tokens. Named results count toward their source even when the active branch has no matching call. Only recorded calls increase the call count.
 
 If the session is positioned at the root (null leaf) the report shows zero spend; if the active leaf cannot be found in the session it fails closed, analyzing nothing and saying so in the Scope row. Combined totals follow Pi's own per-record accounting on the active branch. Pi's session totals may also include other branches.
 

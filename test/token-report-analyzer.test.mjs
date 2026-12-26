@@ -34,6 +34,56 @@ test("direct MCP tools count toward estimated MCP attribution when the current t
   assert.equal(analysis.tools.bySource[0]?.source.kind, "mcp-direct");
 });
 
+test("a result without a call contributes to its source without inventing a call", () => {
+  const { tools } = analyzeSessionEntries([
+    toolResultEntry("r1", null, "2026-06-15T14:00:00Z", "read", undefined, false, "abcd"),
+  ]);
+
+  assert.equal(tools.totalCalls, 0);
+  assert.equal(tools.totalResults, 1);
+  assert.equal(tools.totalToolApproxTokens, 1);
+  assert.deepEqual(tools.bySource, [
+    { source: tools.byTool[0].source, callCount: 0, approxTokens: 1, tools: ["read"] },
+  ]);
+  assert.equal(tools.bySource[0].source.kind, "built-in");
+});
+
+test("source totals include early results and every tool sharing a source on the active branch", () => {
+  const entries = [
+    toolResultEntry("r1", null, "2026-06-15T14:00:00Z", "read", undefined, false, "abcde"),
+    assistantEntry("a1", "r1", "2026-06-15T14:00:01Z", {
+      content: [{ type: "toolCall", id: "r1-call", name: "read", arguments: {} }],
+    }),
+    toolResultEntry("r2", "a1", "2026-06-15T14:00:02Z", "bash", undefined, true, "oops"),
+    toolResultEntry("r3", "r2", "2026-06-15T14:00:03Z", "bash", undefined, false, "done"),
+    toolResultEntry("r4", "r3", "2026-06-15T14:00:04Z", "exa_search", undefined, false, "hello"),
+    toolResultEntry("sibling", "a1", "2026-06-15T14:00:05Z", "ls", undefined),
+  ];
+  const { tools } = analyzeSessionEntries(entries, { activeLeafId: "r4", toolCatalog });
+
+  // read contributes two result tokens and one argument token. Both bash results add one each.
+  assert.deepEqual(
+    tools.bySource.map(({ source, callCount, approxTokens, tools: names }) => [
+      source.kind,
+      callCount,
+      approxTokens,
+      names,
+    ]),
+    [
+      ["built-in", 1, 5, ["bash", "read"]],
+      ["mcp-direct", 0, 2, ["exa_search"]],
+    ],
+  );
+  assert.equal(tools.mcpCalls, 0);
+  assert.equal(tools.mcpApproxTokens, 2);
+  assert.equal(tools.totalErrors, 1);
+  assert.equal(tools.totalToolApproxTokens, 7);
+  assert.equal(
+    tools.bySource.reduce((sum, group) => sum + group.approxTokens, 0),
+    tools.totalToolApproxTokens,
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Cache-miss detection tests (ported from pi-coding-agent@0.80.6 core/cache-stats)
 // ---------------------------------------------------------------------------
