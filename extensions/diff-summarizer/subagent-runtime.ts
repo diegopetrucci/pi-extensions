@@ -303,3 +303,24 @@ export function isolatedLoaderOptions(
     noContextFiles: true,
   };
 }
+
+// Let MCP close its child connections before disposing the session.
+export async function disposeSubagentSession(
+  session: { extensionRunner?: unknown; dispose(): void } | undefined,
+): Promise<void> {
+  if (!session) return;
+  try {
+    const runner = session.extensionRunner as
+      | {
+          hasHandlers(n: string): boolean;
+          emit(e: { type: string; reason: string }): Promise<unknown>;
+        }
+      | undefined;
+    if (runner?.hasHandlers("session_shutdown")) {
+      await runner.emit({ type: "session_shutdown", reason: "quit" });
+    }
+  } catch {
+    // Shutdown errors must not prevent dispose.
+  }
+  session.dispose();
+}

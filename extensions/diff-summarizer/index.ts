@@ -1,4 +1,5 @@
 import {
+  disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
   createSubagentRun,
@@ -40,27 +41,6 @@ const MAX_TURNS = 8;
 const MAX_RUN_MS = 8 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const DEFAULT_THINKING_LEVEL = "medium";
-
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = (
-      session as unknown as {
-        extensionRunner?: {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        };
-      }
-    ).extensionRunner;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
 
 const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
 const { getBlockedBashReason, buildSafeGitCommand, tokenizeSegment, getExecutableName } =

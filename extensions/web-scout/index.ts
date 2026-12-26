@@ -1,4 +1,5 @@
 import {
+  disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
   createSubagentRun,
@@ -52,27 +53,6 @@ const DEFAULT_FETCH_CHARACTERS = 6_000;
 const MAX_SEARCH_RESULTS = 10;
 const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "web_search", "fetch_url"]);
 const DEFAULT_THINKING_LEVEL = "medium";
-
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = (
-      session as unknown as {
-        extensionRunner?: {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        };
-      }
-    ).extensionRunner;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
 
 const WebScoutParams = Type.Object({
   task: Type.String({

@@ -1,5 +1,6 @@
 import { isModelAvailabilityError } from "./model-errors.ts";
 import {
+  disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
   createSubagentRun,
@@ -88,27 +89,6 @@ type ModelSelectionContext = SelectionContext<PiModel>;
 
 const DEFAULT_CACHE_MODE: CacheMode = "disabled";
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "low";
-
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(
-  session: { extensionRunner?: unknown; dispose(): void } | undefined,
-): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = session.extensionRunner as
-      | {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        }
-      | undefined;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
 
 const PREFERRED_FAST_MODEL_PATTERNS = [
   /\bgpt[-_. ]?5\.5(?:[-_. ].*)?\b(?:mini|nano|fast|lite)\b/,

@@ -1,4 +1,5 @@
 import {
+  disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
   createSubagentRun,
@@ -337,27 +338,6 @@ const SAFE_DIRECT_COMMANDS = new Set([
 
 // Teardowns for children whose prompt outlived the settle window; run on prompt settle or parent shutdown.
 const deferredTeardowns = new Set<() => Promise<void>>();
-
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = (
-      session as unknown as {
-        extensionRunner?: {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        };
-      }
-    ).extensionRunner;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
 
 const READ_ONLY_GIT_SUBCOMMANDS = new Set([
   "blame",
