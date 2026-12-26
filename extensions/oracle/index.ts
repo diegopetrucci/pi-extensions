@@ -365,12 +365,17 @@ function isTransientErrorMessage(message: string): boolean {
 // access-gated tiers). These are NOT transient: the same model keeps failing,
 // so callers should fall back to a different model instead of retrying it.
 const MODEL_AVAILABILITY_ERROR_PATTERN =
-  /\b(?:404|403|not[_ ]?found(?:[_ ]?error)?|model[_ ]?not[_ ]?found(?:[_ ]?error)?|no such model|unknown model|does not exist|is not available|not available|model[_ ]?not[_ ]?available|unsupported model|invalid model|forbidden|access[ _-]?denied|permission[ _-]?denied|not[ _-]?entitled|do(?:es)? not have access)\b/i;
+  /\b(?:404|403|(?:model_)?not_found(?:_error)?|model_not_available|no such model|unknown model|unsupported model|invalid model)\b/i;
+const MODEL_ACCESS_PATTERN =
+  /\b(?:not found|does not exist|not available|unavailable|forbidden|access[ _-]?denied|permission[ _-]?denied|not[ _-]?entitled|do(?:es)? not have access)\b/i;
 
 function isModelAvailabilityError(message: string | undefined): boolean {
   if (!message) return false;
   if (isTransientErrorMessage(message)) return false;
-  return MODEL_AVAILABILITY_ERROR_PATTERN.test(message);
+  return (
+    MODEL_AVAILABILITY_ERROR_PATTERN.test(message) ||
+    (/\bmodel\b/i.test(message) && MODEL_ACCESS_PATTERN.test(message))
+  );
 }
 
 function formatOracleModelError(
@@ -568,7 +573,7 @@ async function runOracle(
   spawnImpl: typeof spawn = spawn,
 ): Promise<
   | { ok: true; output: string; details: OracleDetails }
-  | { ok: false; error: string; details: OracleDetails }
+  | { ok: false; error: string; details: OracleDetails; modelUnavailable?: boolean }
 > {
   const cwd = params.cwd ?? defaultCwd;
   const includeBash = params.includeBash ?? false;
@@ -645,6 +650,8 @@ async function runOracle(
         // Keep only the current message so a tool-only final turn cannot return stale text.
         currentText = "";
         finalOutput = "";
+        lastStopReason = undefined;
+        lastErrorMessage = undefined;
         emit();
         return;
       }
@@ -764,6 +771,7 @@ async function runOracle(
     return {
       ok: false,
       error: formatOracleModelError(lastStopReason, lastErrorMessage),
+      modelUnavailable: lastStopReason === "error" && isModelAvailabilityError(lastErrorMessage),
       details,
     };
   }
@@ -1185,7 +1193,8 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
             });
           }
 
-          const canFallBack = index < attempts.length - 1 && isModelAvailabilityError(result.error);
+          const canFallBack =
+            index < attempts.length - 1 && result.modelUnavailable && !signal?.aborted;
           if (!canFallBack) {
             return finalizeResult({
               content: [{ type: "text", text: result.error }],

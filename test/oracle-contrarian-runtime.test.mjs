@@ -500,6 +500,49 @@ for (const role of ["oracle", "contrarian"]) {
     assert.equal(result.output, "answer");
   });
 
+  for (const [source, message] of [
+    ["stderr", "configuration file not found"],
+    ["stderr", "404 model not found"],
+    ["aborted", "permission denied"],
+    ["aborted", "404 model not found"],
+    ["error", "configuration file not found"],
+    ["error", "permission denied"],
+    ["error", "404 model unavailable after timeout"],
+  ]) {
+    test(`${role} stops after ${source} reports ${message}`, async () => {
+      const utils = await loadRoleTestUtils(role);
+      const register =
+        role === "oracle" ? utils.createOracleExtension : utils.createContrarianExtension;
+      const { spawnImpl, calls } = createSpawnQueue([
+        {
+          start(proc) {
+            if (source === "stderr") {
+              proc.stderr.emit("data", Buffer.from(message));
+              endProcess(proc, { code: 1 });
+            } else {
+              emitJsonLines(proc, [messageEndEvent({ stopReason: source, errorMessage: message })]);
+            }
+          },
+        },
+        { start: (proc) => emitJsonLines(proc, [messageEndEvent({ text: "unexpected retry" })]) },
+      ]);
+      const { pi, tools } = createExtensionHarness();
+      register(pi, { spawnImpl });
+      const result = await tools
+        .get(role)
+        .execute(
+          "call",
+          { task: "inspect", model: "openai/first" },
+          undefined,
+          undefined,
+          createToolContext({ provider: "anthropic", id: "fallback", reasoning: true }),
+        );
+      assert.equal(calls.length, 1);
+      assert.equal(result.details.exitCode, 1);
+      assert.ok(result.content[0].text.includes(message));
+    });
+  }
+
   test(`${role} recovers streamed text from a completed answer after a tool call`, async () => {
     const updates = [];
     const result = await runAssistantTurns(
