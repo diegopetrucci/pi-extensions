@@ -259,6 +259,23 @@ test("invalid callback ports are skipped before registration, valid bounds and o
   assert.match(notifications[0].message, /"bad".*oauth\.callbackPort/);
 });
 
+test("servers with unsupported __proto__ keys never reach registration", async (t) => {
+  const { registered, notifications } = await startWithServers(t, {
+    local: { command: "fixture", env: { ["__proto__"]: "private-value" } },
+    remote: {
+      url: "https://example.invalid",
+      headers: { X: "ok", ["__proto__"]: "private-value" },
+    },
+    good: { command: "fixture", env: { X: "ok" } },
+  });
+  assert.deepEqual(registered, [
+    { name: "good", config: { type: "stdio", command: "fixture", env: { X: "ok" } } },
+  ]);
+  assert.equal(notifications.length, 2);
+  assert.match(notifications[0].message, /"local".*env.*__proto__/);
+  assert.match(notifications[1].message, /"remote".*headers.*__proto__/);
+});
+
 // ---------------------------------------------------------------------------
 // Tests: saved trust store branch (step 2b)
 // ---------------------------------------------------------------------------

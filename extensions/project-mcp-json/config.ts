@@ -466,6 +466,10 @@ function parseStdioEntry(
   }
   const encodedEnv: Record<string, string> = {};
   if (isRecord(rawEnv)) {
+    if (Object.hasOwn(rawEnv, "__proto__")) {
+      warn('env["__proto__"] is not supported; skipping');
+      return null;
+    }
     for (const [k, v] of Object.entries(rawEnv)) {
       if (typeof v !== "string") {
         warn(`env["${sanitizeStringForWarning(k)}"] must be a string; skipping`);
@@ -530,6 +534,10 @@ function parseHttpEntry(
   }
   const encodedHeaders: Record<string, string> = {};
   if (isRecord(rawHeaders)) {
+    if (Object.hasOwn(rawHeaders, "__proto__")) {
+      warn('headers["__proto__"] is not supported; skipping');
+      return null;
+    }
     for (const [k, v] of Object.entries(rawHeaders)) {
       if (typeof v !== "string") {
         warn(`headers["${sanitizeStringForWarning(k)}"] must be a string; skipping`);

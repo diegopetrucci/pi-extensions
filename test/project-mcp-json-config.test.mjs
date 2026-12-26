@@ -578,6 +578,37 @@ for (const [type, transport] of [
 // parseMcpJson — allowlist enforcement
 // ---------------------------------------------------------------------------
 
+test("parseMcpJson: reject exact __proto__ keys in env and headers without leaking values", () => {
+  const unsupported = JSON.parse('{"__proto__":"private-value"}');
+  const allowed = { constructor: "$literal", toString: "text", __PROTO__: "upper" };
+  for (const [field, target] of [
+    ["env", { command: "fixture" }],
+    ["headers", { url: "https://example.invalid" }],
+  ]) {
+    const { servers, warnings } = parseMcpJson(
+      json({
+        sole: { ...target, [field]: unsupported },
+        mixed: { ...target, [field]: { ...allowed, ...unsupported } },
+        good: { ...target, [field]: allowed },
+        empty: { ...target, [field]: {} },
+      }),
+    );
+    assert.deepEqual(
+      servers.map((s) => s.name),
+      ["good", "empty"],
+    );
+    assert.deepEqual(servers[0].config[field], { ...allowed, constructor: "$$literal" });
+    assert.ok(!Object.hasOwn(servers[1].config, field));
+    assert.deepEqual(
+      warnings,
+      ["sole", "mixed"].map(
+        (name) =>
+          `project-mcp-json: server "${name}": ${field}["__proto__"] is not supported; skipping`,
+      ),
+    );
+  }
+});
+
 test("parseMcpJson: auth field causes skip with warning", () => {
   const input = json({ s: { command: "sh", auth: { provider: "github" } } });
   const { servers, warnings } = parseMcpJson(input);
