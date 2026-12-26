@@ -138,6 +138,42 @@ test("repeated calls or results are never paired, previewed, proposed, credited 
   }
 });
 
+test("mismatched and backwards results are never prune targets or proof of duplicates", async (t) => {
+  const [call, result] = tool("x");
+  for (const invalid of [
+    [tool("x", "todo")[0], result],
+    [call, { ...result, toolName: "different" }],
+    [result, call],
+  ]) {
+    const messages = [user(), ...invalid, ...tool("y"), ...age()];
+    const config = dcp.defaultConfig();
+    assert.deepEqual(dcp.findToolCallPairIndices(messages, "x"), {});
+    assert.equal(dcp.estimateDecisionSavings(messages, decision("x")), undefined);
+    assert.deepEqual(dcp.dedupeStrategy.propose({ messages, config }), []);
+    assert.deepEqual(
+      dcp.dedupeStrategy.propose({ messages: [...tool("y"), ...invalid], config }),
+      [],
+    );
+    const branch = [...entries(messages), custom("decision", decision("x"))];
+    const s = await session(t, branch);
+    assert.deepEqual(await s.context(), messages);
+    await s.prune();
+    assert.equal(s.selections[0].length, 2);
+    assert.match(s.selections[0][0], /lookup.*not pruned/);
+    assert.deepEqual(writes(branch), ["decision"]);
+  }
+
+  // Parallel calls may return out of order. Name matching follows tool protections.
+  const [other, otherResult] = tool("y");
+  const parallel = [
+    { ...call, content: [...call.content, ...other.content] },
+    otherResult,
+    { ...result, toolName: " LOOKUP " },
+  ];
+  assert.equal(dcp.collectCompletedToolCallOccurrences(parallel).length, 2);
+  assert.equal(dcp.applyPruneDecision(parallel, decision("x")).applied, true);
+});
+
 test("hidden ID reuse cannot redirect a saved prune or restore, including after a branch switch", async (t) => {
   const saved = decision("x");
   const visible = entries([user(), ...tool("x", "other"), ...age()]);

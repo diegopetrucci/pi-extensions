@@ -671,6 +671,15 @@ export interface ToolCallPairIndices {
   resultIndex?: number;
 }
 
+function sameToolName(call: unknown, result: unknown): boolean {
+  return (
+    typeof call === "string" &&
+    typeof result === "string" &&
+    call.trim().length > 0 &&
+    call.trim().toLowerCase() === result.trim().toLowerCase()
+  );
+}
+
 /**
  * Build a toolCallId -> pair-indices index for every tool call/result found
  * in `messages`, in a single O(n) pass. Callers that need to resolve many
@@ -693,12 +702,20 @@ export function buildToolCallPairIndex(
     blockIndex?: number,
   ) => {
     if (ambiguousIds.has(id)) return;
-    const pair = index.get(id) ?? {};
-    if (pair[side] !== undefined) {
+    const existing = index.get(id);
+    // The only valid second occurrence is a result for the preceding
+    // call of the same name. Otherwise one side could bypass protections.
+    if (
+      existing &&
+      (side !== "resultIndex" ||
+        existing.resultIndex !== undefined ||
+        !sameToolName(resolveToolNameForPair(existing, messages), messages[position].toolName))
+    ) {
       index.delete(id);
       ambiguousIds.add(id);
       return;
     }
+    const pair = existing ?? {};
     pair[side] = position;
     if (blockIndex !== undefined) pair.toolCallBlockIndex = blockIndex;
     index.set(id, pair);
