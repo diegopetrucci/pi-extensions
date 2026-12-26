@@ -68,6 +68,21 @@ async function runReviewCommand(
   return result;
 }
 
+async function runRequiredCommand(
+  pi: ExtensionAPI,
+  repoRoot: string,
+  command: "git" | "bash",
+  args: string[],
+  label = `${command} ${args[0]}`,
+): Promise<string> {
+  const result = await runReviewCommand(pi, repoRoot, command, args, label);
+  if (result.code !== 0) {
+    const detail = result.stderr.trim().slice(0, 1000);
+    throw new Error(`${label} exited with ${result.code}${detail ? `: ${detail}` : ""}`);
+  }
+  return result.stdout;
+}
+
 async function runGitAllowFailure(
   pi: ExtensionAPI,
   repoRoot: string,
@@ -241,7 +256,7 @@ async function getWorkingTreeStatusInfo(
   pi: ExtensionAPI,
   repoRoot: string,
 ): Promise<WorkingTreeStatusInfo> {
-  const output = await runGitAllowFailure(pi, repoRoot, [
+  const output = await runRequiredCommand(pi, repoRoot, "git", [
     "status",
     "--porcelain=1",
     "--untracked-files=all",
@@ -532,7 +547,7 @@ async function getTrackedBranchReviewChanges(
   branchComparisonBase: string,
 ): Promise<ChangedPath[]> {
   return parseNameStatusZ(
-    await runGitAllowFailure(pi, repoRoot, [
+    await runRequiredCommand(pi, repoRoot, "git", [
       "diff",
       "--find-renames",
       "-M",
@@ -567,14 +582,14 @@ async function getWorkingTreeSnapshotChanges(
       ? `git diff --cached --find-renames -M --name-status -z ${shellQuote(baseRevision)} --`
       : "git diff --cached --find-renames -M --name-status -z --root --",
   );
-  const result = await runReviewCommand(
+  const output = await runRequiredCommand(
     pi,
     repoRoot,
     "bash",
     ["-lc", scriptLines.join("\n")],
     "bash (git working-tree snapshot)",
   );
-  return result.code === 0 ? parseNameStatusZ(result.stdout) : [];
+  return parseNameStatusZ(output);
 }
 
 async function getBranchReviewChanges(
@@ -606,7 +621,7 @@ async function listReviewableRepositoryPaths(
   pi: ExtensionAPI,
   repoRoot: string,
 ): Promise<string[]> {
-  const output = await runGitAllowFailure(pi, repoRoot, [
+  const output = await runRequiredCommand(pi, repoRoot, "git", [
     "ls-files",
     "--cached",
     "--others",

@@ -2561,6 +2561,43 @@ test(
       },
     );
 
+    await t.test("shows a failed snapshot until a successful refresh retries it", async () => {
+      const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+      const sha = "__tlh_working_tree__";
+      data.commits = [
+        { sha, shortSha: "WT", subject: "Uncommitted changes", kind: "working-tree" },
+      ];
+      const { elements, sentPayloads, window } = await loadAnnotateGitDiffUiFixture(data);
+      const tree = elements.get("file-tree");
+      elements.get("scope-commits-button").click();
+      const filter = elements.get("sidebar-search-input");
+      filter.value = "app.ts";
+      filter.dispatchEvent({ type: "input" });
+      const request = sentPayloads.find((payload) => payload.type === "request-commit");
+      window.__reviewReceive({
+        type: "commit-error",
+        sha,
+        requestId: request.requestId,
+        message: "Failed to add <nested>",
+      });
+      assert.match(tree.innerHTML, /Failed to add &lt;nested&gt;/);
+      assert.doesNotMatch(elements.get("summary").textContent, /0 file|0 shown/);
+
+      elements.get("refresh-review-button").click();
+      const refresh = sentPayloads.find((payload) => payload.type === "request-review-data");
+      window.__reviewReceive({ type: "review-data", requestId: refresh.requestId, ...data });
+      const retry = sentPayloads.findLast((payload) => payload.type === "request-commit");
+      assert.notEqual(retry.requestId, request.requestId);
+      window.__reviewReceive({
+        type: "commit-data",
+        sha,
+        requestId: retry.requestId,
+        files: data.files,
+      });
+      assert.match(elements.get("summary").textContent, /1 file.*1 shown/);
+      assert.doesNotMatch(tree.innerHTML, /Failed to add/);
+    });
+
     await t.test("shows a T badge for a file type change", async () => {
       const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
       data.files[0].gitDiff.status = "type-changed";

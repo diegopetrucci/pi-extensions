@@ -1247,8 +1247,14 @@ function renderTree() {
   fileTreeEl.innerHTML = "";
   const scopedFiles = getScopedFiles();
   const visibleFiles = getFilteredFiles();
+  const commitError =
+    state.currentScope === "commits" ? state.commitErrors[state.selectedCommitSha] : null;
 
-  if (visibleFiles.length === 0) {
+  if (commitError) {
+    fileTreeEl.innerHTML = `
+      <div role="alert" class="px-3 py-4 text-sm whitespace-pre-wrap break-words text-review-danger">${escapeHtml(commitError)}</div>
+    `;
+  } else if (visibleFiles.length === 0) {
     const message = state.fileFilter.trim()
       ? `No files match <span class="text-review-text">${escapeHtml(state.fileFilter.trim())}</span>.`
       : `No files in <span class="text-review-text">${escapeHtml(scopeLabel(state.currentScope).toLowerCase())}</span>.`;
@@ -1265,10 +1271,12 @@ function renderTree() {
 
   sidebarTitleEl.textContent = scopeLabel(state.currentScope);
   const comments = state.comments.length;
-  const filteredSuffix = state.fileFilter.trim() ? ` • ${visibleFiles.length} shown` : "";
+  const filteredSuffix =
+    !commitError && state.fileFilter.trim() ? ` • ${visibleFiles.length} shown` : "";
   const liveSuffix = isSelectedWorkingTreeCommit() ? " • live working tree" : "";
   const staleSuffix = state.localChangesDetected ? " • local changes detected" : "";
-  summaryEl.textContent = `${scopedFiles.length} file(s) • ${comments} comment(s)${state.overallComment ? " • overall note" : ""}${filteredSuffix}${liveSuffix}${staleSuffix}`;
+  const fileCount = commitError ? "File list unavailable" : `${scopedFiles.length} file(s)`;
+  summaryEl.textContent = `${fileCount} • ${comments} comment(s)${state.overallComment ? " • overall note" : ""}${filteredSuffix}${liveSuffix}${staleSuffix}`;
   updateToggleButtons();
   updateSidebarLayout();
 }
@@ -2105,7 +2113,7 @@ window.__reviewReceive = (message) => {
     state.commitErrors[message.sha] = message.message || "Unknown error";
     delete state.commitRequestIds[message.sha];
     renderCommitList();
-    updateReviewRefreshButton();
+    if (state.currentScope === "commits" && state.selectedCommitSha === message.sha) renderTree();
     return;
   }
 

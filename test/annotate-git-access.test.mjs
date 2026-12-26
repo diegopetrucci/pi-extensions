@@ -326,6 +326,44 @@ function sortedPaths(files) {
   return files.map((file) => file.path).sort((a, b) => a.localeCompare(b));
 }
 
+for (const operation of ["status", "diff", "ls-files"]) {
+  test(`review fails when git ${operation} cannot read the index`, async (t) => {
+    const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-index-"));
+    t.after(() => rm(scratchDir, { recursive: true, force: true }));
+    const { pi, git, repoDir } = await createRepo(scratchDir);
+    git(repoDir, "commit", "--allow-empty", "-m", "base");
+    const failingPi = {
+      exec(command, args, options) {
+        if (command === "git" && args[0] === operation) {
+          return { code: 128, stdout: "partial", stderr: "fatal: cannot read index\n" };
+        }
+        return pi.exec(command, args, options);
+      },
+    };
+    await assert.rejects(getReviewWindowData(failingPi, repoDir), {
+      message: `git ${operation} exited with 128: fatal: cannot read index`,
+    });
+  });
+}
+
+test("a failed temporary git add reports the error in working-tree and branch reviews", async (t) => {
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-snapshot-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  await writeFile(path.join(repoDir, "tracked.txt"), "base\n");
+  git(repoDir, "add", "tracked.txt");
+  git(repoDir, "commit", "-m", "base");
+  git(repoDir, "mv", "tracked.txt", "renamed.txt");
+  const index = git(repoDir, "ls-files", "--stage");
+  const [workingTree] = (await getReviewWindowData(pi, repoDir)).commits;
+
+  git(repoDir, "init", "-b", "main", "nested");
+  const failure = /working-tree snapshot.*nested/s;
+  await assert.rejects(getCommitFiles(pi, repoDir, workingTree.sha), failure);
+  await assert.rejects(getReviewWindowData(pi, repoDir), failure);
+  assert.equal(git(repoDir, "ls-files", "--stage"), index);
+});
+
 const MINIMAL_PNG = Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6260000000020001e221bc330000000049454e44ae426082",
   "hex",
