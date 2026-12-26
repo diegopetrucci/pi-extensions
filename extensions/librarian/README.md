@@ -87,6 +87,8 @@ Override the cache root if needed:
 export PI_LIBRARIAN_CACHE_ROOT="$HOME/Library/Caches/pi-librarian/repos"
 ```
 
+Choose a dedicated directory. If the cache directory is a filesystem root or resolves to one, Librarian disables caching for the call and skips cleanup.
+
 ## Requirements
 
 - GitHub CLI (`gh`) installed and authenticated for private repositories you want to inspect

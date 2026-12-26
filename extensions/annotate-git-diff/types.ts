@@ -61,6 +61,7 @@ export interface DiffReviewComment {
   /** Short commit identifier to render in the prompt (e.g. first 7 chars of SHA). */
   commitShort?: string | null;
   commitKind?: ReviewCommitKind | null;
+  beforeRefresh?: boolean;
   side: CommentSide;
   startLine: number | null;
   endLine: number | null;

@@ -5,7 +5,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
-import { isInside } from "./is-inside.ts";
+import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { readFinalAssistant, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -564,7 +564,15 @@ async function cleanupExpiredCache(
   cacheRoot: string,
 ): Promise<{ deleted: number; errors: string[] }> {
   const now = Date.now();
-  const root = path.resolve(cacheRoot);
+  // Lock and scan the same canonical directory, even for a symlinked cache.
+  const lexical = path.resolve(cacheRoot);
+  if (isFilesystemRoot(lexical)) throw new Error("Librarian cache cannot be a filesystem root.");
+  const root = await fs.realpath(lexical).catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    await fs.mkdir(lexical, { recursive: true });
+    return fs.realpath(lexical);
+  });
+  if (isFilesystemRoot(root)) throw new Error("Librarian cache cannot be a filesystem root.");
   let lock: CleanupLock | undefined;
   let heartbeat: NodeJS.Timeout | undefined;
 
@@ -924,7 +932,11 @@ function getBlockedBashReason(
   if (/`/.test(command) || /\$\(/.test(command))
     return "Librarian bash blocks command substitution.";
 
-  if (!options.cacheEnabled && command.includes(options.cacheRoot)) {
+  if (
+    !options.cacheEnabled &&
+    !isFilesystemRoot(options.cacheRoot) &&
+    command.includes(options.cacheRoot)
+  ) {
     return "Local repo checkout cache is disabled for this Librarian call.";
   }
 
@@ -1027,24 +1039,19 @@ function createLibrarianRuntimeGuardExtension(options: {
       if (event.toolName === "read") {
         const input = event.input as { path?: unknown };
         if (typeof input.path !== "string") return undefined;
-        // Canonicalize allowed roots. A path is allowed if it is inside EITHER
-        // the original root (options.workspace / options.cacheRoot) OR its
-        // realpath'd form. This handles both: a realpath'd file under a
-        // symlinked alias workspace (lexical match on original root) and an
-        // existing file canonicalized beyond the alias (match on real root).
-        const realWorkspace = await fs
-          .realpath(options.workspace)
-          .catch(() => path.resolve(options.workspace));
-        const realCacheRoot = await fs
-          .realpath(options.cacheRoot)
-          .catch(() => path.resolve(options.cacheRoot));
-        function isAllowedPath(p: string): boolean {
-          return (
-            isInside(options.workspace, p) ||
-            isInside(realWorkspace, p) ||
-            (options.cacheEnabled && (isInside(options.cacheRoot, p) || isInside(realCacheRoot, p)))
-          );
+        // A symlinked workspace or cache can be addressed by either spelling.
+        // Neither one may turn a filesystem root into a read grant.
+        const roots = [options.workspace];
+        if (options.cacheEnabled) roots.push(options.cacheRoot);
+        const allowedRoots: string[] = [];
+        for (const root of roots) {
+          const lexical = path.resolve(root);
+          const real = await fs.realpath(lexical).catch(() => undefined);
+          if (!real || isFilesystemRoot(lexical) || isFilesystemRoot(real)) continue;
+          allowedRoots.push(lexical);
+          if (real !== lexical) allowedRoots.push(real);
         }
+        const isAllowedPath = (p: string) => allowedRoots.some((root) => isInside(root, p));
         try {
           const { strict, fallbacks } = toolPathCandidates("read", input.path, options.workspace);
           // Every strict candidate is checked regardless of existence, following symlinks
@@ -1615,7 +1622,6 @@ export default function librarianExtension(pi: ExtensionAPI) {
       let cleanup: { deleted: number; errors: string[] } = { deleted: 0, errors: [] };
       if (cacheDecision.enabled) {
         try {
-          await fs.mkdir(cacheRoot, { recursive: true });
           cleanup = await cleanupExpiredCache(cacheRoot);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);

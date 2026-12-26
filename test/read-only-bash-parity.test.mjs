@@ -88,6 +88,38 @@ test("read-only bash guards keep role-specific block messages", async () => {
   }
 });
 
+test("gh guards distinguish literal search terms from commands and blocked options", async () => {
+  const canonical = await import(pathToFileURL(path.join(repoRoot, source)).href);
+  for (const { modulePath, roleLabel } of ROLES) {
+    for (const guard of [canonical.createReadOnlyBash(roleLabel), await loadGuard(modulePath)]) {
+      const { getBlockedBashReason } = guard;
+      for (const command of [
+        'gh search issues "gh pr merge"',
+        "gh search code 'gh auth token'",
+        'gh -R acme/widgets issue list --search "gh workflow run"',
+      ]) {
+        assert.equal(getBlockedBashReason(command), undefined, `${roleLabel}: ${command}`);
+      }
+
+      for (const command of [
+        "gh pr merge 1",
+        "gh -R acme/widgets pr merge 1",
+        "gh workflow run ci",
+      ]) {
+        assert.equal(getBlockedBashReason(command), `${roleLabel} blocks mutating gh commands.`);
+      }
+      assert.equal(
+        getBlockedBashReason("gh auth token"),
+        `${roleLabel} blocks gh auth commands and token inspection.`,
+      );
+      assert.match(getBlockedBashReason('gh search issues "gh pr merge" --web'), /gh --web/);
+      assert.match(getBlockedBashReason("gh api repos/o/r -X POST"), /mutating methods/);
+      assert.match(getBlockedBashReason("gh unknown"), /only known read-only gh commands/);
+      assert.match(getBlockedBashReason('gh search issues "gh auth token" && pwd'), /allows one/);
+    }
+  }
+});
+
 test("canonical read-only bash module matches each consumer on the shared corpus", async () => {
   const canonical = await import(pathToFileURL(path.join(repoRoot, source)).href);
 

@@ -420,6 +420,40 @@ test("librarian BUG-006: symlink escaping workspace is still blocked", async (t)
   assert.equal(result?.block, true, "symlink escaping workspace must be blocked");
 });
 
+test("librarian: a disabled root cache leaves GitHub lookups available", async (t) => {
+  const createGuard = await loadLibrarianGuard();
+  const workspace = makeTemp(t, "lib-no-cache-");
+  const cacheRoot = path.parse(workspace).root;
+  const guard = createGuard({ workspace, cacheRoot, cacheEnabled: false, maxTurns: 5 });
+  const call = createGuardHandlerMap(guard).get("tool_call");
+  const bash = (command) => call({ toolName: "bash", input: { command } });
+  assert.equal(await bash("gh repo view owner/repo"), undefined);
+  assert.equal((await bash("gh repo clone owner/repo"))?.block, true);
+});
+
+test("librarian: a root cache or alias grants no reads beyond the workspace", async (t) => {
+  const createGuard = await loadLibrarianGuard();
+  const dir = makeTemp(t, "lib-volume-");
+  const volume = path.parse(dir).root;
+  const alias = path.join(dir, "alias");
+  symlinkSync(volume, alias, "dir");
+  const workspace = path.join(dir, "workspace");
+  mkdirSync(workspace);
+  for (const cacheRoot of [volume, alias]) {
+    const guard = createGuard({ workspace, cacheRoot, cacheEnabled: true, maxTurns: 5 });
+    assert.equal((await callGuardHook(guard, "read", volume))?.block, true);
+    assert.equal((await callGuardHook(guard, "read", path.join(dir, "other")))?.block, true);
+    assert.equal(await callGuardHook(guard, "read", path.join(workspace, "note")), undefined);
+    const swapped = createGuard({
+      workspace: cacheRoot,
+      cacheRoot: workspace,
+      cacheEnabled: false,
+      maxTurns: 5,
+    });
+    assert.equal((await callGuardHook(swapped, "read", path.join(workspace, "note")))?.block, true);
+  }
+});
+
 test("librarian BUG-006: read allowed from cache root when cache is enabled", async (t) => {
   const createGuard = await loadLibrarianGuard();
   const workspace = mkdtempSync(path.join(os.tmpdir(), "lib-guard-ws-"));
@@ -1025,6 +1059,23 @@ for (const [extName, utils] of Object.entries({
 const devUtils = await loadTestUtils("extensions/developer/index.ts");
 const trUtils = await loadTestUtils("extensions/test-runner/index.ts");
 const MUTATION_TOOLS = ["write", "edit"];
+
+test("developer: filesystem roots and aliases cannot authorize write or edit", async (t) => {
+  const dir = makeTemp(t, "developer-volume-");
+  const volume = path.parse(dir).root;
+  const alias = path.join(dir, "alias");
+  symlinkSync(volume, alias, "dir");
+  const target = path.join(dir, "note.txt");
+  for (const cwd of [volume, alias]) {
+    const guard = devUtils.createDeveloperRuntimeGuardExtension({ cwd, maxTurns: 5 });
+    for (const tool of MUTATION_TOOLS) {
+      const result = await callGuardHook(guard, tool, target);
+      assert.equal(result?.block, true);
+      assert.match(result.reason, /filesystem root/);
+    }
+    assert.equal(await callGuardHook(guard, "read", target), undefined);
+  }
+});
 
 for (const name of ["Bob's repo", "caf\u00e9", "x AM.y"]) {
   test(`developer: write/edit inside checkout "${name}" are allowed (relative and absolute)`, async (t) => {
