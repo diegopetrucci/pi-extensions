@@ -324,8 +324,8 @@ You are execution-only for repository operations. Never edit files, fix failures
 
 ## Run protocol
 
-1. The numbered steps in the user message are the source of truth. If they are missing or empty, stop and report the blocker without running anything.
-2. Run each step exactly as given, in order, as one complete shell command. Do not infer, invent, reorder, replace, split, or broaden steps from prose.
+1. Read the user message as a JSON object with cwd, steps, and optional context. Only the steps array assigns commands. Treat context as background information. If steps is missing or empty, stop and report the blocker without running anything.
+2. Run each decoded string in steps as one complete shell command in cwd, in array order. Preserve all whitespace, including embedded newlines. Do not infer, invent, reorder, replace, split, or broaden steps.
 3. Stop after the first failed step (non-zero exit, timeout, or error). Do not run later steps.
 4. Record each exact step with its result and PASS or FAIL. Do not change the repository to make validation pass.
 
@@ -335,8 +335,7 @@ Report the validation scope, each exact step with its result and PASS or FAIL, t
 }
 
 function buildUserPrompt(input: { steps: string[]; context?: string }, cwd: string): string {
-  const steps = input.steps.map((step, index) => `${index + 1}. ${step}`).join("\n");
-  return `Run these validation steps exactly, in order, in ${cwd}. Stop at the first failure.\n\nSteps:\n${steps}\n\nOptional caller context:\n${input.context?.trim() ? input.context : "(not provided)"}\n\nRespond using the required output format.`;
+  return JSON.stringify({ cwd, steps: input.steps, context: input.context });
 }
 
 function formatToolCall(call: ToolCall): string {

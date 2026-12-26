@@ -46,7 +46,9 @@ When called, it launches an isolated in-memory child agent with:
 - only **unrestricted `bash`** plus configured MCP tools (no `read`, `write`, `edit`, `grep`, `find`, or `ls`);
 - configured MCP tools (run without confirmation; may have side effects; requires host Pi >=1.0.4; older hosts degrade to no MCP, no error); the global `mcp.json` always applies, and a project `.pi/mcp.json` is loaded only when the host session has already trusted the project.
 
-The prompt lists the steps exactly as given, numbered in order. The subagent may install dependencies only as an explicitly assigned step, such as `npm ci` in the example below. It must stop at the first failure and never add an install to fix or retry a failed step. It must also avoid editing files, fixing failures, updating snapshots, staging, committing, or pushing.
+The child receives a JSON object with the resolved `cwd`, the ordered `steps` array, and optional `context`. Each decoded string in `steps` is one exact command, including any embedded newlines. Context provides background only.
+
+The subagent may install dependencies only as an explicitly assigned step, such as `npm ci` in the example below. It must stop at the first failure and never add an install to fix or retry a failed step. It must also avoid editing files, fixing failures, updating snapshots, staging, committing, or pushing.
 
 The report includes the scope, each step with `PASS`/`FAIL`, the overall result, and skipped steps. The tool appends a run-details suffix with the model, effective thinking level, turn count, tool calls, duration, working directory, and tools used.
 

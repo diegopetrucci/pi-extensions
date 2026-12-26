@@ -66,7 +66,7 @@ test("rejects empty or non-string steps before running anything", async () => {
   const tools = [];
   mod.default({ on() {}, registerTool: (tool) => tools.push(tool) });
   const execute = tools[0].execute;
-  for (const steps of [[], ["npm test", " "], undefined, [1]]) {
+  for (const steps of [[], ["npm test", " "], undefined, [1], ["true", 1], "npm test"]) {
     await assert.rejects(
       execute("id", { steps }, undefined, undefined, { cwd: process.cwd() }),
       /non-empty array of non-empty strings/,
@@ -133,16 +133,7 @@ test("prompts include exact steps in order and TLH rules without supervisor word
 
   const steps = ["npm ci", "npm run typecheck && echo 'a  b'", "node --test test/x.test.mjs"];
   const user = buildUserPrompt({ steps, context: "ctx here" }, "/repo");
-  const positions = steps.map((step, i) => user.indexOf(`${i + 1}. ${step}`));
-  assert.ok(
-    positions.every((p) => p >= 0),
-    "all steps present verbatim and numbered",
-  );
-  assert.deepEqual(
-    [...positions].sort((a, b) => a - b),
-    positions,
-  );
-  assert.match(user, /ctx here/);
+  assert.deepEqual(JSON.parse(user), { steps, context: "ctx here", cwd: "/repo" });
 });
 
 test("thinking defaults to low and is clamped to model capabilities", async () => {
