@@ -159,9 +159,11 @@ export function buildTokensReportHtml(
   const privacyCaveat =
     "This local report omits raw transcript text, raw tool arguments, and raw tool-result payloads by design.";
   const coverageCaveat =
-    coverage.withoutUsage > 0
-      ? `${coverage.withoutUsage} assistant turn${coverage.withoutUsage === 1 ? " was" : "s were"} missing provider usage data, so some totals may be incomplete.`
-      : "All assistant turns on this session had provider usage data recorded.";
+    coverage.assistantMessages === 0
+      ? "No assistant turns were analyzed."
+      : coverage.withoutUsage > 0
+        ? `${coverage.withoutUsage} assistant turn${coverage.withoutUsage === 1 ? " was" : "s were"} missing provider usage data, so some totals may be incomplete.`
+        : "All analyzed assistant turns had provider usage data recorded.";
   const title = analysis.session.sessionName
     ? `Token report • ${analysis.session.sessionName}`
     : "Token report";
@@ -210,14 +212,16 @@ export function buildTokensReportHtml(
           ["Started", analysis.session.startedAt ?? "—"],
           ["Scope", formatScope(analysis.session.scope)],
           [
-            "Entries (analyzed branch)",
+            "Entries analyzed",
             formatInteger(analysis.session.branchEntryCount ?? analysis.session.entryCount),
           ],
           ["Entries (whole session)", formatInteger(analysis.session.entryCount)],
           ["Leaves (whole session)", formatInteger(analysis.session.leafCount)],
           [
             "Assistant turns",
-            `${formatInteger(analysis.session.assistantTurnsOnActiveBranch)} on analyzed branch • ${formatInteger(analysis.session.assistantTurnsOffActiveBranch)} elsewhere in session (not counted)`,
+            analysis.session.scope === "whole-session"
+              ? `${formatInteger(coverage.assistantMessages)} across the whole session`
+              : `${formatInteger(analysis.session.assistantTurnsOnActiveBranch)} on analyzed branch • ${formatInteger(analysis.session.assistantTurnsOffActiveBranch)} elsewhere in session (not counted)`,
           ],
           ["Tool calls", formatInteger(analysis.tools.totalCalls)],
           [
@@ -282,7 +286,7 @@ export function buildTokensReportHtml(
     renderSection(
       "Cache",
       [
-        `<p class="section-note">${escapeHtml("Cache totals include provider-reported cache read/write usage from primary assistant turns, Pi-native cache_warm requests, and tool-result usage on the active branch. The timeline below lists assistant turns only.")}</p>`,
+        `<p class="section-note">${escapeHtml("Cache totals include provider-reported cache read/write usage from primary assistant turns, Pi-native cache_warm requests, and tool-result usage in the analyzed scope. The timeline below lists assistant turns only.")}</p>`,
         renderCacheTotalsTable(analysis, primaryLabel),
         renderCacheTimelineTable(cacheTurns),
       ].join(""),
@@ -364,7 +368,7 @@ function renderUsageTotalsTable(
     usageRow("Combined (native records)", em, analysis.totals.combined),
   ];
   return [
-    `<p class="section-note">${escapeHtml("The primary row is a total: it includes assistant-message usage plus Pi-native cache_warm, other usage entries (by kind), and compaction/branch summary spend. Those non-turn components are provider cost/tokens, not assistant turns or messages; their zero counts keep the primary total reconcilable. Tool-result usage is spend providers reported on tool results (for example LLM calls a tool made internally). Combined = primary + tool-result usage, i.e. Pi-native records on the active branch only.")}</p>`,
+    `<p class="section-note">${escapeHtml("The primary row is a total: it includes assistant-message usage plus Pi-native cache_warm, other usage entries (by kind), and compaction/branch summary spend. Those non-turn components are provider cost/tokens, not assistant turns or messages; their zero counts keep the primary total reconcilable. Tool-result usage is spend providers reported on tool results (for example LLM calls a tool made internally). Combined includes primary and tool-result usage in the analyzed scope.")}</p>`,
     renderTable(
       [
         "Bucket",
@@ -390,7 +394,7 @@ function renderTimelineTable(timeline: UsageTimelineTurn[]): string {
     timeline.map((turn) => [
       String(turn.turnIndex),
       turn.timestamp,
-      turn.activeBranch ? "active" : "off-branch",
+      turn.activeBranch === undefined ? "—" : turn.activeBranch ? "active" : "off-branch",
       turn.modelId ? (turn.provider ? `${turn.provider}/${turn.modelId}` : turn.modelId) : "—",
       `${formatInteger(turn.usage.totalTokens)}${turn.usageReported ? "" : " (missing usage)"}`,
       formatCacheUsage(turn.usage),

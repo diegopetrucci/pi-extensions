@@ -114,7 +114,8 @@ export type UsageTimelineTurn = {
   turnIndex: number;
   entryId: string;
   timestamp: string;
-  activeBranch: boolean;
+  /** Unknown when the caller supplied no active leaf. */
+  activeBranch: boolean | undefined;
   provider?: string;
   modelId?: string;
   stopReason?: string;
@@ -225,9 +226,9 @@ export type SessionUsageAnalysis = {
     sessionId?: string;
     sessionName?: string;
     startedAt?: string;
-    /** Whole-session entry count (all branches); spend totals cover the active branch only. */
+    /** Whole-session entry count across all branches. */
     entryCount: number;
-    /** Entries on the analyzed active branch. */
+    /** Entries in the analyzed scope. */
     branchEntryCount: number;
     leafCount: number;
     activeLeafId?: string | null;
@@ -467,7 +468,7 @@ export function analyzeSessionEntries(
       // Cache-miss detection is primary-session-only.
       cacheMissAnalyzer.record(message, entry.timestamp, turnUsage);
 
-      const activeBranch = true;
+      const activeBranch = scope === "active-branch" ? true : undefined;
       const turn: MutableTurn = {
         turnIndex: timeline.length + 1,
         entryId: entry.id,
@@ -656,7 +657,7 @@ export function analyzeSessionEntries(
     },
     caveats: [
       "Primary token and cost totals use provider-reported assistant usage plus session usage entries (cache_warm and other kinds) and compaction/branch-summary spend; usage entries are not assistant messages or turns.",
-      "Totals use only Pi-native records on the active branch (assistant usage, usage entries, compaction/branch-summary usage, ToolResultMessage.usage). Sibling branches are excluded. Tokens are input + output + cacheRead + cacheWrite; assistant spend is grouped by responseModel ?? model.",
+      "Totals use Pi-native records in the analyzed scope (assistant usage, usage entries, compaction/branch-summary usage, ToolResultMessage.usage). Tokens are input + output + cacheRead + cacheWrite. Assistant spend is grouped by responseModel ?? model.",
       "Tool, MCP, and source attribution are estimates derived from tool names and the current tool catalog.",
       "Tool I/O token counts are estimated from payload size (~4 chars/token), are not provider-reported, and reflect model-visible tool arguments and result content rather than turn-level token attribution.",
       "Nested spend (LLM calls made inside tools) appears only where Pi attached usage to the tool result; it is shown per tool and is not attributed to individual agents.",
