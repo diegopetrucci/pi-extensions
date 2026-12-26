@@ -18,18 +18,18 @@ function compareVersions(a, b) {
 
 /** Returns a list of style problems for a public GitHub release body. */
 export function checkReleaseBodyStyle(rawBody) {
+  // Ignore markers inside comments before excluding fenced examples from headings.
   const body = stripHtmlComments(rawBody);
   const problems = [];
-  const headings = [];
-  let inFence = false;
-  for (const line of body.split("\n")) {
-    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
-    else if (!inFence && /^#{1,6}\s/.test(line)) headings.push(line.trimEnd());
-  }
+  const headings = stripHtmlComments(body, { omitFences: true })
+    .split("\n")
+    .filter((line) => /^#{1,6}\s/.test(line))
+    .map((line) => line.trimEnd());
   if (headings.some((h) => /^#\s/.test(h))) problems.push("contains an H1 heading");
   if (headings.some((h) => /^#{1,6}\s+Included docs\s*$/i.test(h))) {
     problems.push("contains an 'Included docs' heading");
   }
+  // A leading code sample still fails the summary prose requirement.
   const first = body.split("\n").find((line) => line.trim() !== "");
   if (first === undefined || /^(#|[-*+>]|\d+\.|```|~~~|\|)/.test(first.trim())) {
     problems.push("first non-empty line is not summary prose");
@@ -51,6 +51,27 @@ const goodBody =
 
 test("checker accepts a well-formed release body", () => {
   assert.deepEqual(checkReleaseBodyStyle(goodBody), []);
+  assert.deepEqual(checkReleaseBodyStyle(`<!--\n~~~\n-->\n${goodBody}`), []);
+});
+
+test("only matching fences of sufficient length expose subsequent headings", () => {
+  for (const [open, literal, close] of [
+    ["~~~md", "```", "~~~"],
+    ["````md", "```", "`````"],
+    ["~~~", "~~~more", "   ~~~"],
+  ]) {
+    const example = [open, literal, "# Sample", "## Included docs", "## Packages", close].join(
+      "\n",
+    );
+    assert.deepEqual(checkReleaseBodyStyle(`${goodBody}\n${example}\n`), []);
+    const missing = goodBody.replace("## Packages", example);
+    assert.deepEqual(checkReleaseBodyStyle(missing), [
+      "missing or out-of-order section ## Packages",
+    ]);
+    assert.deepEqual(checkReleaseBodyStyle(`${example}\n${goodBody}`), [
+      "first non-empty line is not summary prose",
+    ]);
+  }
 });
 
 test("checker rejects bad release bodies", () => {

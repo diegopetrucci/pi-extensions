@@ -65,7 +65,7 @@ export function loginFromNoreplyEmail(email) {
 const escapeOpener = (text) => text.replaceAll("<!--", "&lt;!--");
 
 /** Escapes "<!--" inside fenced code blocks and inline code spans so literal markers survive. */
-function neutralizeCodeOpeners(text) {
+function neutralizeCodeOpeners(text, omitFences) {
   const out = [];
   let prose = [];
   let fence;
@@ -78,7 +78,7 @@ function neutralizeCodeOpeners(text) {
   };
   for (const line of text.split("\n")) {
     if (fence) {
-      out.push(escapeOpener(line));
+      if (!omitFences) out.push(escapeOpener(line));
       const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
       if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = undefined;
       continue;
@@ -87,7 +87,7 @@ function neutralizeCodeOpeners(text) {
     if (open) {
       flushProse();
       fence = { char: open[1][0], length: open[1].length };
-      out.push(escapeOpener(line));
+      if (!omitFences) out.push(escapeOpener(line));
     } else prose.push(line);
   }
   flushProse();
@@ -95,9 +95,9 @@ function neutralizeCodeOpeners(text) {
 }
 
 /** Strips HTML comments (keeping literal markers in code); the result never contains "<!--". */
-export function stripHtmlComments(text) {
+export function stripHtmlComments(text, { omitFences = false } = {}) {
   let previous;
-  let result = neutralizeCodeOpeners(text);
+  let result = neutralizeCodeOpeners(text, omitFences);
   do {
     previous = result;
     result = result.replace(/<!--[\s\S]*?-->/g, "");
