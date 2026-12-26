@@ -165,7 +165,7 @@ async function shouldSkipForIdleThreshold(idleSeconds: number | null): Promise<b
 
 function formatTemplate(template: string, cwd: string): string {
   const project = basename(cwd || process.cwd());
-  return template.replaceAll("{project}", project).replaceAll("{cwd}", cwd);
+  return template.replace(/\{(project|cwd)\}/g, (_, key) => (key === "project" ? project : cwd));
 }
 
 function extractTextContent(content: unknown): string {
