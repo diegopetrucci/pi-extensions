@@ -581,3 +581,35 @@ test("context-cap tolerates registry failures, reports no-model status, and skip
   assert.equal(selectedModel.contextWindow, 350_000);
   assert.deepEqual(modelSelectStatuses, []);
 });
+
+test("context-cap selection and enable report the live shared window in either release order", async () => {
+  const register = await loadExtension("extensions/context-cap/index.ts");
+  for (const live of [175_000, 350_000, 425_000]) {
+    for (const order of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      const holders = [createContextCapHarness(), createContextCapHarness()];
+      for (const holder of holders) register(holder.pi);
+      const model = { provider: "anthropic", id: "shared", contextWindow: 500_000 };
+      const a = createContextCapContext({ model });
+      const b = createContextCapContext({ model });
+      await getHandler(holders[0], "session_start")({}, a.ctx);
+      if (live !== 350_000) model.contextWindow = live;
+      await getHandler(holders[1], "model_select")({ model }, b.ctx);
+      const window = live / 1000 + "k";
+      assert.equal(b.statuses.at(-1).value, "ctx cap " + window + "/500k");
+      const command = getCommand(holders[1], "context-cap");
+      await command.handler("status", b.ctx);
+      assert.ok(b.notifications.at(-1).message.includes(window + "/500k effective/original"));
+      await command.handler("on", b.ctx);
+      assert.equal(b.statuses.at(-1).value, "ctx cap " + window);
+      assert.equal(model.contextWindow, live);
+      const contexts = [a.ctx, b.ctx];
+      await getHandler(holders[order[0]], "session_shutdown")({}, contexts[order[0]]);
+      assert.equal(model.contextWindow, live);
+      await getHandler(holders[order[1]], "session_shutdown")({}, contexts[order[1]]);
+      assert.equal(model.contextWindow, live === 350_000 ? 500_000 : live);
+    }
+  }
+});
