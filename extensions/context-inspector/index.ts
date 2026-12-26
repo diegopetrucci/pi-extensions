@@ -1069,7 +1069,7 @@ function finalizeDataset(
     byCategory.set(segment.category, current);
   }
   if (providerDeltaTokens > 0) {
-    byCategory.set("providerDelta", { tokens: providerDeltaTokens, segments: 1 });
+    byCategory.set("providerDelta", { tokens: providerDeltaTokens, segments: 0 });
   }
 
   const categories = (Object.keys(CATEGORY_META) as CategoryId[])
@@ -1652,7 +1652,8 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		$('donut-caption').textContent = ds.id === 'current' ? 'current context' : 'estimated tokens';
 		const legend = $('legend'); legend.replaceChildren();
 		for (const c of cats) {
-			legend.append(el('button', { class: 'legend-item', value: c.id, onclick: () => setCategory(c.id) }, [
+			const action = c.segments ? { value: c.id, onclick: () => setCategory(c.id) } : {};
+			legend.append(el(c.segments ? 'button' : 'div', { class: 'legend-item', ...action }, [
 				el('span', { class: 'swatch', style: 'background:' + c.color + '; color:' + c.color }),
 				el('span', {}, [el('span', { class: 'legend-label', text: c.label }), el('span', { class: 'legend-desc', text: c.description })]),
 				el('span', { class: 'legend-value', text: fmt(c.displayTokens) + ' · ' + pct(c.percent) }),
@@ -1695,8 +1696,9 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		const select = $('category-filter');
 		const selected = select.value;
 		select.replaceChildren(el('option', { value: '', text: 'All categories' }));
-		for (const c of ds.stats.categories) select.append(el('option', { value: c.id, text: c.label }));
-		select.value = selected && ds.stats.categories.some(c => c.id === selected) ? selected : '';
+		const available = ds.stats.categories.filter(c => c.segments > 0);
+		for (const c of available) select.append(el('option', { value: c.id, text: c.label }));
+		select.value = selected && available.some(c => c.id === selected) ? selected : '';
 		state.category = select.value;
 	}
 	function segmentMatches(segment) {

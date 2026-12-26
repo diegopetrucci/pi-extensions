@@ -1071,3 +1071,24 @@ test("legend selection follows clicks, category changes, dataset changes and cle
   get("dataset-full").click();
   assert.deepEqual(active(), []);
 });
+
+test("provider delta stays in the chart without offering an empty drilldown", () => {
+  const data = buildReportData(
+    createPi(),
+    createContext({ branchEntries: [userEntry("abcd")], usage: { tokens: 10 } }),
+    {},
+  );
+  const get = renderReport(data);
+  const [delta, user] = get("legend").children;
+  assert.equal(delta.tag, "div");
+  assert.equal(delta.click, undefined);
+  assert.match(delta.children[2].textContent, /90\.0%/);
+  assert.equal(
+    get("category-filter").children.some((option) => option.value === "providerDelta"),
+    false,
+  );
+  assert.equal(data.datasets.current.stats.categories[0].segments, 0);
+  assert.equal(user.tag, "button");
+  user.click();
+  assert.equal(get("category-filter").value, user.value);
+});
