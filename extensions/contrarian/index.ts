@@ -15,6 +15,9 @@ import {
   type ThinkingLevel,
   type ThinkingLevelMap,
   THINKING_LEVELS,
+  readModelDefaults,
+  serializeModelDefaults,
+  unsavedPreferenceWarning,
   parseThinkingLevel,
   parseModelPreference,
   withThinking,
@@ -300,13 +303,7 @@ async function readContrarianPreferences(): Promise<ContrarianPreferences> {
         throw new Error(`Invalid ${key}.`);
     }
     return {
-      model:
-        parseModelPreference(parsed.model).model ?? parseModelPreference(parsed.defaultModel).model,
-      thinkingLevel:
-        parseThinkingLevel(parsed.thinkingLevel) ??
-        parseThinkingLevel(parsed.defaultThinkingLevel) ??
-        parseModelPreference(parsed.model).thinkingLevel ??
-        parseModelPreference(parsed.defaultModel).thinkingLevel,
+      ...readModelDefaults(parsed),
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
@@ -317,9 +314,7 @@ async function readContrarianPreferences(): Promise<ContrarianPreferences> {
 async function writeContrarianPreferences(preferences: ContrarianPreferences): Promise<void> {
   const configPath = getContrarianConfigPath();
   const config = {
-    ...(preferences.model ? { model: preferences.model } : {}),
-    ...(preferences.thinkingLevel ? { thinkingLevel: preferences.thinkingLevel } : {}),
-    updatedAt: new Date().toISOString(),
+    ...serializeModelDefaults(preferences),
   };
   await fs.mkdir(path.dirname(configPath), { recursive: true });
   await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
@@ -914,7 +909,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
           return undefined;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          return `Preference changed for this process, but could not save ${configPath}: ${message}`;
+          return unsavedPreferenceWarning(configPath, message);
         }
       };
 

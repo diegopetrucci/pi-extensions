@@ -11,6 +11,9 @@ import {
   type ThinkingLevel,
   type ThinkingLevelMap,
   THINKING_LEVELS,
+  readModelDefaults,
+  serializeModelDefaults,
+  unsavedPreferenceWarning,
   parseThinkingLevel,
   clampThinkingLevel as resolveThinkingLevel,
   parseModelPreference as splitModelPreference,
@@ -704,6 +707,7 @@ async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
       thinkingLevel?: unknown;
       defaultThinkingLevel?: unknown;
     };
+    const defaults = readModelDefaults(parsed, parseModelPreference);
     return {
       cacheMode:
         parseCacheMode(parsed.cacheMode) ??
@@ -711,14 +715,8 @@ async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
         parseCacheMode(parsed.cacheEnabled) ??
         parseCacheMode(parsed.cache?.enabled) ??
         DEFAULT_CACHE_MODE,
-      model:
-        parseModelPreference(parsed.model).model ?? parseModelPreference(parsed.defaultModel).model,
-      thinkingLevel:
-        parseThinkingLevel(parsed.thinkingLevel) ??
-        parseThinkingLevel(parsed.defaultThinkingLevel) ??
-        parseModelPreference(parsed.model).thinkingLevel ??
-        parseModelPreference(parsed.defaultModel).thinkingLevel ??
-        DEFAULT_THINKING_LEVEL,
+      model: defaults.model,
+      thinkingLevel: defaults.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
     };
   } catch (error) {
     return {
@@ -734,9 +732,7 @@ async function writeLibrarianPreferences(preferences: LibrarianPreferences): Pro
   const config = {
     cacheMode: preferences.cacheMode,
     cacheEnabled: preferences.cacheMode === "enabled",
-    ...(preferences.model ? { model: preferences.model } : {}),
-    thinkingLevel: preferences.thinkingLevel,
-    updatedAt: new Date().toISOString(),
+    ...serializeModelDefaults(preferences),
   };
 
   await fs.mkdir(path.dirname(configPath), { recursive: true });
@@ -1393,7 +1389,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
       return undefined;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return `Preference changed for this process, but could not save ${getCacheConfigPath()}: ${message}`;
+      return unsavedPreferenceWarning(getCacheConfigPath(), message);
     }
   };
 
