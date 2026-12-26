@@ -8,6 +8,7 @@ import {
   type ExtensionAPI,
   type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
+import { normalizeSessionProjection } from "./session-projection.ts";
 
 import {
   IMAGE_TOKEN_ESTIMATE,
@@ -861,20 +862,6 @@ function collectCurrentContextEntries(branchEntries: MinimalEntry[]): MinimalEnt
   return result;
 }
 
-function isProjectionSourceEntry(value: unknown): value is MinimalEntry {
-  return (
-    isRecord(value) &&
-    typeof value.type === "string" &&
-    value.type.length > 0 &&
-    typeof value.id === "string" &&
-    value.id.length > 0
-  );
-}
-
-function isProjectionMessage(value: unknown): value is MinimalMessage {
-  return isRecord(value) && typeof value.role === "string" && value.role.length > 0;
-}
-
 function resolveSessionProjection(
   ctx: ExtensionCommandContext,
 ): MinimalSessionProjection | undefined {
@@ -885,32 +872,7 @@ function resolveSessionProjection(
   if (typeof buildProjection !== "function") return undefined;
 
   const projection = safeCall(() => buildProjection.call(sessionManager));
-  if (!isRecord(projection) || !Array.isArray(projection.entries)) return undefined;
-
-  const entries: MinimalProjectionEntry[] = [];
-  for (const candidate of projection.entries) {
-    if (
-      !isRecord(candidate) ||
-      !isProjectionSourceEntry(candidate.sourceEntry) ||
-      !Array.isArray(candidate.messages)
-    )
-      return undefined;
-    if (!candidate.messages.every(isProjectionMessage)) return undefined;
-    entries.push({
-      sourceEntry: candidate.sourceEntry,
-      messages: candidate.messages,
-    });
-  }
-  // `entries` is the provenance-bearing canonical projection. Keep validating
-  // the optional flattened field for compatibility, but derive the list used by
-  // the report from entries so a stale/invented flattened list cannot reintroduce
-  // omitted history or nested metadata as transcript messages.
-  if (
-    "messages" in projection &&
-    (!Array.isArray(projection.messages) || !projection.messages.every(isProjectionMessage))
-  )
-    return undefined;
-  return { entries };
+  return normalizeSessionProjection(projection) as MinimalSessionProjection | undefined;
 }
 
 function resolveCurrentContextEntries(

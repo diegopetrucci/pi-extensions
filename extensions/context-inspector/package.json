@@ -19,6 +19,7 @@
     "index.ts",
     "windows-report-open.ts",
     "token-estimate.ts",
+    "session-projection.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

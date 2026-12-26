@@ -152,6 +152,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/session-branch.ts`,
     }),
   ),
+  ...["context-inspector", "dynamic-context-pruning"].map((role) =>
+    Object.freeze({
+      source: "shared/session-projection/session-projection.ts",
+      destination: `extensions/${role}/session-projection.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/read-only-bash/read-only-bash.ts",
     destination: "extensions/code-reviewer/read-only-bash.ts",
