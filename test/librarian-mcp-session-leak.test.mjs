@@ -198,7 +198,7 @@ async function createRunFixture(t, cacheEnabled = true) {
     modelRegistry: { getAvailable: () => [model] },
   };
 
-  function run({ prompt, shutdown, signal, onUpdate, currentModel } = {}) {
+  function run({ prompt, shutdown, signal, onUpdate, currentModel, params = {} } = {}) {
     sessionMock.setCreateAgentSession((options) => {
       const messages = [];
       const agent = {};
@@ -228,13 +228,51 @@ async function createRunFixture(t, cacheEnabled = true) {
         },
       };
     });
-    return tools.get("librarian").execute("fixture", { query: "sample" }, signal, onUpdate, {
-      ...ctx,
-      model: currentModel,
-    });
+    return tools
+      .get("librarian")
+      .execute("fixture", { query: "sample", ...params }, signal, onUpdate, {
+        ...ctx,
+        model: currentModel,
+      });
   }
-  return { root, cacheRoot, lock: path.join(cacheRoot, ".cleanup.lock"), run, handlers };
+  return { root, cacheRoot, lock: path.join(cacheRoot, ".cleanup.lock"), run, handlers, ctx };
 }
+
+test("librarian explicit auto bypasses an out-of-scope saved model only for this call", async (t) => {
+  const { root, run, handlers, ctx } = await createRunFixture(t, false);
+  const saved = { provider: "test", id: "saved", reasoning: true };
+  const scoped = { provider: "test", id: "scoped", reasoning: true };
+  ctx.modelRegistry.getAvailable = () => [saved, scoped];
+  ctx.scopedModels = [{ model: scoped }];
+  await writeFile(
+    path.join(root, "agent/extensions/librarian.json"),
+    JSON.stringify({ model: "test/saved", thinkingLevel: "high" }),
+  );
+  await handlers.get("session_start")();
+
+  const attempts = [];
+  for (const params of [
+    { model: "auto" },
+    { model: " AUTO:medium " },
+    { model: "auto:low", thinkingLevel: "medium" },
+    {},
+  ]) {
+    const result = await run({
+      params,
+      prompt({ model, thinkingLevel }) {
+        attempts.push([model.id, thinkingLevel]);
+      },
+    });
+    assert.equal(result.details.status, "done");
+  }
+  assert.deepEqual(attempts, [
+    ["scoped", "high"],
+    ["scoped", "medium"],
+    ["scoped", "medium"],
+    ["saved", "high"],
+  ]);
+  await handlers.get("session_shutdown")();
+});
 
 test("librarian keeps the count and history together when a model throws after making calls", async (t) => {
   const { run } = await createRunFixture(t, false);

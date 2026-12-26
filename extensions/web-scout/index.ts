@@ -109,6 +109,12 @@ function buildExaUrl(apiKey: string | undefined): string {
   return `${EXA_MCP_URL}?exaApiKey=${encodeURIComponent(apiKey)}`;
 }
 
+const EXA_REQUEST_ID = 1;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** Parses either a plain JSON-RPC body or an SSE stream with `data:` lines. */
 function parseExaResponseBody(body: string): unknown {
   const trimmed = body.trim();
@@ -134,9 +140,10 @@ function parseExaResponseBody(body: string): unknown {
       // ignore non-JSON events
     }
   }
-  const last = messages[messages.length - 1];
-  if (last === undefined) throw new ExaError("Exa returned an unparseable response.");
-  return last;
+  if (!messages.length) throw new ExaError("Exa returned an unparseable response.");
+  return messages.find(
+    (message) => isRecord(message) && message.id === EXA_REQUEST_ID && !("method" in message),
+  );
 }
 
 async function callExaTool(
@@ -154,6 +161,7 @@ async function callExaTool(
   const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? EXA_REQUEST_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
   let response: Response;
+  let body: string;
   try {
     response = await fetchImpl(buildExaUrl(apiKey), {
       method: "POST",
@@ -163,14 +171,15 @@ async function callExaTool(
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
-        id: 1,
+        id: EXA_REQUEST_ID,
         method: "tools/call",
         params: { name, arguments: args },
       }),
       signal,
     });
+    body = response.status === 429 ? "" : await response.text();
   } catch (error) {
-    if (options.signal?.aborted) throw error;
+    if (options.signal?.aborted) throw options.signal.reason;
     if (timeoutSignal.aborted)
       throw new ExaError(
         `Exa request timed out after ${Math.round((options.timeoutMs ?? EXA_REQUEST_TIMEOUT_MS) / 1000)} seconds.`,
@@ -182,30 +191,44 @@ async function callExaTool(
     throw new ExaError(
       "Exa rate limit reached (HTTP 429). Wait before retrying; setting EXA_API_KEY raises limits.",
     );
-  const body = await response.text().catch(() => "");
   if (!response.ok)
     throw new ExaError(
       `Exa request failed with HTTP ${response.status}: ${truncateText(redactSecret(body, apiKey), 500)}`,
     );
-  const parsed = parseExaResponseBody(body) as {
-    result?: {
-      content?: Array<{ type?: string; text?: string }>;
-      isError?: boolean;
-    };
-    error?: { message?: string; code?: number };
-  };
-  if (parsed.error) {
-    const message = redactSecret(String(parsed.error.message ?? "unknown error"), apiKey);
+  const parsed = parseExaResponseBody(body);
+  const invalid = new ExaError("Exa returned an invalid or mismatched response.");
+  if (
+    !isRecord(parsed) ||
+    parsed.jsonrpc !== "2.0" ||
+    parsed.id !== EXA_REQUEST_ID ||
+    "method" in parsed
+  )
+    throw invalid;
+  if ("error" in parsed) {
+    if ("result" in parsed || !isRecord(parsed.error) || typeof parsed.error.message !== "string")
+      throw invalid;
+    const message = redactSecret(parsed.error.message, apiKey);
     if (/rate.?limit|too many requests/i.test(message))
       throw new ExaError(`Exa rate limit reached: ${message}`);
     throw new ExaError(`Exa error: ${message}`);
   }
-  const text = (parsed.result?.content ?? [])
-    .filter((part) => part?.type === "text" && typeof part.text === "string")
-    .map((part) => part.text)
-    .join("\n")
-    .trim();
-  if (parsed.result?.isError) {
+  const { result } = parsed;
+  if (
+    !isRecord(result) ||
+    !Array.isArray(result.content) ||
+    ("isError" in result && typeof result.isError !== "boolean")
+  )
+    throw invalid;
+  const parts: string[] = [];
+  for (const part of result.content) {
+    if (!isRecord(part) || typeof part.type !== "string") throw invalid;
+    if (part.type !== "text") continue;
+    if (typeof part.text !== "string") throw invalid;
+    parts.push(part.text);
+  }
+  if (result.content.length && !parts.length) throw invalid;
+  const text = parts.join("\n").trim();
+  if (result.isError) {
     if (/rate.?limit|too many requests|\b429\b/i.test(text))
       throw new ExaError(
         `Exa rate limit reached: ${truncateText(redactSecret(text, apiKey), 500)}`,
@@ -228,6 +251,11 @@ function assertHttpUrl(value: unknown): string {
   if (url.protocol !== "http:" && url.protocol !== "https:")
     throw new ExaError(`fetch_url only accepts http(s) URLs; got ${url.protocol}`);
   return url.toString();
+}
+
+function boundedLimit(value: number | undefined, fallback: number, max: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(1, Math.floor(value)));
 }
 
 const WebSearchParams = Type.Object({
@@ -269,7 +297,11 @@ function createWebScoutCustomTools(
       fetchImpl: options.fetchImpl,
       apiKey: getExaApiKey(options.env),
     });
-    return { content: [{ type: "text" as const, text }], details: undefined };
+    const retrievedAt = new Date().toISOString();
+    return {
+      content: [{ type: "text" as const, text: `Retrieved at ${retrievedAt}\n\n${text}` }],
+      details: undefined,
+    };
   };
   const search = defineTool({
     name: "web_search",
@@ -281,8 +313,7 @@ function createWebScoutCustomTools(
       const query = String(params.query ?? "").trim();
       if (!query) throw new ExaError("web_search requires a non-empty query.");
       const objective = String(params.objective ?? "").trim() || query;
-      const requested = typeof params.numResults === "number" ? params.numResults : 5;
-      const numResults = Math.min(MAX_SEARCH_RESULTS, Math.max(1, Math.floor(requested) || 5));
+      const numResults = boundedLimit(params.numResults, 5, MAX_SEARCH_RESULTS);
       return run(
         "web_search_exa",
         {
@@ -302,11 +333,10 @@ function createWebScoutCustomTools(
     parameters: FetchUrlParams,
     async execute(_id, params, signal) {
       const url = assertHttpUrl(params.url);
-      const requested =
-        typeof params.maxCharacters === "number" ? params.maxCharacters : DEFAULT_FETCH_CHARACTERS;
-      const maxCharacters = Math.min(
+      const maxCharacters = boundedLimit(
+        params.maxCharacters,
+        DEFAULT_FETCH_CHARACTERS,
         MAX_FETCH_CHARACTERS,
-        Math.max(1, Math.floor(requested) || DEFAULT_FETCH_CHARACTERS),
       );
       return run("web_fetch_exa", { urls: [url], maxCharacters }, signal);
     },
@@ -530,7 +560,7 @@ Stay tightly scoped to the caller's stated research question. Do not broaden int
 
 ## Citation discipline
 
-Every factual claim must be tied to a URL, a UTC retrieval timestamp, and a verbatim quote of <= 25 words from the source. Flag any source whose publication date is older than 12 months at the time of retrieval.
+Every factual claim must be tied to a URL, a UTC retrieval timestamp, and a verbatim quote of <= 25 words from the source. Use the leading "Retrieved at" timestamp supplied by web_search or fetch_url for that retrieval. Flag any source whose publication date is older than 12 months at the time of retrieval.
 
 ## No fabrication
 
@@ -566,7 +596,7 @@ Return a concise markdown report:
 ## Research target and scope
 
 ## Key findings
-- Each finding with citation (URL, UTC retrieval date, <= 25-word verbatim quote).
+- Each finding with citation (URL, UTC retrieval timestamp, <= 25-word verbatim quote).
 
 ## Limitations
 - Access problems, stale sources, or unverifiable claims.
