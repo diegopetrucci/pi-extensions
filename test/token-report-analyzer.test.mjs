@@ -1296,3 +1296,18 @@ test("cache misses distinguish model switches with identical slash-separated lab
   ]);
   assert.equal(result.cacheMisses.worst[0].modelChanged, true);
 });
+
+test("native MCP names identify direct calls in logs without source metadata", async () => {
+  const { getMcpToolKind } = await import("../extensions/token-report/mcp-tools.ts");
+  const name = "mcp__test__tool";
+  const { tools } = analyzeSessionEntries([
+    assistantEntry("a", null, "2026-06-15T14:00:00Z", {
+      content: [{ type: "toolCall", id: "t", name, arguments: {} }],
+    }),
+  ]);
+  assert.equal(tools.mcpCalls, 1);
+  assert.equal(tools.bySource[0].source.kind, "mcp-direct");
+  assert.equal(getMcpToolKind(name, { sourceInfo: { source: "/projects/mcp/other" } }), undefined);
+  for (const other of ["mcp__", "my_mcp__tool", "mcpish"])
+    assert.equal(getMcpToolKind(other), undefined);
+});

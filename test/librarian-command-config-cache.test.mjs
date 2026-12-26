@@ -1179,3 +1179,33 @@ test("librarian closes a failed lock setup and never removes an unidentified or 
     }
   }
 });
+
+test("partial usage falls back to components without claiming a provider cost", async () => {
+  const { createEmptyUsage, addSessionEventUsage } = (
+    await import("../extensions/librarian/index.ts")
+  ).__test__;
+  const { normalizeUsage } = await import("../extensions/token-report/tokens-analyzer.ts");
+  const raw = {
+    input: 2,
+    output: 3,
+    cacheRead: 4,
+    cacheWrite: 1,
+    reasoning: 2,
+    cacheWrite1h: 1,
+    cost: { input: 1, output: 2, totalFromProvider: true },
+  };
+  const accumulate = (usage) =>
+    accumulateAssistantMessages(createEmptyUsage, addSessionEventUsage, [
+      { role: "assistant", usage },
+    ]);
+  const partial = accumulate(raw);
+  assert.equal(partial.totalTokens, 10);
+  assert.equal(partial.cost.total, 3);
+  assert.equal(partial.cost.totalFromProvider, undefined);
+  assert.equal(normalizeUsage(raw).costUsd, partial.cost.total);
+  const reported = { ...raw, totalTokens: 99, cost: { ...raw.cost, total: 0 } };
+  assert.equal(accumulate(reported).totalTokens, 99);
+  assert.equal(normalizeUsage(reported).totalTokens, 10);
+  assert.equal(accumulate(reported).cost.total, 0);
+  assert.equal(accumulate(reported).cost.totalFromProvider, true);
+});
