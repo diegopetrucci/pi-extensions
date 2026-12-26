@@ -16,6 +16,7 @@
     "directory": "extensions/oracle"
   },
   "files": [
+    "model-errors.ts",
     "index.ts",
     "model-ranking.ts",
     "model-preferences.ts",

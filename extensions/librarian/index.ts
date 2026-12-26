@@ -1,3 +1,4 @@
+import { isModelAvailabilityError } from "./model-errors.ts";
 import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import {
   type ModelSelectionContext as SelectionContext,
@@ -10,6 +11,9 @@ import {
   type ThinkingLevel,
   type ThinkingLevelMap,
   THINKING_LEVELS,
+  readModelDefaults,
+  serializeModelDefaults,
+  unsavedPreferenceWarning,
   parseThinkingLevel,
   clampThinkingLevel as resolveThinkingLevel,
   parseModelPreference as splitModelPreference,
@@ -703,6 +707,7 @@ async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
       thinkingLevel?: unknown;
       defaultThinkingLevel?: unknown;
     };
+    const defaults = readModelDefaults(parsed, parseModelPreference);
     return {
       cacheMode:
         parseCacheMode(parsed.cacheMode) ??
@@ -710,14 +715,8 @@ async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
         parseCacheMode(parsed.cacheEnabled) ??
         parseCacheMode(parsed.cache?.enabled) ??
         DEFAULT_CACHE_MODE,
-      model:
-        parseModelPreference(parsed.model).model ?? parseModelPreference(parsed.defaultModel).model,
-      thinkingLevel:
-        parseThinkingLevel(parsed.thinkingLevel) ??
-        parseThinkingLevel(parsed.defaultThinkingLevel) ??
-        parseModelPreference(parsed.model).thinkingLevel ??
-        parseModelPreference(parsed.defaultModel).thinkingLevel ??
-        DEFAULT_THINKING_LEVEL,
+      model: defaults.model,
+      thinkingLevel: defaults.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
     };
   } catch (error) {
     return {
@@ -733,9 +732,7 @@ async function writeLibrarianPreferences(preferences: LibrarianPreferences): Pro
   const config = {
     cacheMode: preferences.cacheMode,
     cacheEnabled: preferences.cacheMode === "enabled",
-    ...(preferences.model ? { model: preferences.model } : {}),
-    thinkingLevel: preferences.thinkingLevel,
-    updatedAt: new Date().toISOString(),
+    ...serializeModelDefaults(preferences),
   };
 
   await fs.mkdir(path.dirname(configPath), { recursive: true });
@@ -799,18 +796,6 @@ function scoreLibrarianModel(model: any) {
   if ((model.contextWindow ?? 0) < 32_000) score += 100;
   if (preference >= 0) score += preference * 100;
   return { model, score, preferred: preference >= 0 };
-}
-
-// A model the catalog advertises but the active provider/subscription cannot
-// serve surfaces as a not-found/404-style error (legacy snapshots or
-// access-gated tiers). These are NOT transient: the same model keeps failing,
-// so we fall back to the next candidate instead of retrying it.
-const MODEL_AVAILABILITY_ERROR_PATTERN =
-  /\b(?:404|403|not[_ ]?found(?:[_ ]?error)?|model[_ ]?not[_ ]?found(?:[_ ]?error)?|no such model|unknown model|does not exist|is not available|not available|model[_ ]?not[_ ]?available|unsupported model|invalid model|forbidden|access[ _-]?denied|permission[ _-]?denied|not[ _-]?entitled|do(?:es)? not have access)\b/i;
-
-function isModelAvailabilityError(message: string | undefined): boolean {
-  if (!message) return false;
-  return MODEL_AVAILABILITY_ERROR_PATTERN.test(message);
 }
 
 type LibrarianCandidate = { model: any; details: LibrarianModelDetails };
@@ -1404,7 +1389,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
       return undefined;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return `Preference changed for this process, but could not save ${getCacheConfigPath()}: ${message}`;
+      return unsavedPreferenceWarning(getCacheConfigPath(), message);
     }
   };
 
