@@ -413,3 +413,60 @@ test("a saved prune remains pending under protection and can be restored while b
   await s.context();
   assert.deepEqual(writes(branch), ["decision", "restore"]);
 });
+
+test("dedupe and picker digests preserve own JSON __proto__ keys, including nested values", () => {
+  const values = ["1", "2", "null", '{"p":1}', '[{"k":true}]'];
+  const args = values.map((value) => JSON.parse('{"nested":[{"__proto__":' + value + "}]}"));
+  args.push({ nested: [{}] });
+  const messages = args.flatMap((arg, i) => tool("x" + i, "lookup", arg));
+  const items = dcp.buildPrunableItems(messages, new Map(), new Set());
+  assert.deepEqual(
+    items.map((item) => JSON.parse(item.argsDigest)),
+    args,
+  );
+  assert.deepEqual(dcp.dedupeStrategy.propose({ messages, config: dcp.defaultConfig() }), []);
+  const a = JSON.parse('{"__proto__":{"b":1,"a":2},"constructor":3}');
+  const b = JSON.parse('{"constructor":3,"__proto__":{"a":2,"b":1}}');
+  assert.equal(dcp.buildDedupeKey("lookup", a), dcp.buildDedupeKey("lookup", b));
+  assert.deepEqual(dcp.canonicalizeArguments(a), b);
+  assert.equal(Object.getPrototypeOf(dcp.canonicalizeArguments(a)), Object.prototype);
+});
+
+test("replay verifies possible old __proto__ collisions, preserving manual and unrelated legacy decisions", async (t) => {
+  const proto = JSON.parse('{"__proto__":1}');
+  const different = JSON.parse('{"__proto__":2}');
+  const saved = dcp.proposalToDecisionRecord({
+    strategyId: "dedupe",
+    kind: "tool_result_content",
+    toolCallId: "x",
+    reason: "old duplicate",
+  });
+  for (const [a, b, source, applies, hideLater] of [
+    [proto, different, "auto", false],
+    [proto, {}, undefined, false],
+    [{}, proto, undefined, false],
+    [{}, proto, "auto", false, true],
+    [proto, proto, undefined, true],
+    [proto, different, "manual", true],
+    [{ q: 1 }, different, undefined, true],
+  ]) {
+    const visible = entries([
+      user(),
+      ...tool("x", "lookup", a),
+      ...tool("y", "lookup", b),
+      ...age(),
+    ]);
+    const branch = [...visible, custom("decision", { ...saved, source })];
+    if (hideLater) visible.splice(3, 2);
+    const s = await session(t, branch, visible);
+    await s.command("strategy dedupe off");
+    await s.reload();
+    const effective = await s.context();
+    assert.equal(effective[2].content[0].text.includes("pruned by"), applies);
+    if (!applies) {
+      assert.deepEqual(writes(branch), ["decision"]);
+      await s.prune();
+      assert.doesNotMatch(s.selections[0][0], /pruned by/);
+    }
+  }
+});

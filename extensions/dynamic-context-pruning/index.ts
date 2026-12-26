@@ -1438,9 +1438,12 @@ export function canonicalizeArguments(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => canonicalizeArguments(item));
   if (value && typeof value === "object") {
     const obj = value as Record<string, unknown>;
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(obj).sort()) sorted[key] = canonicalizeArguments(obj[key]);
-    return sorted;
+    // Define own data properties, including a literal JSON "__proto__" key.
+    return Object.fromEntries(
+      Object.keys(obj)
+        .sort()
+        .map((key) => [key, canonicalizeArguments(obj[key])]),
+    );
   }
   return value;
 }
@@ -1494,6 +1497,57 @@ export function collectCompletedToolCallOccurrences(
     }
   });
   return occurrences;
+}
+
+function isAutomaticDedupe(record: PruneDecisionRecord): boolean {
+  return (
+    record.strategyId === DEDUPE_STRATEGY_ID &&
+    record.kind === "tool_result_content" &&
+    record.source !== "manual"
+  );
+}
+
+/**
+ * Old canonicalization dropped own __proto__ properties at every level.
+ * Either side could have supplied the dropped key. Require a later, exact
+ * match only for affected groups, even if the dedupe strategy is now off.
+ */
+function unverifiedDedupeIds(
+  messages: MinimalMessage[],
+  pairIndex: Map<string, ToolCallPairIndices>,
+  suspectIds?: ReadonlySet<string>,
+): Set<string> {
+  const unverified = new Set(suspectIds);
+  const laterKeys = new Set<string>();
+  const legacyKeysWithDroppedProperties = new Set<string>();
+  const calls = collectCompletedToolCallOccurrences(messages, pairIndex);
+  for (let i = calls.length - 1; i >= 0; i--) {
+    const call = calls[i];
+    const args = canonicalizeArguments(call.arguments ?? {});
+    const name = call.toolName.trim().toLowerCase();
+    const key = `${name}::${JSON.stringify(args)}`;
+    const legacy = key.includes('"__proto__":')
+      ? `${name}::${JSON.stringify(args, (k, v) => (k === "__proto__" ? undefined : v))}`
+      : key;
+    if (legacy !== key) legacyKeysWithDroppedProperties.add(legacy);
+    if (laterKeys.has(key)) unverified.delete(call.toolCallId);
+    else if (legacyKeysWithDroppedProperties.has(legacy)) unverified.add(call.toolCallId);
+    laterKeys.add(key);
+  }
+  return unverified;
+}
+
+function replayableDecisions(
+  decisions: PruneDecisionRecord[],
+  messages: MinimalMessage[],
+  pairIndex: Map<string, ToolCallPairIndices>,
+  suspectIds?: ReadonlySet<string>,
+): PruneDecisionRecord[] {
+  if (!decisions.some(isAutomaticDedupe)) return decisions;
+  const unverified = unverifiedDedupeIds(messages, pairIndex, suspectIds);
+  return decisions.filter(
+    (d) => !isAutomaticDedupe(d) || !unverified.has(d.correlation.toolCallId),
+  );
 }
 
 /** Placeholder text for a duplicate tool result whose content was replaced. */
@@ -1862,6 +1916,8 @@ function collectProposals(input: StrategyProposeInput): ProposedPrune[] {
 export interface PipelineInput {
   /** Repeated IDs on the active branch or in the projection, including hidden pairs. */
   ambiguousIds?: ReadonlySet<string>;
+  /** Potential old dedupe collisions, including a later call hidden by an edit. */
+  suspectDedupeIds?: ReadonlySet<string>;
   messages: MinimalMessage[];
   config: DynamicContextPruningConfig;
   persistedDecisions: PruneDecisionRecord[];
@@ -1931,6 +1987,13 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
   // `input.messages`) because decisions only ever replace a message's
   // content at its existing index, never insert/remove/reorder messages.
   const pairIndex = buildToolCallPairIndex(messages, new Set(input.ambiguousIds));
+
+  const replay = replayableDecisions(
+    input.persistedDecisions,
+    messages,
+    pairIndex,
+    input.suspectDedupeIds,
+  );
 
   const proposals = collectProposals({
     pairIndex,
@@ -2012,7 +2075,7 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
     const kindSeparator = key.search(/:(?:tool_result_content|tool_call_input):/);
     if (kindSeparator >= 0) claimedTargetKeys.add(key.slice(kindSeparator + 1));
   }
-  for (const decision of [...input.persistedDecisions, ...freshManual]) {
+  for (const decision of [...replay, ...freshManual]) {
     claimedTargetKeys.add(buildDecisionTargetKey(decision));
   }
 
@@ -2048,7 +2111,7 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
     estimateTokensForText,
   );
 
-  const allCandidates = [...input.persistedDecisions, ...freshManual, ...gate.accepted];
+  const allCandidates = [...replay, ...freshManual, ...gate.accepted];
   const newlyAppliedDecisions: PruneDecisionRecord[] = [];
   const newlyAppliedStats: PruneStatsRecord[] = [];
 
@@ -2508,6 +2571,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
   let cumulativeStats: CumulativePruneStats = emptyCumulativeStats();
   let knownStatsKeys = new Set<string>();
   let lastContextSizeSnapshot: ContextSizeSnapshot | undefined;
+  let suspectDedupeIds = new Set<string>();
   // These already passed the gate and affected the request. Retry only on
   // this branch, and only if the decision can still actually be applied.
   const pendingDecisions = new Map<string, PruneDecisionRecord>();
@@ -2518,6 +2582,11 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
     const branchEntries = ctx.sessionManager.getBranch() as unknown as MinimalSessionEntry[];
     const tombstoneState = resolvePruneTombstoneState(branchEntries);
     persistedDecisions = tombstoneState.activeDecisions;
+    suspectDedupeIds = new Set();
+    if (persistedDecisions.some(isAutomaticDedupe)) {
+      const raw = sessionEntriesToMessages(branchEntries);
+      suspectDedupeIds = unverifiedDedupeIds(raw, buildToolCallPairIndex(raw));
+    }
     knownIdempotencyKeys = tombstoneState.activeIdempotencyKeys;
     restoredIdempotencyKeys = tombstoneState.restoredKeys;
     lastDecisionByKey = tombstoneState.lastDecisionByKey;
@@ -2614,6 +2683,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
     const result = runDynamicContextPruningPipeline({
       messages: event.messages as unknown as MinimalMessage[],
       ambiguousIds: sessionTargets(ctx).ambiguousIds,
+      suspectDedupeIds,
       config,
       persistedDecisions: [...persistedDecisions, ...pendingDecisions.values()],
       knownIdempotencyKeys,
@@ -2648,7 +2718,9 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
     handler: async (_args, ctx) => {
       const inventory = () => {
         const { messages, pairIndex } = sessionTargets(ctx);
-        const activeByToolCallId = buildActiveResultDecisionMap(persistedDecisions);
+        const activeByToolCallId = buildActiveResultDecisionMap(
+          replayableDecisions(persistedDecisions, messages, pairIndex, suspectDedupeIds),
+        );
         const restoredToolCallIds = new Set(
           Array.from(lastDecisionByKey.values())
             .filter(
