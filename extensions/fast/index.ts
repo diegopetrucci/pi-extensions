@@ -57,6 +57,7 @@ const OPENAI_ULTRAFAST_MODELS = new Set([
   "gpt-6.2-astra",
 ]);
 const OPENAI_ULTRAFAST_API_ID = "openai-responses";
+const ULTRAFAST_MODEL_LIST = [...OPENAI_ULTRAFAST_MODELS].join(", ");
 const OPENAI_ULTRAFAST_SERVICE_TIER = "ultrafast";
 const OPENAI_CANONICAL_BASE_URL = "https://api.openai.com/v1";
 
@@ -295,8 +296,7 @@ function getUltrafastEligibility(ctx: ExtensionContext): Eligibility {
     return {
       eligible: false,
       modelKey: key,
-      reason:
-        "Ultrafast mode is only enabled for GPT-6.2 Astra, GPT-6.2 Sol, GPT-6 Astra, and GPT-6.1 Sol",
+      reason: `Ultrafast mode is only enabled for ${ULTRAFAST_MODEL_LIST}`,
     };
   }
 
@@ -546,8 +546,7 @@ export default function fastExtension(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("ultrafast", {
-    description:
-      "Toggle session-only Ultrafast mode for direct OpenAI API-key GPT-6.2/GPT-6 Astra or GPT-6.2/GPT-6.1 Sol",
+    description: `Toggle session-only Ultrafast mode with a direct OpenAI API key (${ULTRAFAST_MODEL_LIST})`,
     getArgumentCompletions: () => null,
     handler: async (args, ctx) => {
       if (args.trim()) {
