@@ -309,6 +309,13 @@ function getUltrafastEligibility(ctx: ExtensionContext): Eligibility {
   }
 
   try {
+    if (!ctx.modelRegistry.hasConfiguredAuth(model)) {
+      return {
+        eligible: false,
+        modelKey: key,
+        reason: "Ultrafast mode requires configured direct OpenAI API-key auth",
+      };
+    }
     if (ctx.modelRegistry.isUsingOAuth(model)) {
       return {
         eligible: false,
