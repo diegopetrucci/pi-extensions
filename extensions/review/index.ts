@@ -621,13 +621,14 @@ async function getRecentCommits(
 
 async function readGitStatus(
   pi: ExtensionAPI,
-): Promise<{ stdout: string } | { error: GitReadFailure }> {
+): Promise<{ dirty: boolean; tracked: boolean } | { error: GitReadFailure }> {
   const result = await pi.exec("git", ["status", "--porcelain"], {
     timeout: GIT_GH_COMMAND_TIMEOUT_MS,
   });
   const interruption = commandInterruption(result);
   if (interruption || result.code !== 0) return { error: interruption ?? "failed" };
-  return { stdout: result.stdout };
+  const entries = result.stdout.split("\n").filter((line) => line.trim());
+  return { dirty: entries.length > 0, tracked: entries.some((line) => !line.startsWith("??")) };
 }
 
 // Tracked staged/unstaged changes block branch switches. Untracked files (??) do not.
@@ -641,12 +642,7 @@ async function hasPendingChanges(pi: ExtensionAPI, ctx: ExtensionContext): Promi
     return null;
   }
 
-  const lines = status.stdout
-    .trim()
-    .split("\n")
-    .filter((line) => line.trim());
-  const trackedChanges = lines.filter((line) => !line.startsWith("??"));
-  return trackedChanges.length > 0;
+  return status.tracked;
 }
 
 function parsePrReference(ref: string): { prNumber: number; repoUrl?: string } | null {
@@ -1218,7 +1214,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
       );
       return "uncommitted";
     }
-    if (status.stdout.trim()) {
+    if (status.dirty) {
       return "uncommitted";
     }
 
