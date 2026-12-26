@@ -1564,6 +1564,7 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		dataset: data.options.defaultDataset || 'current',
 		category: '',
 		search: '',
+		exact: null,
 		sort: 'tokens',
 	};
 	const $ = (id) => document.getElementById(id);
@@ -1588,9 +1589,20 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		return node;
 	};
 	const dataset = () => data.datasets[state.dataset];
-	function setDataset(id) { state.dataset = id; render(); }
+	function setDataset(id) {
+		if (id !== state.dataset && state.exact) {
+			state.exact = null;
+			state.search = $('search').value = '';
+		}
+		state.dataset = id;
+		render();
+	}
 	function setCategory(id) { state.category = id; $('category-filter').value = id; renderSegments(); }
-	function setSearch(text) { state.search = text; $('search').value = text; renderSegments(); }
+	function filterBy(field, key) {
+		state.exact = { field, key };
+		state.search = $('search').value = field === 'turn' ? 'turn:' + key : key;
+		renderSegments();
+	}
 	function meta(category) { return data.categoryMeta[category] || data.categoryMeta.providerDelta; }
 	function renderCards(ds) {
 		const cards = $('cards'); cards.replaceChildren();
@@ -1648,13 +1660,13 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		for (const note of data.notes) notes.append(el('div', { class: 'note', text: note }));
 		if (ds.stats.excludedTokens > 0) notes.append(el('div', { class: 'note', text: fmt(ds.stats.excludedTokens) + ' estimated tokens are session-only/excluded entries and are not counted in the visible chart.' }));
 	}
-	function renderAggregate(containerId, stats, searchPrefix) {
+	function renderAggregate(containerId, stats, field) {
 		const box = $(containerId); box.replaceChildren();
 		if (!stats.length) { box.append(el('div', { class: 'empty', text: 'No data in this dataset.' })); return; }
 		for (const item of stats) {
 			box.append(el('div', { class: 'list-item' }, [
 				el('div', {}, [el('strong', { text: item.label }), el('div', { class: 'kicker', text: item.segments + ' segment(s) · ' + pct(item.percent) })]),
-				el('div', {}, [el('div', { class: 'token', text: fmt(item.tokens) }), el('button', { text: 'filter', onclick: () => setSearch(searchPrefix ? searchPrefix + item.key : item.key) })]),
+				el('div', {}, [el('div', { class: 'token', text: fmt(item.tokens) }), el('button', { text: 'filter', onclick: () => filterBy(field, item.key) })]),
 			]));
 		}
 	}
@@ -1665,7 +1677,7 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 			const m = meta(segment.category);
 			box.append(el('div', { class: 'list-item' }, [
 				el('div', {}, [el('strong', { text: segment.label }), el('div', { class: 'kicker', text: m.label + ' · ' + (segment.preview || 'No preview') })]),
-				el('div', {}, [el('div', { class: 'token', text: fmt(segment.tokens) }), el('button', { text: 'filter', onclick: () => setSearch(segment.id) })]),
+				el('div', {}, [el('div', { class: 'token', text: fmt(segment.tokens) }), el('button', { text: 'filter', onclick: () => filterBy('id', segment.id) })]),
 			]));
 		}
 	}
@@ -1679,6 +1691,10 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 	}
 	function segmentMatches(segment) {
 		if (state.category && segment.category !== state.category) return false;
+		if (state.exact) {
+			const { field, key } = state.exact;
+			return !segment.excluded && segment[field] != null && String(segment[field]) === key;
+		}
 		const q = state.search.trim().toLowerCase();
 		if (!q) return true;
 		return [segment.id, 'turn:' + segment.turn, segment.label, segment.source, segment.role, segment.toolName, segment.path, segment.command, segment.preview, segment.detail, segment.note, segment.entryId]
@@ -1728,19 +1744,19 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		renderCards(ds);
 		renderDonut(ds);
 		renderStack(ds);
-		renderAggregate('top-tools', ds.stats.topTools, '');
-		renderAggregate('top-paths', ds.stats.topPaths, '');
-		renderAggregate('top-turns', ds.stats.topTurns, 'turn:');
+		renderAggregate('top-tools', ds.stats.topTools, 'toolName');
+		renderAggregate('top-paths', ds.stats.topPaths, 'path');
+		renderAggregate('top-turns', ds.stats.topTurns, 'turn');
 		renderTopSegments(ds);
 		renderFilters(ds);
 		renderSegments();
 	}
 	$('dataset-current').addEventListener('click', () => setDataset('current'));
 	$('dataset-full').addEventListener('click', () => setDataset('full'));
-	$('search').addEventListener('input', (event) => { state.search = event.target.value; renderSegments(); });
+	$('search').addEventListener('input', (event) => { state.exact = null; state.search = event.target.value; renderSegments(); });
 	$('category-filter').addEventListener('change', (event) => { state.category = event.target.value; renderSegments(); });
 	$('sort').addEventListener('change', (event) => { state.sort = event.target.value; renderSegments(); });
-	$('clear-filter').addEventListener('click', () => { state.category = ''; state.search = ''; $('search').value = ''; $('category-filter').value = ''; renderSegments(); });
+	$('clear-filter').addEventListener('click', () => { state.exact = null; state.category = ''; state.search = ''; $('search').value = ''; $('category-filter').value = ''; renderSegments(); });
 	render();
 })();
 </script>

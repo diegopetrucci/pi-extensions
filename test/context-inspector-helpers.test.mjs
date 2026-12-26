@@ -989,3 +989,58 @@ test("scaled category counts share a single rounding budget", () => {
     assert.ok(stats.categories.every((c) => Number.isInteger(c.displayTokens)));
   }
 });
+
+function clickFilter(row) {
+  row.children[1].children[1].click();
+}
+
+test("generated turn and segment filters match only their own field and exact key", () => {
+  const branchEntries = Array.from({ length: 11 }, (_, i) =>
+    userEntry(i === 3 ? "seg-1 turn:1" : "t" + i),
+  );
+  const get = renderReport(buildReportData(createPi(), createContext({ branchEntries }), {}));
+  const rows = () => get("segments").children;
+  clickFilter(
+    get("top-turns").children.find((row) => row.children[0].children[0].textContent === "Turn 1"),
+  );
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].children[1].children.at(-1).textContent, "t0");
+  clickFilter(
+    get("top-segments").children.find((row) =>
+      row.children[0].children[1].textContent.endsWith("t1"),
+    ),
+  );
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].children[1].children.at(-1).textContent, "t1");
+  get("search").input();
+  assert.equal(rows().length, 3);
+  get("clear-filter").click();
+  assert.equal(rows().length, 11);
+});
+
+test("tool and path buttons filter matching records and reset across datasets", () => {
+  const branchEntries = [
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        content: ["read", "readFile"].map((name) => ({
+          type: "toolCall",
+          name,
+          arguments: { path: "/" + name },
+        })),
+      },
+    },
+    userEntry("/read"),
+  ];
+  const get = renderReport(buildReportData(createPi(), createContext({ branchEntries }), {}));
+  for (const key of ["top-tools", "top-paths"]) {
+    clickFilter(
+      get(key).children.find((row) => row.children[0].children[0].textContent.endsWith("read")),
+    );
+    assert.equal(get("segments").children.length, 1);
+  }
+  get("dataset-full").click();
+  assert.equal(get("segments").children.length, 3);
+  assert.equal(get("search").value, "");
+});
