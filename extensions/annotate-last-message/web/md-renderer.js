@@ -94,8 +94,8 @@
    *   { type: 'heading', level: 1-6, text: string }
    *   { type: 'hr' }
    *   { type: 'blockquote', text: string }
-   *   { type: 'ul', indent: string, bullet: string, text: string }
-   *   { type: 'ol', indent: string, bullet: string, text: string }
+   *   { type: 'ul', indent: string, bullet: string, separator: string, text: string }
+   *   { type: 'ol', indent: string, bullet: string, separator: string, text: string }
    *   { type: 'plain', text: string }
    */
   function classifyLine(text) {
@@ -113,7 +113,7 @@
     // must render literally. List markers are exempt: they preserve every
     // source character and only restyle the bullet, so nested-list
     // indentation stays lenient.
-    const blockSafe = indentLen <= 3;
+    const blockSafe = /^ {0,3}$/.test(text.slice(0, indentLen));
 
     // ATX heading: # … through ###### …
     // The heading content may optionally end with a closing # sequence.
@@ -139,16 +139,10 @@
       }
     }
 
-    // Unordered list item: optional indent + (- * +) + one or more spaces + text
-    const ulMatch = /^(\s*)([-*+])[ \t]+(.*)/.exec(text);
-    if (ulMatch) {
-      return { type: "ul", indent: ulMatch[1], bullet: ulMatch[2], text: ulMatch[3] };
-    }
-
-    // Ordered list item: optional indent + number. + one or more spaces + text
-    const olMatch = /^(\s*)(\d+\.)[ \t]+(.*)/.exec(text);
-    if (olMatch) {
-      return { type: "ol", indent: olMatch[1], bullet: olMatch[2], text: olMatch[3] };
+    const list = /^([ \t]*)([-*+]|\d+\.)([ \t]+)(.*)/.exec(text);
+    if (list) {
+      const [, indent, bullet, separator, content] = list;
+      return { type: bullet.endsWith(".") ? "ol" : "ul", indent, bullet, separator, text: content };
     }
 
     return { type: "plain", text };

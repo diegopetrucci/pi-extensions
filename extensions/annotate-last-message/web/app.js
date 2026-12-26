@@ -188,7 +188,7 @@ function renderClassifiedLine(container, classification) {
       bullet.style.cssText = "color: var(--mdListBullet)";
       bullet.textContent = classification.bullet;
       container.append(bullet);
-      container.append(document.createTextNode(" "));
+      container.append(document.createTextNode(classification.separator));
       renderInlineTokens(container, globalThis.__tlhMdRenderer.tokenizeLine(classification.text));
       break;
     }

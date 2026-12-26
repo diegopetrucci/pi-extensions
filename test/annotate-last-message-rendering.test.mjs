@@ -110,6 +110,7 @@ test("markdown renderer classifies representative blocks and keeps unsafe conten
     type: "ul",
     indent: "",
     bullet: "-",
+    separator: " ",
     text: "item",
   });
   assert.deepEqual(jsonValue(tokenizeLine("**bold** and *italic* with `code`")), [
@@ -244,6 +245,34 @@ test("large delimiter runs preserve literal tokens within a generous bound", () 
 
   const elapsed = performance.now() - started;
   assert.ok(elapsed < 5_000, `delimiter matching took ${elapsed.toFixed(1)}ms`);
+});
+
+test("tabs protect literal block markers and list separators survive both views", () => {
+  const { classifyLine } = loadRenderer();
+  for (const indent of ["\t", " \t", "    "]) {
+    for (const text of ["# Heading", "> Quote", "---"]) {
+      assert.deepEqual(jsonValue(classifyLine(indent + text)), {
+        type: "plain",
+        text: indent + text,
+      });
+    }
+  }
+  assert.equal(classifyLine("   # Heading").type, "heading");
+  const source = ["    -   item", "    1.\titem"];
+  const { elements } = runApp({
+    lines: source.map((text, index) => ({ number: index + 1, text })),
+    sections: [{ id: "s", index: 1, startLine: 1, endLine: 2 }],
+  });
+  const rows = elements.get("message-lines")._children.map((row) => row._children[0]._children[1]);
+  const preview = elements
+    .get("section-comments")
+    ._children[0]._children.find((child) => child.className.startsWith("section-preview"));
+  for (const view of [rows, preview._children]) {
+    assert.deepEqual(
+      view.map((line) => line._children.map((child) => child._text).join("")),
+      source,
+    );
+  }
 });
 
 test("backticks in an opening info string cannot put subsequent sections in a fence", () => {
