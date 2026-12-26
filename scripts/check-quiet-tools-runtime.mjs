@@ -132,8 +132,10 @@ async function prepareIsolatedEnvironment(tempRoot, profileDir) {
   return { home, cacheDir, tmpDir };
 }
 
-function stripTerminalFormatting(text) {
-  return text.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+export function stripTerminalFormatting(text) {
+  return text
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
 }
 
 function renderedText(component, width) {

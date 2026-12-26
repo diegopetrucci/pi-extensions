@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
+  MAX_NODE_TIMER_DELAY_MS,
   fetchOpenAICodexUsage,
   formatUsageStatus,
   formatUsageSummary,
@@ -72,10 +73,6 @@ const DEFAULT_CONFIG: MinimalFooterConfig = {
 
 const DUMB_ZONE_COLORS = new Set<DumbZoneColor>(["error", "warning", "accent", "text", "dim"]);
 
-// Node treats delays above this value as 1ms. Clamp only the identity-check
-// schedule; the configured cache TTL remains the source of truth for lifecycle
-// usage-result caching.
-const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
 const ZERO_CACHE_IDENTITY_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 type RecursivePartial<T> = {
@@ -589,6 +586,7 @@ function startUsageRefreshTimer(ctx: ExtensionContext, state: UsageSessionState)
 
   const requestedIntervalMs =
     configuredIntervalMs === 0 ? ZERO_CACHE_IDENTITY_CHECK_INTERVAL_MS : configuredIntervalMs;
+  // Only clamp the schedule. The full configured TTL controls usage-result caching.
   const intervalMs = Math.min(requestedIntervalMs, MAX_NODE_TIMER_DELAY_MS);
   const handle = setInterval(() => checkUsageIdentity(ctx, state), intervalMs);
   (handle as { unref?: () => void }).unref?.();
@@ -666,6 +664,8 @@ export default function (pi: ExtensionAPI) {
 
       return {
         dispose() {
+          // Pi can replace this component while the same session is still active.
+          if (states.get(ctx.sessionManager) === state) states.delete(ctx.sessionManager);
           disposeState(state);
           unsub();
         },
