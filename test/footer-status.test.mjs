@@ -1363,6 +1363,60 @@ for (const [name, extension] of [
   });
 }
 
+test("minimal-footer stays stopped after disposal without detaching a replacement", async (t) => {
+  const handlers = new Map();
+  minimalFooterModule.default({ on: (event, handler) => handlers.set(event, handler) });
+  const calls = installSpawnSpy(t);
+  const timers = installIntervalSpy(t);
+  const agentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = transpileRoot;
+  t.after(() => {
+    if (agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = agentDir;
+  });
+  let footer;
+  const ctx = {
+    cwd: transpileRoot,
+    sessionManager: {},
+    mode: "interactive",
+    hasUI: true,
+    isProjectTrusted: () => true,
+    ui: {
+      setFooter(factory) {
+        footer = factory({ requestRender() {} }, {}, { onBranchChange: () => () => {} });
+      },
+    },
+  };
+  await handlers.get("session_start")({}, ctx);
+  await settleExtensionWork();
+  const timerCount = timers.length;
+  assert.ok(timerCount > 0);
+  footer.dispose();
+  await handlers.get("turn_end")({}, ctx);
+  await settleExtensionWork();
+  assert.deepEqual(
+    calls.map(({ command }) => command),
+    ["git", "gh"],
+  );
+  assert.equal(timers.length, timerCount);
+  assert.ok(timers.every((timer) => timer.cleared));
+
+  await handlers.get("session_start")({}, ctx);
+  const previous = footer;
+  await handlers.get("session_start")({}, ctx);
+  previous.dispose();
+  await settleExtensionWork();
+  calls.length = 0;
+  await handlers.get("turn_end")({}, ctx);
+  await settleExtensionWork();
+  assert.deepEqual(
+    calls.map(({ command }) => command),
+    ["git", "gh"],
+  );
+  await handlers.get("session_shutdown")({}, ctx);
+  assert.ok(timers.every((timer) => timer.cleared));
+});
+
 test("git-footer keeps RPC status updates and stops polling on a headless restart", async (t) => {
   const handlers = new Map();
   gitFooterModule.default({ on: (event, handler) => handlers.set(event, handler) });

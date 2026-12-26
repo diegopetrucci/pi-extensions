@@ -666,6 +666,8 @@ export default function (pi: ExtensionAPI) {
 
       return {
         dispose() {
+          // Pi can replace this component while the same session is still active.
+          if (states.get(ctx.sessionManager) === state) states.delete(ctx.sessionManager);
           disposeState(state);
           unsub();
         },
