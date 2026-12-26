@@ -1610,13 +1610,17 @@ export default function librarianExtension(pi: ExtensionAPI) {
         MAX_SEARCH_RESULTS,
         DEFAULT_MAX_SEARCH_RESULTS,
       );
-      const explicitModel = parseModelPreference((params as { model?: unknown }).model);
+      const rawModel = (params as { model?: unknown }).model;
+      const explicitModel = parseModelPreference(rawModel);
+      // An explicit "auto" parses to no model and bypasses the saved override for this call.
+      const requestedModel =
+        typeof rawModel === "string" && rawModel.trim() ? explicitModel.model : modelPreference;
       const thinkingLevel =
         parseThinkingLevel((params as { thinkingLevel?: unknown }).thinkingLevel) ??
         explicitModel.thinkingLevel ??
         thinkingPreference;
       const selection = await guard.prepare(signal, () =>
-        buildLibrarianCandidates(ctx, explicitModel.model ?? modelPreference, thinkingLevel),
+        buildLibrarianCandidates(ctx, requestedModel, thinkingLevel),
       );
       if (!selection.ok) return selection.result;
       const candidates = selection.value;
