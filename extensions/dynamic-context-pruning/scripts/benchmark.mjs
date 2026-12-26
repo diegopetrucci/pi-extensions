@@ -23,12 +23,11 @@ const {
   buildToolCallPairIndex,
   computeRecencyBoundaryIndex,
   isProtectedToolName,
-  isProtectedPath,
-  collectArgStringValues,
+  hasProtectedArgument,
 } = dcp;
 
 const DEFAULT_SESSIONS_DIR = path.join(os.homedir(), ".pi", "agent", "sessions");
-const DEFAULT_RATIOS = [0.1];
+const DEFAULT_RATIOS = [dcp.defaultConfig().gate.cachedPriceRatio];
 
 // Compression-simulation mode defaults. See the "Compression-simulation
 // mode" section below for the full model these back.
@@ -54,8 +53,8 @@ function printUsage() {
       "",
       "Options:",
       "  --limit N     Only process the first N session files found.",
-      "  --ratio R     Cached-price ratio(s) to model (repeatable/comma-separated). Default: 0.1.",
-      "  --sweep-max N Test through this threshold. Default: corpus-derived, from 30 to 500.",
+      `  --ratio R     Cached-price ratio(s) to model (repeatable/comma-separated). Default: ${DEFAULT_RATIOS[0]}.`,
+      `  --sweep-max N Test through this threshold. Default: corpus-derived, from ${THRESHOLD_SWEEP_MAX} to ${HARD_SWEEP_CEILING}.`,
       "  --json        Emit a full machine-readable JSON dump instead of aligned text.",
       "  --simulate-compression       Additionally simulate v2-style range compression;",
       "                               see docs/v2-design.md §1/§4. SIMULATED results are reported",
@@ -369,9 +368,8 @@ function inspectToolIds(messages, protections) {
       calls.add(block.id);
       if (
         isProtectedToolName(block.name, protections) ||
-        collectArgStringValues(block.arguments, Infinity).some((value) =>
-          isProtectedPath(value, protections),
-        )
+        // Inspect all depths offline so a protected argument never enters a simulated range.
+        hasProtectedArgument(block.arguments, protections, Infinity)
       )
         protectedIds.add(block.id);
     }

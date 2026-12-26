@@ -1060,13 +1060,21 @@ function resolveToolNameForPair(
   return undefined;
 }
 
-function resolveArgStringsForPair(pair: ToolCallPairIndices, messages: MinimalMessage[]): string[] {
-  if (pair.assistantIndex === undefined || pair.toolCallBlockIndex === undefined) return [];
-  const assistantMessage = messages[pair.assistantIndex] as MinimalAssistantMessage;
-  const block = assistantMessage.content[pair.toolCallBlockIndex] as
-    | MinimalToolCallContent
-    | undefined;
-  return collectArgStringValues(block?.arguments);
+export function hasProtectedArgument(
+  args: Record<string, unknown> | undefined,
+  protections: PruneProtections,
+  depth?: number,
+): boolean {
+  return collectArgStringValues(args, depth).some((value) => isProtectedPath(value, protections));
+}
+
+function resolveArgsForPair(pair: ToolCallPairIndices, messages: MinimalMessage[]) {
+  if (pair.assistantIndex === undefined || pair.toolCallBlockIndex === undefined) return undefined;
+  const message = messages[pair.assistantIndex];
+  const block = Array.isArray(message?.content)
+    ? message.content[pair.toolCallBlockIndex]
+    : undefined;
+  return block?.type === "toolCall" ? block.arguments : undefined;
 }
 
 function protectionReason(
@@ -1077,7 +1085,7 @@ function protectionReason(
 ): string | undefined {
   if (isProtectedToolName(resolveToolNameForPair(pair, messages), protections))
     return "protected tool";
-  if (resolveArgStringsForPair(pair, messages).some((value) => isProtectedPath(value, protections)))
+  if (hasProtectedArgument(resolveArgsForPair(pair, messages), protections))
     return "protected path";
   if (
     (pair.resultIndex !== undefined &&
