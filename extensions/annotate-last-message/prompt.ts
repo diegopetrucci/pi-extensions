@@ -21,17 +21,11 @@ function formatLineComment(
   return `${formatLineLabel(comment.line)} — “${excerpt}”`;
 }
 
-function formatSectionLineRange(section: LastAssistantMessageSection): string {
-  return section.startLine === section.endLine
-    ? `line ${section.startLine}`
-    : `lines ${section.startLine}-${section.endLine}`;
-}
-
 function formatSectionComment(section: LastAssistantMessageSection | undefined): string {
   if (section == null) {
     return "Unknown section";
   }
-  return `Section ${section.index} (${formatSectionLineRange(section)}) — “${section.preview}”`;
+  return `Section ${section.index} (${section.lineRange}) — “${section.preview}”`;
 }
 
 export function composeAnnotateLastMessagePrompt(

@@ -182,6 +182,7 @@ function createAnnotateLastMessageState(overrides = {}) {
             index: 1,
             startLine: 1,
             endLine: 1,
+            lineRange: "line 1",
             preview: "Latest assistant message",
           },
         ],

@@ -71,6 +71,7 @@ test("annotation HTML replaces placeholders in one pass without corrupting inlin
         index: 0,
         startLine: 1,
         endLine: 1,
+        lineRange: "line 1",
         preview: scriptText,
       },
     ],

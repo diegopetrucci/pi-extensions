@@ -290,16 +290,12 @@ function createSectionCard(section) {
   card.className = "section-card";
 
   const title = document.createElement("h3");
-  const lineRange =
-    section.startLine === section.endLine
-      ? `line ${section.startLine}`
-      : `lines ${section.startLine}-${section.endLine}`;
   title.textContent = `Section ${section.index}`;
   card.append(title);
 
   const meta = document.createElement("p");
   meta.className = "section-meta";
-  meta.textContent = lineRange;
+  meta.textContent = section.lineRange;
   card.append(meta);
 
   const preview = document.createElement("div");
