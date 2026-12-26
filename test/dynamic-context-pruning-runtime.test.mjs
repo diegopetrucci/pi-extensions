@@ -471,6 +471,46 @@ test("replay verifies possible old __proto__ collisions, preserving manual and u
   }
 });
 
+function legacyCollision() {
+  const saved = dcp.proposalToDecisionRecord({
+    strategyId: "dedupe",
+    kind: "tool_result_content",
+    toolCallId: "x",
+    reason: "old duplicate of y",
+  });
+  return [
+    ...entries([
+      user(),
+      ...tool("x"),
+      ...tool("y", "lookup", JSON.parse('{"__proto__":1}')),
+      ...age(),
+    ]),
+    custom("decision", saved),
+  ];
+}
+
+test("reusing the later ID cannot erase a legacy collision or verify an exact match", async (t) => {
+  for (const name of ["other", "lookup"]) {
+    const branch = legacyCollision();
+    const visible = branch.filter((e) => !["m3", "m4"].includes(e.id));
+    const s = await session(t, branch, visible);
+    assert.doesNotMatch((await s.context())[2].content[0].text, /pruned by/);
+    const reuse = entries(tool("y", name), "more");
+    branch.push(...reuse);
+    visible.push(...reuse);
+    for (const refresh of [s.tree, s.reload]) {
+      await refresh();
+      for (const view of [visible, branch]) {
+        const messages = dcp.sessionEntriesToMessages(view);
+        assert.deepEqual(await s.context(messages), messages);
+      }
+      await s.prune();
+      assert.match(s.selections.at(-1)[0], /not pruned/);
+      assert.deepEqual(writes(branch), ["decision"]);
+    }
+  }
+});
+
 test("malformed projected content skips unusable pairs without losing valid siblings or reviving omissions", async (t) => {
   const branch = entries([
     user(),

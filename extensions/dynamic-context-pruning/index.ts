@@ -1569,18 +1569,26 @@ function unverifiedDedupeIds(
   const unverified = new Set(suspectIds);
   const laterKeys = new Set<string>();
   const legacyKeysWithDroppedProperties = new Set<string>();
-  const calls = collectCompletedToolCallOccurrences(messages, pairIndex);
+  // An ambiguous later ID can still explain an old collision, but only
+  // a complete, unambiguous pair can prove a genuine duplicate.
+  const calls = messages.flatMap((message) =>
+    message.role === "assistant" && Array.isArray(message.content)
+      ? message.content.filter(isToolCall)
+      : [],
+  );
   for (let i = calls.length - 1; i >= 0; i--) {
     const call = calls[i];
-    const args = canonicalizeArguments(call.arguments ?? {});
-    const name = call.toolName.trim().toLowerCase();
+    const args = canonicalizeArguments(call.arguments);
+    const name = call.name.trim().toLowerCase();
     const key = `${name}::${JSON.stringify(args)}`;
     const legacy = key.includes('"__proto__":')
       ? `${name}::${JSON.stringify(args, (k, v) => (k === "__proto__" ? undefined : v))}`
       : key;
     if (legacy !== key) legacyKeysWithDroppedProperties.add(legacy);
-    if (laterKeys.has(key)) unverified.delete(call.toolCallId);
-    else if (legacyKeysWithDroppedProperties.has(legacy)) unverified.add(call.toolCallId);
+    const resultIndex = pairIndex.get(call.id)?.resultIndex;
+    if (resultIndex === undefined || !isUsableResult(messages[resultIndex])) continue;
+    if (laterKeys.has(key)) unverified.delete(call.id);
+    else if (legacyKeysWithDroppedProperties.has(legacy)) unverified.add(call.id);
     laterKeys.add(key);
   }
   return unverified;
