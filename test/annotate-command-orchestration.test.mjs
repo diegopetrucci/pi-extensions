@@ -901,6 +901,34 @@ for (const modifier of ["ctrlKey", "metaKey"]) {
   });
 }
 
+test("diff badges count terminated lines without discarding real blank lines", async (t) => {
+  const { ready, state, window, elements, sentPayloads } = await loadMonacoReview(t);
+  ready();
+  const request = sentPayloads.find((p) => p.type === "request-file");
+  const stats = elements.get("file-diff-stats");
+  for (const [originalContent, modifiedContent, expected] of [
+    ["a", "", "−1"],
+    ["a\n", "", "−1"],
+    ["a\r\n", "", "−1"],
+    ["\n", "", "−1"],
+    ["a\n\n", "", "−2"],
+    ["", "", null],
+    ["a", "a\n", null],
+    ["a\n", "a\n\n", "+1"],
+  ]) {
+    state.pendingRequestIds["branch:" + request.fileId] = request.requestId;
+    window.__reviewReceive({
+      ...request,
+      type: "file-data",
+      kind: "text",
+      originalContent,
+      modifiedContent,
+    });
+    const badge = stats.style.display === "none" ? null : stats.innerHTML.replace(/<[^>]+>/g, "");
+    assert.equal(badge, expected);
+  }
+});
+
 async function loadClipboardReview(t) {
   const ui = await loadMonacoReview(t);
   ui.ready();

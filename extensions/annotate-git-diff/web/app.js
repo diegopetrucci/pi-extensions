@@ -1670,6 +1670,13 @@ function renderFilePathLabel(path) {
   currentFileLabelEl.innerHTML = `<span class="gh-file-path-dir">${escapeHtml(dir)}</span>${escapeHtml(base)}`;
 }
 
+function countFileLines(text) {
+  if (!text) return 0;
+  let lines = text.endsWith("\n") ? 0 : 1;
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) lines++;
+  return lines;
+}
+
 function updateFileHeaderMeta(file) {
   if (!file) {
     fileStatusBadgeEl.style.display = "none";
@@ -1694,8 +1701,8 @@ function updateFileHeaderMeta(file) {
     fileDiffStatsEl.style.display = "none";
     return;
   }
-  const originalLines = contents.originalContent ? contents.originalContent.split("\n").length : 0;
-  const modifiedLines = contents.modifiedContent ? contents.modifiedContent.split("\n").length : 0;
+  const originalLines = countFileLines(contents.originalContent);
+  const modifiedLines = countFileLines(contents.modifiedContent);
   // Cheap estimate — we don't compute a full diff; the counts are naive line
   // deltas, which is enough for the GitHub-style badge.
   const added = Math.max(0, modifiedLines - originalLines);
