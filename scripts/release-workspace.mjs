@@ -101,8 +101,21 @@ export async function discoverPackages(root) {
   return packages;
 }
 
+const STABLE_VERSION_RE = /^\d+\.\d+\.\d+$/;
+export function isReleaseVersion(value, { tag = false, stable = false } = {}) {
+  if (typeof value !== "string") return false;
+  if (tag && !value.startsWith("v")) return false;
+  const version = tag ? value.slice(1) : value;
+  if (stable) return STABLE_VERSION_RE.test(version);
+  const separator = version.indexOf("-");
+  return separator < 0
+    ? STABLE_VERSION_RE.test(version)
+    : STABLE_VERSION_RE.test(version.slice(0, separator)) &&
+        /^[0-9A-Za-z.-]+$/.test(version.slice(separator + 1));
+}
+
 export function assertStablePackageVersion(name, version) {
-  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) {
+  if (!isReleaseVersion(version, { stable: true })) {
     throw new Error(
       `Changed package ${name} needs an exact target version (stable x.y.z), got ${version}`,
     );

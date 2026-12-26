@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
 import {
   assertStablePackageVersion,
+  isReleaseVersion,
   discoverPackages,
   findRoot,
   isExactNotFound,
@@ -28,8 +29,6 @@ const PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS = 5_000;
 // (the latter became visible about 14 minutes after npm accepted the publish).
 // Each accepted package has one deadline for all registry reads and retry waits.
 const PUBLISHED_VISIBILITY_TIMEOUT_MS = 25 * 60_000;
-const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
-const RELEASE_VERSION_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 async function defaultRun(file, args, options = {}) {
   try {
@@ -144,7 +143,7 @@ export function parseEvidence(content, filePath) {
       typeof name !== "string" ||
       name.length === 0 ||
       typeof version !== "string" ||
-      !EXACT_VERSION_RE.test(version)
+      !isReleaseVersion(version)
     ) {
       throw new Error(`Release document evidence entry ${index + 1} is invalid: ${filePath}`);
     }
@@ -514,7 +513,7 @@ export async function publishRelease({
   env = process.env,
   log = (line) => console.error(line),
 } = {}) {
-  if (!RELEASE_VERSION_RE.test(version ?? ""))
+  if (!isReleaseVersion(version, { tag: true }))
     throw new Error("Expected a v-prefixed release version such as v0.1.60");
   if (releaseVersion(version).includes("-"))
     throw new Error(

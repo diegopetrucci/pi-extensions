@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isExactNotFound, releaseOrder } from "../scripts/release-workspace.mjs";
+import { isExactNotFound, releaseOrder, isReleaseVersion } from "../scripts/release-workspace.mjs";
 
 test("a workspace cannot precede a selected root it depends on", () => {
   const root = { name: "root", manifest: {}, umbrella: true };
@@ -58,4 +58,15 @@ test("isExactNotFound accepts exact 404 and ETARGET on stdout or stderr and reje
     }),
     false,
   );
+});
+
+test("exact tags and prereleases are distinct from stable package targets", () => {
+  for (const value of ["0.0.1", "1.2.3", "1.2.3-rc.2"]) {
+    assert.ok(isReleaseVersion(value));
+    assert.ok(isReleaseVersion("v" + value, { tag: true }));
+    assert.equal(isReleaseVersion(value, { stable: true }), !value.includes("-"));
+    assert.equal(isReleaseVersion(value, { tag: true }), false);
+  }
+  for (const value of ["1.0", "1.2.3-", "v1.0.0", "1.2.3+meta", undefined, ["1.2.3"]])
+    assert.equal(isReleaseVersion(value), false);
 });

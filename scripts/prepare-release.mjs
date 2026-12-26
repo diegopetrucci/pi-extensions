@@ -15,6 +15,7 @@ import {
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
 import {
   assertStablePackageVersion,
+  isReleaseVersion,
   discoverPackages,
   findRoot,
   isExactNotFound,
@@ -49,14 +50,13 @@ async function defaultRun(file, args, options = {}) {
   }
 }
 
-const SEMVER_RE = "\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?";
-const TAG_RE = new RegExp(`^v${SEMVER_RE}$`);
-const RELEASE_VERSION_RE = new RegExp(`^${SEMVER_RE}$`);
-
 /** Previous release ref: explicit input, else latest reachable v* tag, else v<root version>. */
 async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
   if (input.previousTag !== undefined) {
-    if (typeof input.previousTag !== "string" || !TAG_RE.test(input.previousTag))
+    if (
+      typeof input.previousTag !== "string" ||
+      !isReleaseVersion(input.previousTag, { tag: true })
+    )
       throw new Error(`previousTag must look like v<semver>; got ${String(input.previousTag)}`);
     return input.previousTag;
   }
@@ -67,7 +67,7 @@ async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
       { cwd: root, encoding: "utf8" },
     );
     const tag = stdout.trim();
-    if (TAG_RE.test(tag)) return tag;
+    if (isReleaseVersion(tag, { tag: true })) return tag;
   } catch {
     // No git or no reachable tag: fall back to the root manifest version.
   }
@@ -318,10 +318,7 @@ export async function prepareRelease({
   const input = await readJson(path.resolve(cwd, inputPath));
   if (!input?.versions || typeof input.versions !== "object" || Array.isArray(input.versions))
     throw new Error("Input must contain a versions object");
-  if (
-    input.releaseVersion !== undefined &&
-    (typeof input.releaseVersion !== "string" || !RELEASE_VERSION_RE.test(input.releaseVersion))
-  )
+  if (input.releaseVersion !== undefined && !isReleaseVersion(input.releaseVersion))
     throw new Error("Input releaseVersion must be an exact version string");
   const allPackages = await discoverPackages(root);
   const known = new Set(allPackages.map((pkg) => pkg.name));
