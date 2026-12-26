@@ -432,6 +432,61 @@ test("preserves quoted, backslash, whitespace, and non-ASCII filenames with thei
   assert.equal(commitContents.modifiedContent, "new\n");
 });
 
+for (const toSymlink of [true, false]) {
+  const direction = toSymlink ? "file to symlink" : "symlink to file";
+  test(`reviews a ${direction} change in branch, working tree and commit diffs`, async (t) => {
+    const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-type-change-"));
+    t.after(() => rm(scratchDir, { recursive: true, force: true }));
+    const { pi, git, repoDir } = await createRepo(scratchDir);
+    const file = path.join(repoDir, "Makefile");
+    const target = "../target.txt";
+    await writeFile(path.join(scratchDir, "target.txt"), "not for review\n");
+    const link = path.join(repoDir, "new-link");
+    try {
+      await fsPromises.symlink(target, link);
+    } catch (error) {
+      if (process.platform !== "win32" || error.code !== "EPERM") throw error;
+      return t.skip("Creating symlinks requires permission on Windows");
+    }
+    const writeVersion = (asLink) =>
+      asLink ? fsPromises.rename(link, file) : writeFile(file, "regular file\n");
+    await writeVersion(!toSymlink);
+    git(repoDir, "add", "Makefile");
+    git(repoDir, "commit", "-m", "base");
+    git(repoDir, "checkout", "-qb", "topic");
+    await rm(file);
+    await writeVersion(toSymlink);
+
+    function onlyTypeChange(files) {
+      assert.deepEqual(sortedPaths(files), ["Makefile"]);
+      assert.equal(files[0].gitDiff.status, "type-changed");
+      return files[0];
+    }
+
+    const data = await getReviewWindowData(pi, repoDir);
+    onlyTypeChange(data.files.filter((entry) => entry.inGitDiff));
+    git(repoDir, "add", "Makefile");
+    const [worktree] = data.commits;
+    assert.equal(worktree.kind, "working-tree");
+    const working = onlyTypeChange(await getCommitFiles(pi, repoDir, worktree.sha));
+    const contents = await loadReviewFileContents(pi, repoDir, working, "commits", worktree.sha);
+    assert.equal(contents.originalContent, toSymlink ? "regular file\n" : target);
+    assert.equal(
+      contents.modifiedContent,
+      toSymlink ? "[working tree symlink omitted for safety]\n" : "regular file\n",
+    );
+
+    git(repoDir, "commit", "-m", direction);
+    const after = await getReviewWindowData(pi, repoDir);
+    onlyTypeChange(after.files.filter((entry) => entry.inGitDiff));
+    const [commit] = after.commits;
+    assert.equal(commit.kind, "commit");
+    const committed = onlyTypeChange(await getCommitFiles(pi, repoDir, commit.sha));
+    const saved = await loadReviewFileContents(pi, repoDir, committed, "commits", commit.sha);
+    assert.equal(saved.modifiedContent, toSymlink ? target : "regular file\n");
+  });
+}
+
 test("returns the working tree for all file kinds in an unborn repository", async (t) => {
   const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-unborn-"));
   t.after(() => rm(scratchDir, { recursive: true, force: true }));

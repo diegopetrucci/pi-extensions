@@ -310,6 +310,7 @@ function currentModeHint() {
 
 function statusLabel(status) {
   if (!status) return "";
+  if (status === "type-changed") return "Type changed";
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
@@ -321,6 +322,8 @@ function statusBadgeClass(status) {
       return "gh-status gh-status-deleted";
     case "renamed":
       return "gh-status gh-status-renamed";
+    case "type-changed":
+      return "gh-status gh-status-type-changed";
     case "modified":
       return "gh-status gh-status-modified";
     default:
