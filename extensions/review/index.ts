@@ -109,38 +109,35 @@ function setReviewWidget(ctx: ExtensionContext, active: boolean) {
   });
 }
 
-function getReviewState(ctx: ExtensionContext): ReviewSessionState | undefined {
-  let state: ReviewSessionState | undefined;
-  for (const entry of ctx.sessionManager.getBranch()) {
-    if (entry.type === "custom" && entry.customType === REVIEW_STATE_TYPE) {
-      state = entry.data as ReviewSessionState | undefined;
-    }
+function latestReviewEntry<T>(
+  entries: ReturnType<ExtensionContext["sessionManager"]["getEntries"]>,
+  customType: string,
+): T | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.type === "custom" && entry.customType === customType)
+      return entry.data as T | undefined;
   }
+  return undefined;
+}
 
-  return state;
+function getReviewState(ctx: ExtensionContext) {
+  return latestReviewEntry<ReviewSessionState>(ctx.sessionManager.getBranch(), REVIEW_STATE_TYPE);
 }
 
 function applyReviewState(ctx: ExtensionContext) {
   const state = getReviewState(ctx);
 
-  if (state?.active && state.originId) {
-    reviewOriginId = state.originId;
-    setReviewWidget(ctx, true);
-    return;
-  }
-
-  reviewOriginId = undefined;
-  setReviewWidget(ctx, false);
+  reviewOriginId = state?.active && state.originId ? state.originId : undefined;
+  setReviewWidget(ctx, Boolean(reviewOriginId));
 }
 
-function getReviewSettings(ctx: ExtensionContext): ReviewSettingsState {
-  let state: ReviewSettingsState | undefined;
-  for (const entry of ctx.sessionManager.getEntries()) {
-    if (entry.type === "custom" && entry.customType === REVIEW_SETTINGS_TYPE) {
-      state = entry.data as ReviewSettingsState | undefined;
-    }
-  }
-
+// Settings apply across branches, while activity follows the current branch.
+function getReviewSettings(ctx: ExtensionContext) {
+  const state = latestReviewEntry<ReviewSettingsState>(
+    ctx.sessionManager.getEntries(),
+    REVIEW_SETTINGS_TYPE,
+  );
   return {
     loopFixingEnabled: state?.loopFixingEnabled === true,
     customInstructions: state?.customInstructions?.trim() || undefined,
@@ -149,8 +146,8 @@ function getReviewSettings(ctx: ExtensionContext): ReviewSettingsState {
 
 function applyReviewSettings(ctx: ExtensionContext) {
   const state = getReviewSettings(ctx);
-  reviewLoopFixingEnabled = state.loopFixingEnabled === true;
-  reviewCustomInstructions = state.customInstructions?.trim() || undefined;
+  reviewLoopFixingEnabled = state.loopFixingEnabled;
+  reviewCustomInstructions = state.customInstructions;
 }
 
 function reviewLines(messageText: string): string[] {
