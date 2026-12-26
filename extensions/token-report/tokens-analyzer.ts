@@ -468,6 +468,7 @@ export function analyzeSessionEntries(
       // Cache-miss detection is primary-session-only.
       cacheMissAnalyzer.record(message, entry.timestamp, turnUsage);
 
+      const servedModel = assistantModelId(message);
       const activeBranch = scope === "active-branch" ? true : undefined;
       const turn: MutableTurn = {
         turnIndex: timeline.length + 1,
@@ -475,7 +476,7 @@ export function analyzeSessionEntries(
         timestamp: entry.timestamp,
         activeBranch,
         provider: typeof message.provider === "string" ? message.provider : undefined,
-        modelId: assistantModelId(message),
+        modelId: servedModel,
         stopReason: typeof message.stopReason === "string" ? message.stopReason : undefined,
         usageReported: usage != null,
         usage: turnUsage,
@@ -486,11 +487,10 @@ export function analyzeSessionEntries(
       timeline.push(turn);
       currentTurn = turn;
 
-      const attributedModelId = assistantModelId(message);
-      if (attributedModelId !== undefined) {
+      if (servedModel !== undefined) {
         addModelUsage(modelUsage, {
-          provider: typeof message.provider === "string" ? message.provider : undefined,
-          modelId: attributedModelId,
+          provider: turn.provider,
+          modelId: servedModel,
           source: "primary",
           usage: usage ?? createUsageTotals(),
           countAsTurn: 1,
@@ -675,12 +675,13 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
 
   function requestSnapshot(message: CacheMissMessage, timestamp: string, usage: UsageTotals) {
     const provider = typeof message.provider === "string" ? message.provider : "";
-    const model = typeof message.model === "string" ? message.model : "";
+    // Cache continuity and the pricing catalog use the requested route.
+    const requestedModel = typeof message.model === "string" ? message.model : "";
     const ms = Date.parse(timestamp);
     return {
       provider,
-      model,
-      modelKey: JSON.stringify([provider, model]),
+      model: requestedModel,
+      modelKey: JSON.stringify([provider, requestedModel]),
       timestamp: Number.isFinite(ms) ? ms : 0,
       promptTokens: usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens,
     };

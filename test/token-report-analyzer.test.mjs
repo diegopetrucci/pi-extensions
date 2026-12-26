@@ -1311,3 +1311,22 @@ test("native MCP names identify direct calls in logs without source metadata", a
   for (const other of ["mcp__", "my_mcp__tool", "mcpish"])
     assert.equal(getMcpToolKind(other), undefined);
 });
+
+test("routed replies use the served model for spend and the requested route for cache continuity", () => {
+  const a = assistantEntry("a", null, "2026-07-01T11:00:00Z", {
+    model: "router",
+    usage: usageRaw({ input: 4000, cacheRead: 3000 }),
+  });
+  const b = assistantEntry("b", "a", "2026-07-01T11:01:00Z", {
+    model: "router",
+    usage: usageRaw({ input: 7000, costInput: 0.021 }),
+  });
+  a.message.responseModel = "served-a";
+  b.message.responseModel = "served-b";
+  const analysis = analyzeSessionEntries([a, b]);
+  assert.equal(analysis.cacheMisses.worst[0].modelChanged, false);
+  assert.deepEqual(
+    analysis.primaryAssistant.timeline.map((turn) => turn.modelId),
+    ["served-a", "served-b"],
+  );
+});
