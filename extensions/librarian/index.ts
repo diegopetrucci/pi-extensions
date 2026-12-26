@@ -34,7 +34,7 @@ import type { FileHandle } from "node:fs/promises";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
+import { firstOutsideToolPath } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { readFinalAssistant, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
@@ -1015,35 +1015,17 @@ function createLibrarianRuntimeGuardExtension(options: {
         }
         const isAllowedPath = (p: string) => allowedRoots.some((root) => isInside(root, p));
         try {
-          const { strict, fallbacks } = toolPathCandidates("read", input.path, options.workspace);
-          // Every strict candidate is checked regardless of existence, following symlinks
-          // through the nearest existing ancestor and dangling links.
-          for (const candidate of strict) {
-            const resolved = await resolveThroughSymlinks(candidate);
-            if (!isAllowedPath(resolved))
-              return {
-                block: true,
-                reason: `Librarian read is limited to its workspace/cache: ${resolved}`,
-              };
-          }
-          // Spelling-variant fallbacks (Pi uses one only if it exists): strict when lexically allowed; otherwise they
-          // only matter if they exist.
-          for (const variant of fallbacks) {
-            if (
-              !isAllowedPath(variant) &&
-              !(await fs.lstat(variant).then(
-                () => true,
-                () => false,
-              ))
-            )
-              continue;
-            const resolved = await resolveThroughSymlinks(variant);
-            if (!isAllowedPath(resolved))
-              return {
-                block: true,
-                reason: `Librarian read is limited to its workspace/cache: ${resolved}`,
-              };
-          }
+          const resolved = await firstOutsideToolPath(
+            "read",
+            input.path,
+            options.workspace,
+            isAllowedPath,
+          );
+          if (resolved !== undefined)
+            return {
+              block: true,
+              reason: `Librarian read is limited to its workspace/cache: ${resolved}`,
+            };
         } catch {
           return { block: true, reason: "Librarian read path could not be resolved safely." };
         }

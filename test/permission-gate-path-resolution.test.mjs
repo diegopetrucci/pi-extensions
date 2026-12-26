@@ -606,3 +606,22 @@ test("permission-gate: non-protected paths, including in a Bob's repo cwd, need 
     }
   }
 });
+
+test("write confirmation and context protection retain different policies for environment templates", async () => {
+  const { defaultConfig, isProtectedPath } =
+    await import("../extensions/dynamic-context-pruning/index.ts");
+  const { pi, handlers } = createPi();
+  (await loadExtension("extensions/permission-gate/index.ts"))(pi);
+  const cwd = process.cwd();
+  for (const [file, blocked] of [
+    ["src/.env", true],
+    ["src/.env.example", false],
+  ]) {
+    const decision = await handlers.get("tool_call")(
+      { toolName: "write", input: { path: file, content: "example" } },
+      { hasUI: false, cwd },
+    );
+    assert.equal(!!decision?.block, blocked, file);
+    assert.equal(isProtectedPath(file, defaultConfig().protections), true);
+  }
+});

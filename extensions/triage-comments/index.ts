@@ -9,7 +9,7 @@ import {
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
 import * as path from "node:path";
-import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
+import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import { pullRequestNumber, currentBranchName } from "./git-references.ts";
@@ -420,37 +420,8 @@ function createTriageRuntimeGuardExtension(options: {
         };
       }
 
-      if (event.toolName === "read") {
-        const reason = await assertToolPathInsideCwd(
-          options.cwd,
-          (event.input as { path?: unknown }).path,
-          "read",
-        );
-        if (reason) return { block: true, reason };
-      }
-
-      if (event.toolName === "grep" || event.toolName === "find" || event.toolName === "ls") {
-        const reason = await assertToolPathInsideCwd(
-          options.cwd,
-          (event.input as { path?: unknown }).path,
-          event.toolName,
-        );
-        if (reason) return { block: true, reason };
-        if (event.toolName === "grep") {
-          const globReason = getUnsafePathPatternReason(
-            (event.input as { glob?: unknown }).glob,
-            "grep glob",
-          );
-          if (globReason) return { block: true, reason: globReason };
-        }
-        if (event.toolName === "find") {
-          const patternReason = getUnsafePathPatternReason(
-            (event.input as { pattern?: unknown }).pattern,
-            "find pattern",
-          );
-          if (patternReason) return { block: true, reason: patternReason };
-        }
-      }
+      const pathReason = await checkInspectionPath(options.cwd, event.toolName, event.input);
+      if (pathReason) return { block: true, reason: pathReason };
 
       if (event.toolName === "bash") {
         const input = event.input as { command?: unknown; timeout?: unknown };

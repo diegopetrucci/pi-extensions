@@ -29,6 +29,7 @@
     "subagent-answer.ts",
     "subagent-runtime.ts",
     "subagent-project-trust.ts",
+    "git-read-policy.ts",
     "read-only-bash.ts",
     "README.md",
     "CHANGELOG.md",
