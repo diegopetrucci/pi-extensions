@@ -349,6 +349,7 @@ test("todo returns focused error details without mutating state", async () => {
   const tool = getTodoTool(tools);
 
   const missingText = await tool.execute("todo-14", { action: "add" }, undefined, undefined, {});
+  assert.equal(missingText.isError, true);
   assert.equal(missingText.content[0].text, "Error: text required for add");
   assert.deepEqual(missingText.details, {
     action: "add",
@@ -358,6 +359,7 @@ test("todo returns focused error details without mutating state", async () => {
   });
 
   const missingId = await tool.execute("todo-15", { action: "toggle" }, undefined, undefined, {});
+  assert.equal(missingId.isError, true);
   assert.equal(missingId.content[0].text, "Error: id required for toggle");
   assert.deepEqual(missingId.details, {
     action: "toggle",
@@ -374,6 +376,7 @@ test("todo returns focused error details without mutating state", async () => {
     undefined,
     {},
   );
+  assert.equal(missingTodo.isError, true);
   assert.equal(missingTodo.content[0].text, "Todo #99 not found");
   assert.deepEqual(missingTodo.details, {
     action: "toggle",
@@ -383,6 +386,7 @@ test("todo returns focused error details without mutating state", async () => {
   });
 
   const listed = await tool.execute("todo-18", { action: "list" }, undefined, undefined, {});
+  assert.notEqual(listed.isError, true);
   assert.equal(listed.content[0].text, "[ ] #1: Keep state");
   assert.deepEqual(listed.details, {
     action: "list",
@@ -547,4 +551,21 @@ test("todo renderCall and renderResult cover focused text branches without snaps
     ),
     ["✓ Cleared all todos"],
   );
+});
+
+test("todo renders the raw Pi failure for incomplete or unknown result details", async () => {
+  const { pi, tools } = createExtensionHarness();
+  (await loadExtension("extensions/todo/index.ts"))(pi);
+  const tool = getTodoTool(tools);
+  for (const details of [
+    {},
+    { action: "list" },
+    { action: "add", todos: [], nextId: 1 },
+    { action: "other", todos: [], nextId: 1 },
+  ]) {
+    const result = { content: [{ type: "text", text: "Tool call blocked" }], details };
+    assert.deepEqual(renderLines(tool.renderResult(result, { expanded: false }, plainTheme, {})), [
+      "Tool call blocked",
+    ]);
+  }
 });

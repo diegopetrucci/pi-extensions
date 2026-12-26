@@ -49,11 +49,14 @@ function buildSections(lines: string[]): LastAssistantMessageSection[] {
 
   const flushSection = (endIndex: number): void => {
     if (startIndex == null) return;
+    const startLine = startIndex + 1;
+    const endLine = endIndex + 1;
     sections.push({
       id: `section-${sections.length + 1}`,
       index: sections.length + 1,
-      startLine: startIndex + 1,
-      endLine: endIndex + 1,
+      startLine,
+      endLine,
+      lineRange: startLine === endLine ? `line ${startLine}` : `lines ${startLine}-${endLine}`,
       preview: truncateExcerpt(lines[startIndex], SECTION_PREVIEW_LIMIT),
     });
     startIndex = null;

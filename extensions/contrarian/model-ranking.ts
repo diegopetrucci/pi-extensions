@@ -17,12 +17,20 @@ export type ModelPreferences = {
   providers: ProviderPreferences;
   frontier?: readonly ModelPattern[];
   versionSeparators: VersionSeparators;
+  // Code Reviewer follows the full ladder. Oracle and Contrarian promote only the first match.
+  rankAllPreferences?: boolean;
 };
 
 function parseVersionScore(text: string, separators: VersionSeparators): number {
   const pattern = separators === "dots" ? /\d+(?:\.\d+){0,2}/g : /\d+(?:[._-]\d+)*/g;
+  // Remove snapshot dates before splitting on each role's version separators.
+  // Four or more digits also cover compact dates, build IDs and token counts.
+  const versionText = text
+    .replace(/(?:19|20)\d{2}(?:[-_./]\d{1,2}){1,2}(?!\d)/g, " ")
+    .replace(/\d{4,}/g, " ")
+    .replace(/(?:\d+x)?\d+(?:\.\d+)?\s*(?:[kmbt]|-?bit|tokens?)(?![a-z0-9])/g, " ");
   let best = 0;
-  for (const match of text.match(pattern) ?? []) {
+  for (const match of versionText.match(pattern) ?? []) {
     const [major = "0", minor = "0", patch = "0"] = match.split(/[._-]/);
     const score = Number(major) * 1_000_000 + Number(minor) * 1_000 + Number(patch);
     if (score > best) best = score;
@@ -71,7 +79,7 @@ function selectPreferred<M extends Candidate>(
   candidates: M[],
   preferences: ModelPreferences,
   provider?: string,
-): M | undefined {
+): Set<M> {
   const key = provider?.toLowerCase();
   const lists = key
     ? [Object.hasOwn(preferences.providers, key) ? preferences.providers[key] : []]
@@ -83,31 +91,34 @@ function selectPreferred<M extends Candidate>(
     id: model.id.toLowerCase(),
     text: `${model.id} ${model.name ?? ""}`.toLowerCase(),
   }));
+  const matches = new Set<M>();
   for (const patterns of lists) {
     for (const pattern of patterns) {
-      const match = entries.find(preferenceMatcher(pattern));
-      if (match) return match.model;
+      const matchesPattern = preferenceMatcher(pattern);
+      for (const entry of entries) {
+        if (!matchesPattern(entry)) continue;
+        matches.add(entry.model);
+        if (!preferences.rankAllPreferences || matches.size === candidates.length) return matches;
+      }
     }
   }
-  return undefined;
+  return matches;
 }
 
-// Only the first preference match jumps ahead. Remaining candidates keep their score order.
 export function orderModels<M extends Candidate>(
   candidates: M[],
   preferences: ModelPreferences,
   provider?: string,
 ) {
-  const preferred = selectPreferred(candidates, preferences, provider);
+  const matches = selectPreferred(candidates, preferences, provider);
+  const preferred = matches.values().next().value;
   const { versionSeparators } = preferences;
   const sorted = candidates
+    .filter((model) => !matches.has(model))
     .map((model) => ({ model, score: rankModel(model, versionSeparators) }))
     .sort((a, b) => b.score - a.score)
     .map(({ model }) => model);
-  const orderedModels = preferred
-    ? [preferred, ...sorted.filter((model) => model !== preferred)]
-    : sorted;
-  return { preferred, orderedModels };
+  return { preferred, orderedModels: [...matches, ...sorted] };
 }
 
 function modelText(model: Candidate): string {

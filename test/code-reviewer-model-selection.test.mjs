@@ -390,6 +390,35 @@ test("code_reviewer auto-selection works without ctx.model, clamps active thinki
   assert.equal(createCalls[0].thinkingLevel, "high");
 });
 
+test("code_reviewer retries Sol before Terra after an unavailable Astra in either provider tier", async (t) => {
+  const { extension, getCreateAgentSessionCalls, setCreateAgentSessionBehaviors } =
+    await loadCodeReviewerExtensionWithMockPi(t);
+  const harness = createExtensionHarness();
+  harness.pi.getThinkingLevel = () => "high";
+  extension(harness.pi);
+  const catalog = getBuiltinModels("openai");
+  const available = ["gpt-6.1-terra", "gpt-6-sol", "gpt-6.3-astra"].map((id) =>
+    catalog.find((model) => model.id === id),
+  );
+  for (const model of [available[0], { provider: "anthropic", id: "claude-opus-5" }]) {
+    setCreateAgentSessionBehaviors([
+      { type: "throw", message: "404 model not found" },
+      { type: "return", text: "review ok" },
+    ]);
+    const result = await harness.tools
+      .get("code_reviewer")
+      .execute("retry", { task: "Review this change." }, undefined, undefined, {
+        cwd: repoRoot,
+        ...createModelSelectionContext({ model, available }),
+      });
+    assert.deepEqual(
+      getCreateAgentSessionCalls().map((call) => call.model.id),
+      ["gpt-6.3-astra", "gpt-6-sol"],
+    );
+    assert.equal(result.details.modelRef, "openai/gpt-6-sol");
+  }
+});
+
 test("code_reviewer falls back to lower-priority selected models when preferred contrarian candidates are unavailable and reports the successful fallback model", async (t) => {
   const { extension, getCreateAgentSessionCalls, setCreateAgentSessionBehaviors } =
     await loadCodeReviewerExtensionWithMockPi(t);

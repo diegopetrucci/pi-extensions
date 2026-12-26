@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -75,6 +78,7 @@ test("parseArgs parses --sweep-max (both forms) and defaults it to undefined", (
   assert.equal(parseArgs(["--sweep-max=75"]).sweepMax, 75);
   assert.throws(() => parseArgs(["--sweep-max", "0"]));
   assert.throws(() => parseArgs(["--sweep-max", "nope"]));
+  assert.throws(() => parseArgs(["--sweep-max=0.1"]));
 });
 
 // ---------------------------------------------------------------------------
@@ -238,9 +242,148 @@ test("replaySession is deterministic across repeated runs on the same fixture", 
   assert.deepEqual(a, b);
 });
 
+// Use the runtime as the reference, including its persistence across calls.
+function liveBatches(messages, config, ratio, thresholds = config.gate.breakEvenThresholdByState) {
+  const persistedDecisions = [];
+  const knownIdempotencyKeys = new Set();
+  const batches = [];
+  let remaining = messages.filter((m) => m.role === "assistant").length;
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== "assistant") continue;
+    const prefix = messages.slice(0, index);
+    const result = dcp.runDynamicContextPruningPipeline({
+      config: {
+        ...config,
+        gate: { ...config.gate, cachedPriceRatio: ratio, breakEvenThresholdByState: thresholds },
+      },
+      messages: prefix,
+      persistedDecisions,
+      knownIdempotencyKeys,
+      agentState: dcp.classifyAgentStateFromMessages(prefix),
+    });
+    if (result.gate.cost) {
+      const { penalty, recurringSaving } = result.gate.cost;
+      batches.push({
+        ...result.gate,
+        index,
+        remaining,
+        net: remaining * recurringSaving - penalty,
+      });
+    }
+    for (const decision of result.newlyAppliedDecisions) {
+      persistedDecisions.push(decision);
+      knownIdempotencyKeys.add(decision.idempotencyKey);
+    }
+    remaining--;
+  }
+  return batches;
+}
+
+function batchMessages() {
+  return [
+    userMsg("go"),
+    toolCallMsg("old-a", "lookup", { id: 1 }),
+    toolResultMsg("old-a", "lookup", tokensOfText(425)),
+    toolCallMsg("old-b", "read", { path: "b" }),
+    toolResultMsg("old-b", "read", tokensOfText(425)),
+    toolCallMsg("new-a", "lookup", { id: 1 }),
+    toolResultMsg("new-a", "lookup", tokensOfText(320)),
+    toolCallMsg("new-b", "edit", { path: "b" }),
+    toolResultMsg("new-b", "edit", "ok"),
+    userMsg("again"),
+    assistantTextMsg("ok"),
+  ];
+}
+
+test("the default gate prices a mixed-strategy batch once and accepts it together", () => {
+  const config = dcp.normalizeConfig({ protections: { recentTurns: 1 } });
+  const messages = batchMessages();
+  const [live] = liveBatches(messages, config, 0.1);
+  assert.equal(live.accepted.length, 2);
+  const result = replaySession("batch", messages, { config, ratios: [0.1] });
+  assert.equal(result.candidates.length, 2);
+  for (const candidate of result.candidates) {
+    const row = candidate.byRatio[0.1];
+    assert.equal(row.gatedAcceptedDefault, true);
+    assert.equal(row.breakEvenCalls, live.cost.breakEvenCalls);
+  }
+  const totals = Object.values(aggregateBySessionAndStrategy(result, 0.1));
+  assert.equal(totals.length, 2);
+  assert.ok(
+    Math.abs(totals.reduce((sum, a) => sum + a.totalPenalty, 0) - live.cost.penalty) < 1e-9,
+  );
+  assert.ok(
+    Math.abs(totals.reduce((sum, a) => sum + a.totalRealizedNetBenefit, 0) - live.net) < 1e-9,
+  );
+});
+
+test("rejected targets retry with later proposals per ratio and per swept threshold", () => {
+  const config = dcp.normalizeConfig({ protections: { recentTurns: 0 } });
+  const messages = batchMessages();
+  // The first opportunity is mid-loop. The next batch at turn start can include both targets.
+  const [early, late] = liveBatches(messages, config, 0.1);
+  assert.equal(early.rejected.length, 1);
+  assert.equal(late.accepted.length, 2);
+  const ratios = [0.1, 1, 0];
+  const result = replaySession("retry", messages, { config, ratios });
+  const first = result.candidates.find((c) => c.toolCallId === "old-a");
+  assert.equal(first.byRatio[0.1].gatedAcceptedDefault, true);
+  assert.equal(first.byRatio[0.1].boundaryMessageIndex, late.index);
+  assert.equal(first.byRatio[0.1].actualRemainingCalls, late.remaining);
+  assert.equal(first.byRatio[1].boundaryMessageIndex, early.index);
+  assert.equal(first.byRatio[0].gatedAcceptedDefault, false);
+  const rejected = aggregateBySessionAndStrategy(result, 0);
+  assert.equal(rejected.dedupe.totalPenalty, 0);
+  assert.equal(rejected.dedupe.totalRealizedNetBenefit, 0);
+
+  const aggregate = computeAggregate([result], ratios, { sweepMax: 32 });
+  for (const [policy, sweep] of Object.entries(aggregate.thresholdSweepByRatio[0.1])) {
+    for (const { threshold, total } of sweep.curve) {
+      const settings = { ...config.gate.breakEvenThresholdByState };
+      if (policy !== "idle") settings.mid_loop = threshold;
+      if (policy !== "mid_loop") settings.idle = threshold;
+      const expected = liveBatches(messages, config, 0.1, settings)
+        .filter((batch) => batch.accepted.length)
+        .reduce((sum, batch) => sum + batch.net, 0);
+      assert.ok(
+        Math.abs(expected - total) < 1e-9,
+        `${policy} at T=${threshold}: expected ${expected}, got ${total}`,
+      );
+    }
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Aggregation / threshold sweep
 // ---------------------------------------------------------------------------
+
+test("a later strategy can claim a previously rejected target but never claim an accepted target twice", () => {
+  const config = dcp.normalizeConfig({ protections: { recentTurns: 0 } });
+  const messages = [
+    userMsg("go"),
+    toolCallMsg("old", "read", { path: "a" }),
+    toolResultMsg("old", "read", tokensOfText(400)),
+    toolCallMsg("change", "edit", { path: "a" }),
+    toolResultMsg("change", "edit", "ok"),
+    toolCallMsg("again", "read", { path: "a" }),
+    toolResultMsg("again", "read", "latest"),
+    userMsg("continue"),
+    assistantTextMsg("ok"),
+  ];
+  const result = replaySession("changed", messages, { config, ratios: [0.1, 1] });
+  assert.equal(result.candidates.length, 1);
+  const [candidate] = result.candidates;
+  assert.equal(candidate.strategyId, "superseded-file-ops");
+  assert.equal(candidate.byRatio[0.1].strategyId, "dedupe");
+  assert.equal(candidate.byRatio[1].strategyId, "superseded-file-ops");
+  assert.equal(aggregateBySessionAndStrategy(result, 0.1).dedupe.gatedAcceptedCount, 1);
+  const live = liveBatches(messages, config, 1);
+  assert.equal(live.length, 1);
+  assert.equal(
+    computeAggregate([result], [1]).thresholdSweepByRatio[1].overall.totalAtRecommended,
+    live[0].net,
+  );
+});
 
 test("aggregateBySessionAndStrategy folds candidates into per-strategy totals", async () => {
   const messages = await loadFixtureMessages("multi-turn.jsonl");
@@ -370,6 +513,27 @@ test("sweepThresholdWithAutoExpand respects an explicit --sweep-max even when lo
   assert.equal(expanded.boundaryPinned, true);
 });
 
+test("the sweep searches beyond a flat early winner and respects explicit ceilings", () => {
+  const candidates = stepCandidates(0.1, [2, 35]);
+  const result = sweepThresholdWithAutoExpand(candidates, 0.1);
+  assert.equal(result.recommended, 35);
+  assert.equal(result.totalAtRecommended, 2);
+  assert.deepEqual(result.curve, sweepThreshold(candidates, 0.1, 35).curve);
+
+  const limited = sweepThresholdWithAutoExpand(candidates, 0.1, { sweepMax: 33 });
+  assert.equal(limited.maxTested, 33);
+  assert.equal(limited.recommended, 2);
+  assert.equal(limited.totalAtRecommended, 1);
+});
+
+test("large explicit sweeps include fractional break-even changes without expanding flat spans", () => {
+  const candidates = stepCandidates(0.1, [2, 512.25, Infinity]);
+  const sweep = sweepThresholdWithAutoExpand(candidates, 0.1, { sweepMax: 1_000_000 });
+  assert.equal(sweep.recommended, 513);
+  assert.deepEqual(sweep.curve.at(-1), { threshold: 1_000_000, total: 2 });
+  assert.ok(sweep.curve.length <= 502);
+});
+
 test("computeAggregate reports overall/mid_loop/idle threshold sweeps and a remaining-calls distribution", async () => {
   const messages = await loadFixtureMessages("multi-turn.jsonl");
   const result = replaySession("multi-turn.jsonl", messages, { ratios: [0.1] });
@@ -427,6 +591,110 @@ test("computeAggregate threads an explicit sweepMax down into every ratio/turn-s
 // ---------------------------------------------------------------------------
 // runBenchmark (full harness entry point) + JSON shape
 // ---------------------------------------------------------------------------
+
+async function writeSession(t, entries, header = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "dcp-benchmark-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "test.jsonl");
+  const lines = [{ type: "session", version: 3, ...header }, ...entries];
+  await writeFile(file, lines.map((entry) => JSON.stringify(entry)).join("\n"));
+  return file;
+}
+
+test("the CLI fails without recommendations when all session files lack calls", async (t) => {
+  const headerOnly = await writeSession(t, []);
+  const result = spawnSync(process.execPath, [modulePath, headerOnly, "--json"], {
+    encoding: "utf8",
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /no usable sessions/i);
+  assert.equal(result.stdout, "");
+
+  const userOnly = await writeSession(t, [{ type: "message", message: userMsg("go") }]);
+  const skipped = await runBenchmark({ paths: [userOnly], ratios: [0.1] });
+  assert.equal(skipped.sessionResults.length, 0);
+  assert.equal(skipped.aggregate, undefined);
+});
+
+test("a malformed assistant cannot abort later session replay or compression", async (t) => {
+  const invalid = await writeSession(t, [
+    { type: "message", message: { role: "assistant", content: [null] } },
+    { type: "message", message: assistantTextMsg("next") },
+  ]);
+  const valid = fixture("range-compression.jsonl");
+  const result = await runBenchmark({
+    paths: [invalid, valid],
+    ratios: [0.1],
+    simulateCompression: true,
+    simMinRangeTokens: 500,
+  });
+  assert.deepEqual(result.sessionFiles, [invalid, valid]);
+  assert.deepEqual(
+    result.sessionResults.map((s) => s.sessionFile),
+    [valid],
+  );
+  assert.ok(result.simulated.rangeCount > 0);
+});
+
+test("the harness resolves relative file operations in the session cwd", async (t) => {
+  const messages = [
+    userMsg("read"),
+    toolCallMsg("r", "read", { path: "a" }),
+    toolResultMsg("r", "read", tokensOfText(400)),
+    toolCallMsg("e", "edit", { path: "/repo/a" }),
+    toolResultMsg("e", "edit", "ok"),
+    ...buildRangeFixtureMessages({ turns: 0 }),
+  ];
+  const entries = messages.map((message) => ({ type: "message", message }));
+  const same = await writeSession(t, entries, { cwd: "/repo" });
+  const different = await writeSession(t, entries, { cwd: "/other" });
+  const { sessionResults } = await runBenchmark({ paths: [same, different], ratios: [0.1] });
+  assert.deepEqual(
+    sessionResults.map((s) => s.candidates.map((c) => c.toolCallId)),
+    [["r"], []],
+  );
+});
+
+test("only active compactions or context edits disqualify a session from both replay modes", async (t) => {
+  const entries = buildRangeFixtureMessages({ turns: 1 }).map((message, index) => ({
+    type: "message",
+    message,
+    id: String(index),
+    parentId: index ? String(index - 1) : null,
+  }));
+  const edit = {
+    type: "context_edit",
+    id: "edit",
+    parentId: entries.at(-1).id,
+    targetId: "2",
+    replacement: null,
+  };
+  const compact = {
+    type: "compaction",
+    id: "compact",
+    parentId: entries.at(-1).id,
+    firstKeptEntryId: "4",
+  };
+  const edited = await writeSession(t, [...entries, edit]);
+  const compacted = await writeSession(t, [...entries, compact]);
+  const valid = await writeSession(t, [
+    ...entries,
+    edit,
+    { id: "last", parentId: entries.at(-1).id, type: "message", message: assistantTextMsg("ok") },
+  ]);
+  const result = await runBenchmark({
+    paths: [edited, compacted, valid],
+    ratios: [0.1],
+    simulateCompression: true,
+    simMinRangeTokens: 100,
+  });
+  assert.deepEqual(
+    result.sessionResults.map((s) => s.sessionFile),
+    [valid],
+  );
+  assert.equal(result.simulated.rangeCount, 1);
+});
 
 test("runBenchmark processes all fixture sessions and produces the documented JSON shape", async () => {
   const { sessionFiles, sessionResults, aggregate, ratios } = await runBenchmark({
@@ -621,6 +889,44 @@ test("computeSimulatedRangeExclusions leaves unprotected messages untouched", ()
   const protections = dcp.normalizeConfig(undefined).protections;
   const excluded = computeSimulatedRangeExclusions(messages, pairIndex, protections);
   assert.deepEqual(excluded, [false, false, false, false]);
+});
+
+test("simulated ranges protect nested paths and every occurrence of ambiguous IDs", () => {
+  const nested = { files: [{ path: ".env" }] };
+  const messages = [
+    toolCallMsg("x", "lookup", nested),
+    toolResultMsg("x", "lookup", "one"),
+    toolCallMsg("x", "lookup", {}),
+    toolResultMsg("x", "lookup", "two"),
+    toolCallMsg("y", "lookup", nested),
+    toolResultMsg("y", "lookup", "three"),
+  ];
+  const exclusions = computeSimulatedRangeExclusions(
+    messages,
+    dcp.buildToolCallPairIndex(messages),
+    dcp.defaultConfig().protections,
+  );
+  assert.deepEqual(exclusions, [true, true, true, true, true, true]);
+});
+
+test("the harness skips ambiguous calls and never proposes nested protected data", async (t) => {
+  const messages = [
+    userMsg("run"),
+    toolCallMsg("x", "lookup", { files: [{ path: ".env" }] }),
+    toolResultMsg("x", "lookup", tokensOfText(400)),
+    toolCallMsg("y", "lookup", { files: [{ path: ".env" }] }),
+    toolResultMsg("y", "lookup", "two"),
+    ...buildRangeFixtureMessages({ turns: 0 }),
+  ];
+  const entries = messages.map((message) => ({ type: "message", message }));
+  const protectedFile = await writeSession(t, entries);
+  const ambiguous = await writeSession(t, [...entries, entries[1]]);
+  const result = await runBenchmark({ paths: [ambiguous, protectedFile], ratios: [0.1] });
+  assert.deepEqual(
+    result.sessionResults.map((s) => s.sessionFile),
+    [protectedFile],
+  );
+  assert.equal(result.aggregate.candidateCount, 0);
 });
 
 /** Build a session: N "old" turns each with a sizeable tool read, then `fillerTurns` small trailing turns. */
@@ -847,6 +1153,22 @@ test("buildSimulatedCandidate: a higher summarizer cost multiplier strictly incr
   }).byRatio[0.1];
   assert.ok(expensive.oneTimeCost > cheap.oneTimeCost);
   assert.ok(expensive.realizedNetBenefit < cheap.realizedNetBenefit);
+});
+
+test("expanding summaries incur a cost on every call even with a free summarizer", () => {
+  const range = { rangeTokens: 100, tailTokensAfterEarliestChange: 150, actualRemainingCalls: 3 };
+  const { byRatio } = buildSimulatedCandidate(range, {
+    fraction: 0.1,
+    summaryMinTokens: 200,
+    summarizerCostMult: 0,
+    ratios: [0.1, 1],
+  });
+  assert.equal(byRatio[0.1].recurringSaving, -10);
+  assert.equal(byRatio[0.1].realizedNetBenefit, -135 - 3 * 10);
+  assert.equal(byRatio[0.1].breakEvenCalls, Infinity);
+  assert.equal(byRatio[1].oneTimeCost, 0);
+  assert.equal(byRatio[1].breakEvenCalls, Infinity);
+  assert.equal(byRatio[1].realizedNetBenefit, -300);
 });
 
 test("computeSimulatedAggregate: distinct --sim-summary-fraction values produce distinct populations/totals", () => {

@@ -4,10 +4,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import {
-  composeAnnotateLastMessagePrompt,
-  hasAnnotateLastMessageFeedback,
-} from "../extensions/annotate-last-message/prompt.ts";
+import { composeAnnotateLastMessagePrompt } from "../extensions/annotate-last-message/prompt.ts";
 import { findLastAssistantMessage } from "../extensions/annotate-last-message/session.ts";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -280,14 +277,11 @@ test("annotate-git-diff prompt helper composes scoped review feedback for branch
       path: "src/app.ts",
       worktreeStatus: "modified",
       hasWorkingTreeFile: true,
-      inGitDiff: true,
       gitDiff: {
         status: "modified",
         oldPath: "src/app.ts",
         newPath: "src/app.ts",
         displayPath: "src/app.ts",
-        hasOriginal: true,
-        hasModified: true,
       },
       kind: "text",
       mimeType: null,
@@ -297,14 +291,11 @@ test("annotate-git-diff prompt helper composes scoped review feedback for branch
       path: "src/new.ts",
       worktreeStatus: "renamed",
       hasWorkingTreeFile: true,
-      inGitDiff: true,
       gitDiff: {
         status: "renamed",
         oldPath: "src/old.ts",
         newPath: "src/new.ts",
         displayPath: "src/old.ts -> src/new.ts",
-        hasOriginal: true,
-        hasModified: true,
       },
       kind: "text",
       mimeType: null,
@@ -374,14 +365,11 @@ test("annotate-git-diff prompt helper skips blank comments while preserving numb
       path: "src/app.ts",
       worktreeStatus: "modified",
       hasWorkingTreeFile: true,
-      inGitDiff: true,
       gitDiff: {
         status: "modified",
         oldPath: "src/app.ts",
         newPath: "src/app.ts",
         displayPath: "src/app.ts",
-        hasOriginal: true,
-        hasModified: true,
       },
       kind: "text",
       mimeType: null,
@@ -525,14 +513,11 @@ test("annotate-git-diff commit file helper sorts files and preserves rename meta
       path: "src/a-first.ts",
       worktreeStatus: null,
       hasWorkingTreeFile: false,
-      inGitDiff: true,
       gitDiff: {
         status: "added",
         oldPath: null,
         newPath: "src/a-first.ts",
         displayPath: "src/a-first.ts",
-        hasOriginal: false,
-        hasModified: true,
       },
       kind: "text",
       mimeType: null,
@@ -541,14 +526,11 @@ test("annotate-git-diff commit file helper sorts files and preserves rename meta
       path: "src/new-name.ts",
       worktreeStatus: null,
       hasWorkingTreeFile: false,
-      inGitDiff: true,
       gitDiff: {
         status: "renamed",
         oldPath: "src/old-name.ts",
         newPath: "src/new-name.ts",
         displayPath: "src/old-name.ts -> src/new-name.ts",
-        hasOriginal: true,
-        hasModified: true,
       },
       kind: "text",
       mimeType: null,
@@ -557,14 +539,11 @@ test("annotate-git-diff commit file helper sorts files and preserves rename meta
       path: "src/z-last.ts",
       worktreeStatus: null,
       hasWorkingTreeFile: false,
-      inGitDiff: true,
       gitDiff: {
         status: "deleted",
         oldPath: "src/z-last.ts",
         newPath: null,
         displayPath: "src/z-last.ts",
-        hasOriginal: true,
-        hasModified: false,
       },
       kind: "text",
       mimeType: null,
@@ -649,6 +628,7 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
               index: 1,
               startLine: 1,
               endLine: 1,
+              lineRange: "line 1",
               preview: "First line",
             },
             {
@@ -656,6 +636,7 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
               index: 2,
               startLine: 3,
               endLine: 3,
+              lineRange: "line 3",
               preview: "Second line",
             },
           ],
@@ -690,6 +671,7 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
             index: 1,
             startLine: 1,
             endLine: 3,
+            lineRange: "lines 1-3",
             preview: `${"A".repeat(95)}…`,
           },
         ],
@@ -734,6 +716,7 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
         index: 1,
         startLine: 1,
         endLine: 1,
+        lineRange: "line 1",
         preview: "Intro paragraph",
       },
       {
@@ -741,6 +724,7 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
         index: 2,
         startLine: 3,
         endLine: 3,
+        lineRange: "line 3",
         preview: "Implementation details go here",
       },
     ],
@@ -761,7 +745,6 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
     ],
   };
 
-  assert.equal(hasAnnotateLastMessageFeedback(payload), true);
   assert.equal(
     composeAnnotateLastMessagePrompt(message, payload),
     [
@@ -797,12 +780,12 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
     ].join("\n"),
   );
   assert.equal(
-    hasAnnotateLastMessageFeedback({
+    composeAnnotateLastMessagePrompt(message, {
       type: "submit",
       overallComment: "   ",
       inlineComments: [{ line: 1, body: "   " }],
       sectionComments: [{ sectionId: "section-1", body: "   " }],
     }),
-    false,
+    "",
   );
 });

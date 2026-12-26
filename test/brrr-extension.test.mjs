@@ -766,3 +766,60 @@ test("brrr uses the last assistant message, truncates payloads, and logs webhook
   });
   assert.deepEqual(consoleErrors, ["brrr notification failed: Unexpected response status 500."]);
 });
+
+test("brrr substitutes both placeholders once and treats project names literally", async (t) => {
+  const { agentDir, projectDir } = setupTempDirs(t);
+  setAgentDirEnv(t, agentDir);
+  writeBrrrConfig(path.join(agentDir, "extensions", "brrr.json"), {
+    enabled: true,
+    onlyWhenInteractive: false,
+    idleSeconds: null,
+    webhook: "https://api.brrr.now/v1/br_test",
+    title: "Done {project} {cwd}",
+    message: "Fallback {project}",
+    includeLastAssistantMessage: true,
+  });
+  const calls = patchFetch(t, async () => ({ status: 200 }));
+  const { pi, handlers } = createExtensionHarness();
+  (await loadFreshExtension("extensions/brrr/index.ts"))(pi);
+  const settled = handlers.get("agent_settled");
+  const project = "$&{cwd}$'";
+  const cwd = path.join(projectDir, project);
+  await settled(
+    { type: "agent_settled", aborted: false },
+    createSettledContext({ cwd, messages: [] }),
+  );
+  const { title, message } = JSON.parse(calls[0].options.body);
+  assert.equal(title, "Done " + project + " " + cwd);
+  assert.equal(message, "Fallback " + project);
+});
+
+test("brrr truncates full graphemes within the message budget", async (t) => {
+  const { agentDir, projectDir } = setupTempDirs(t);
+  setAgentDirEnv(t, agentDir);
+  writeBrrrConfig(path.join(agentDir, "extensions", "brrr.json"), {
+    enabled: true,
+    onlyWhenInteractive: false,
+    idleSeconds: null,
+    webhook: "https://api.brrr.now/v1/br_test",
+    title: "Done {project} {cwd}",
+    message: "Fallback {project}",
+    includeLastAssistantMessage: true,
+  });
+  const calls = patchFetch(t, async () => ({ status: 200 }));
+  const { pi, handlers } = createExtensionHarness();
+  (await loadFreshExtension("extensions/brrr/index.ts"))(pi);
+  const settled = handlers.get("agent_settled");
+  for (const suffix of ["🍀", "e\u0301", "👩‍💻"]) {
+    const prefix = "a".repeat(796);
+    await settled(
+      { type: "agent_settled", aborted: false },
+      createSettledContext({
+        cwd: projectDir,
+        messages: [{ role: "assistant", content: prefix + suffix + "extra" }],
+      }),
+    );
+    const { message } = JSON.parse(calls.at(-1).options.body);
+    assert.equal(message, prefix + "...");
+  }
+});
