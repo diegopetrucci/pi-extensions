@@ -136,7 +136,9 @@ function mockRunner({
   const artifacts = new Map();
   const remainingPostPublishMisses = new Map();
   return async (file, args, options = {}) => {
-    assert.equal(options.timeout, file === "npm" && args[0] === "view" ? 60_000 : undefined);
+    const registryRead =
+      file === "npm" && (args[0] === "view" || (args[0] === "pack" && !args[1].startsWith("-")));
+    assert.equal(options.timeout, registryRead ? 60_000 : undefined);
     calls.push({
       file,
       args: [...args],
@@ -802,6 +804,43 @@ test("changed narrative, changed evidence, or omitted checkout evidence fails cl
     }),
     /Checkout release document does not match release tag v1\.2\.3/,
   );
+});
+
+test("a timeout downloading a fallback tarball fails verification and cleans up", async (t) => {
+  const { root, snapshot } = await fixture(t);
+  const run = mockRunner({
+    root,
+    snapshot,
+    publishedSpecs: new Set(["plain-addon@1.2.3"]),
+    registryDistOverrides: {
+      "plain-addon@1.2.3": { shasum: "other", integrity: "sha512-other" },
+    },
+  });
+  let destination;
+  await assert.rejects(
+    publishRelease({
+      cwd: root,
+      version: "v1.2.3",
+      dryRun: true,
+      run: async (file, args, options) => {
+        if (file === "npm" && args[0] === "pack" && args[1] === "plain-addon@1.2.3") {
+          destination = args[args.indexOf("--pack-destination") + 1];
+          assert.equal(options.timeout, 60_000);
+          return {
+            code: 1,
+            killed: true,
+            signal: "SIGTERM",
+            stdout: "",
+            stderr: "Command timed out",
+          };
+        }
+        return run(file, args, options);
+      },
+      createTagSnapshot: async () => cloneSnapshot(snapshot),
+    }),
+    /download published tarball for plain-addon@1\.2\.3 failed.*timed out/,
+  );
+  await assert.rejects(stat(destination), { code: "ENOENT" });
 });
 
 test("matching hashes or canonical tar payloads skip exact versions, while missing or mismatched content fails closed", async (t) => {

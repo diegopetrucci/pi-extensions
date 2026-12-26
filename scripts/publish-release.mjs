@@ -290,7 +290,7 @@ async function publishedPayloadMatches(spec, expectedPack, run, root) {
         tempRoot,
         `--registry=${PUBLIC_REGISTRY}`,
       ],
-      { cwd: root },
+      { cwd: root, timeout: REGISTRY_READ_TIMEOUT_MS },
       `download published tarball for ${spec}`,
     );
     const publishedPack = parsePack(result.stdout, spec);
