@@ -2,6 +2,7 @@ import { isObjectLike } from "./object-guards.ts";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { IMAGE_TOKEN_ESTIMATE, estimateTokensForText } from "./token-estimate.ts";
+import { normalizeSessionProjection as validateProjection } from "./session-projection.ts";
 
 import {
   getAgentDir,
@@ -96,10 +97,6 @@ export interface MinimalSessionProjection {
 
 const isRecord = isObjectLike;
 
-function isMinimalMessage(value: unknown): value is MinimalMessage {
-  return isRecord(value) && typeof value.role === "string" && value.role.length > 0;
-}
-
 function isResultBlock(value: unknown): value is MinimalTextContent | MinimalImageContent {
   if (!isRecord(value)) return false;
   return (
@@ -151,44 +148,8 @@ function isUsableResult(value: unknown): value is MinimalToolResultMessage {
   );
 }
 
-function isProjectionSourceEntry(value: unknown): value is MinimalSessionEntry {
-  return (
-    isRecord(value) &&
-    typeof value.type === "string" &&
-    value.type.length > 0 &&
-    typeof value.id === "string" &&
-    value.id.length > 0
-  );
-}
-
 export function normalizeSessionProjection(value: unknown): MinimalSessionProjection | undefined {
-  if (!isRecord(value) || !Array.isArray(value.entries)) return undefined;
-
-  const entries: MinimalProjectedSessionEntry[] = [];
-  for (const candidate of value.entries) {
-    if (
-      !isRecord(candidate) ||
-      !isProjectionSourceEntry(candidate.sourceEntry) ||
-      !Array.isArray(candidate.messages)
-    )
-      return undefined;
-    if (!candidate.messages.every(isMinimalMessage)) return undefined;
-    entries.push({
-      sourceEntry: candidate.sourceEntry,
-      messages: candidate.messages,
-    });
-  }
-
-  // Entries carry the provenance that Pi uses to apply omissions and
-  // replacements. Validate the optional flattened field for compatibility, but
-  // derive the messages used by pruning from entries so stale/invented records
-  // cannot bypass canonical context edits.
-  if (
-    "messages" in value &&
-    (!Array.isArray(value.messages) || !value.messages.every(isMinimalMessage))
-  )
-    return undefined;
-  return { entries, messages: entries.flatMap((entry) => entry.messages) };
+  return validateProjection(value) as MinimalSessionProjection | undefined;
 }
 
 const EXTENSION_ID = "dynamic-context-pruning";
