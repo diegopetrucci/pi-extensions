@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { readFinalAssistant, type AssistantLikeMessage } from "./subagent-answer.ts";
+import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
   SUBAGENT_MCP_TOOLS,
@@ -34,7 +35,6 @@ import { Type } from "typebox";
 const DEFAULT_MAX_SEARCH_RESULTS = 30;
 const MAX_SEARCH_RESULTS = 100;
 const MAX_TURNS = 10;
-const MAX_TOOL_CALLS_TO_KEEP = 80;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 60;
 const MAX_BASH_TIMEOUT_SECONDS = 300;
 const MAX_RUN_MS = 10 * 60 * 1000;
@@ -166,6 +166,7 @@ type LibrarianDetails = {
   cache: CacheDetails;
   model: LibrarianModelDetails;
   turns: number;
+  toolCallCount: number;
   toolCalls: ToolCall[];
   startedAt: number;
   endedAt?: number;
@@ -1367,7 +1368,7 @@ function describeNoAnswerReason(message: AssistantLikeMessage | undefined, turns
 function formatInternalFailure(details: LibrarianDetails, reason: string): string {
   return [
     `Internal librarian run failed: ${reason}.`,
-    `Diagnostics: status=${details.status}; model=${details.model.modelRef}; thinking=${details.model.thinkingLevel}; modelSelection=${details.model.autoSelected ? "auto" : "configured"}; turns=${details.turns}; toolCalls=${details.toolCalls.length}.`,
+    `Diagnostics: status=${details.status}; model=${details.model.modelRef}; thinking=${details.model.thinkingLevel}; modelSelection=${details.model.autoSelected ? "auto" : "configured"}; turns=${details.turns}; toolCalls=${totalToolCalls(details)}.`,
     'No answer was produced. This is not a reliable "no results found" signal; retry later or configure a different Librarian model with /librarian-config.',
   ].join("\n");
 }
@@ -1738,6 +1739,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         },
         model: selectedModel.details,
         turns: 0,
+        toolCallCount: 0,
         toolCalls: [],
         startedAt: Date.now(),
       };
@@ -1855,15 +1857,12 @@ export default function librarianExtension(pi: ExtensionAPI) {
                   emit();
                   break;
                 case "tool_execution_start":
-                  details.toolCalls.push({
+                  recordToolCall(details, {
                     id: event.toolCallId,
                     name: event.toolName,
                     args: event.args,
                     startedAt: Date.now(),
                   });
-                  if (details.toolCalls.length > MAX_TOOL_CALLS_TO_KEEP) {
-                    details.toolCalls.splice(0, details.toolCalls.length - MAX_TOOL_CALLS_TO_KEEP);
-                  }
                   emit();
                   break;
                 case "tool_execution_end": {
@@ -2049,7 +2048,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
           : theme.fg("muted", "cache:off");
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("librarian "))}${theme.fg(
         "dim",
-        `${details.turns} turns • ${details.toolCalls.length} tools • `,
+        `${details.turns} turns • ${totalToolCalls(details)} tools • `,
       )}${cacheLabel}`;
 
       const workspaceLine = `${theme.fg("muted", "workspace: ")}${theme.fg("toolOutput", details.workspace)}`;
@@ -2072,11 +2071,13 @@ export default function librarianExtension(pi: ExtensionAPI) {
         const callIcon = call.isError ? theme.fg("error", "✗") : theme.fg("dim", "→");
         return `${callIcon} ${theme.fg("toolOutput", formatToolCall(call))}`;
       });
+      const toolLabel =
+        totalToolCalls(details) > details.toolCalls.length ? "Recent tools:" : "Tools:";
       if (!expanded && details.toolCalls.length > 6) toolLines.unshift(theme.fg("muted", "…"));
 
       if (status === "running") {
         const parts = [header, workspaceLine, modelLine, cacheLine];
-        if (toolLines.length) parts.push("", theme.fg("muted", "Tools:"), ...toolLines);
+        if (toolLines.length) parts.push("", theme.fg("muted", toolLabel), ...toolLines);
         parts.push("", theme.fg("muted", "Searching GitHub…"));
         return new Text(parts.join("\n"), 0, 0);
       }
@@ -2093,7 +2094,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         ];
         if (answer.split("\n").length > previewLines.length)
           parts.push(formatExpandHint(theme, context));
-        if (toolLines.length) parts.push("", theme.fg("muted", "Tools:"), ...toolLines);
+        if (toolLines.length) parts.push("", theme.fg("muted", toolLabel), ...toolLines);
         return new Text(parts.join("\n"), 0, 0);
       }
 
@@ -2113,7 +2114,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
       }
       if (toolLines.length) {
         container.addChild(new Spacer(1));
-        container.addChild(new Text([theme.fg("muted", "Tools:"), ...toolLines].join("\n"), 0, 0));
+        container.addChild(new Text([theme.fg("muted", toolLabel), ...toolLines].join("\n"), 0, 0));
       }
       container.addChild(new Spacer(1));
       container.addChild(new Markdown(answer, 0, 0, getMarkdownTheme()));

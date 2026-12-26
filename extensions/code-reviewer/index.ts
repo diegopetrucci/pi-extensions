@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
+import { formatToolHistory, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -22,7 +23,6 @@ import { Type } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
-const MAX_TOOL_CALLS_TO_KEEP = 80;
 const MAX_TURNS = 8;
 const MAX_RUN_MS = 8 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
@@ -618,6 +618,7 @@ type ReviewDetails = {
   cwd: string;
   task: string;
   turns: number;
+  toolCallCount: number;
   toolCalls: ToolCall[];
   startedAt: number;
   endedAt?: number;
@@ -1143,14 +1144,13 @@ function formatDuration(ms: number): string {
 
 function appendRunDetails(report: string, details: ReviewDetails): string {
   const trimmed = report.trim();
-  const toolSummary =
-    details.toolCalls.length > 0 ? details.toolCalls.map(formatToolCall).join("; ") : "none";
+  const toolSummary = formatToolHistory(details, formatToolCall);
   const duration = formatDuration((details.endedAt ?? Date.now()) - details.startedAt);
   const modelSummary = details.modelRef ? `model ${details.modelRef}` : "model unknown";
   const thinkingSummary = details.effectiveThinkingLevel
     ? `thinking ${details.effectiveThinkingLevel}${details.thinkingLevelNote ? ` (${details.thinkingLevelNote})` : ""}`
     : "thinking unknown";
-  const suffix = `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${details.toolCalls.length} tool call(s); duration ${duration}; cwd ${details.cwd}; tools ${toolSummary}.`;
+  const suffix = `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${totalToolCalls(details)} tool call(s); duration ${duration}; cwd ${details.cwd}; ${toolSummary}.`;
   if (!trimmed)
     return `## Verdict\nNo review output was produced.\n\n## Findings\n- major — Missing review output. Evidence: the isolated code_reviewer session returned no assistant text. Why it matters: the review could not be completed.\n\n## Validation\n- none\n\n## Scope check\nReview could not be completed.${suffix}`;
   return `${trimmed}${suffix}`;
@@ -1214,6 +1214,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         cwd,
         task,
         turns: 0,
+        toolCallCount: 0,
         toolCalls: [],
         startedAt: Date.now(),
       };
@@ -1319,13 +1320,10 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
                   emit();
                   break;
                 case "tool_execution_start":
-                  details.toolCalls.push({
+                  recordToolCall(details, {
                     name: event.toolName,
                     args: event.args,
                   });
-                  if (details.toolCalls.length > MAX_TOOL_CALLS_TO_KEEP) {
-                    details.toolCalls.splice(0, details.toolCalls.length - MAX_TOOL_CALLS_TO_KEEP);
-                  }
                   emit();
                   break;
                 case "message_update":
