@@ -15,8 +15,6 @@ const ANTHROPIC_FAST_BETA = "fast-mode-2026-02-01";
 const ANTHROPIC_SUPPORTED_MODELS = new Set([
   "claude-opus-5",
   "claude-opus-5-5",
-  "claude-opus-5-6",
-  "claude-sonnet-5-6",
   "claude-fable-5-2",
   "claude-mythos-5-2",
 ]);
@@ -66,8 +64,7 @@ const DEFAULT_CONFIG: FastConfig = {
   enabled: false,
   showStatus: true,
 };
-
-type FastOverride = "auto" | "on" | "off";
+	ype FastOverride = "auto" | "on" | "off";
 type FastProvider = "anthropic" | "openai";
 
 type FastConfig = {
@@ -189,7 +186,7 @@ function getEligibility(ctx: ExtensionContext, includeServiceTier = true): Eligi
         eligible: false,
         modelKey: key,
         reason:
-          "Fast mode is only enabled for Claude Opus 5, Claude Opus 5.5, Claude Opus 5.6, Claude Sonnet 5.6, Claude Fable 5.2, and Claude Mythos 5.2",
+          "Fast mode is only enabled for Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2, and Claude Mythos 5.2",
       };
     }
 
