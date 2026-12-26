@@ -621,6 +621,32 @@ test("librarian cleanup skips a checkout when metadata cannot be read alongside 
   assert.equal(existsSync(repo), true);
 });
 
+test("Librarian refuses cache deletion after its own absolute lease expires", async (t) => {
+  const {
+    tryAcquireCleanupLock,
+    releaseCleanupLock,
+    cleanupExpiredRepos,
+    CLEANUP_LOCK_MAX_LEASE_MS,
+  } = (await import("../extensions/librarian/index.ts")).__test__;
+  const root = mkdtempSync(path.join(os.tmpdir(), "librarian-expired-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "github.com", "acme", "widget");
+  mkdirSync(path.join(repo, ".git"), { recursive: true });
+  writeFileSync(path.join(repo, ".pi-librarian-cache.json"), JSON.stringify({ lastUsedAt: 1 }));
+  const lock = await tryAcquireCleanupLock(root);
+  assert.ok(lock);
+  try {
+    const acquired = Date.parse(lock.owner.acquiredAt);
+    t.mock.method(Date, "now", () => acquired + CLEANUP_LOCK_MAX_LEASE_MS + 1);
+    const result = await cleanupExpiredRepos(root, Date.now(), lock);
+    assert.equal(result.deleted, 0);
+    assert.match(result.errors[0], /lease expired before cache scan/);
+    assert.ok(existsSync(repo));
+  } finally {
+    await releaseCleanupLock(lock);
+  }
+});
+
 test("librarian cleanup preserves recent live owners despite delayed heartbeats", async (t) => {
   const { cleanupExpiredCache, CLEANUP_LOCK_FILE, CLEANUP_LOCK_STALE_MS } = (
     await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)

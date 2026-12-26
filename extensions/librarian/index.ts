@@ -359,6 +359,14 @@ function isCleanupLockLeaseExpired(owner: CleanupLockOwner | undefined, now = Da
   return Math.max(0, now - acquiredAt) > CLEANUP_LOCK_MAX_LEASE_MS;
 }
 
+// A fresh heartbeat protects a partially written lock. For a known owner the
+// absolute lease bounds both process liveness and heartbeat freshness.
+function canReclaimCleanupLock(owner: CleanupLockOwner | undefined, mtimeMs: number, now: number) {
+  const stale = now - mtimeMs > CLEANUP_LOCK_STALE_MS;
+  if (!owner) return stale;
+  return isCleanupLockLeaseExpired(owner, now) || (stale && !isRecordedOwnerAlive(owner));
+}
+
 function isRecordedOwnerAlive(owner: CleanupLockOwner | undefined): boolean {
   if (!owner || owner.hostname !== os.hostname()) return false;
   try {
@@ -399,6 +407,8 @@ async function cleanupLockOwnershipError(
   lock: CleanupLock,
   stage: string,
 ): Promise<string | undefined> {
+  if (isCleanupLockLeaseExpired(lock.owner))
+    return `cleanup lock lease expired before ${stage}; stopping cleanup.`;
   const currentIdentity = await getCleanupLockPathIdentity(lock.path);
   if (currentIdentity && sameFileIdentity(lock.identity, currentIdentity)) return undefined;
   return `cleanup lock ownership lost before ${stage}; stopping cleanup.`;
@@ -449,14 +459,7 @@ async function tryAcquireCleanupLock(root: string): Promise<CleanupLock | undefi
       const stat = await existing.stat();
       const recordedOwner = parseCleanupLockOwner(await existing.readFile("utf8"));
       const now = Date.now();
-      const ageMs = Math.max(0, now - stat.mtimeMs);
-      if (!recordedOwner) {
-        if (ageMs <= CLEANUP_LOCK_STALE_MS) return undefined;
-      } else {
-        const leaseExpired = isCleanupLockLeaseExpired(recordedOwner, now);
-        if (isRecordedOwnerAlive(recordedOwner) && !leaseExpired) return undefined;
-        if (!leaseExpired && ageMs <= CLEANUP_LOCK_STALE_MS) return undefined;
-      }
+      if (!canReclaimCleanupLock(recordedOwner, stat.mtimeMs, now)) return undefined;
 
       // Only one contender may move this inode. Otherwise an older contender
       // can move a newly acquired lock and briefly admit a third cache user.
@@ -779,28 +782,23 @@ function modelCostScore(model: any): number {
   return input + output;
 }
 
-function rankLibrarianModel(model: any): number {
-  const text = `${model.id ?? ""} ${model.name ?? ""}`.toLowerCase();
+function scoreLibrarianModel(model: any) {
+  const family = `${model.id ?? ""} ${model.name ?? ""}`.toLowerCase();
+  const provider = (model.provider ?? "").toLowerCase();
+  const identity = provider + " " + family;
+  const heavy = HEAVY_MODEL_PATTERN.test(family);
+  // Provider names affect fast eligibility, but only the family carries the generic cost penalty.
+  const preference =
+    heavy || HEAVY_MODEL_PATTERN.test(provider)
+      ? -1
+      : PREFERRED_FAST_MODEL_PATTERNS.findIndex((pattern) => pattern.test(identity));
   let score = modelCostScore(model) * 1_000_000;
   if (model.reasoning) score += 50;
-  if (/\b(?:mini|nano|haiku|flash|lite|small|fast|instant)\b/.test(text)) score -= 10;
-  if (HEAVY_MODEL_PATTERN.test(text)) score += 1_000;
+  if (/\b(?:mini|nano|haiku|flash|lite|small|fast|instant)\b/.test(family)) score -= 10;
+  if (heavy) score += 1_000;
   if ((model.contextWindow ?? 0) < 32_000) score += 100;
-  return score;
-}
-
-function isPreferredFastLibrarianModel(model: any): boolean {
-  const text = `${model.provider ?? ""} ${model.id ?? ""} ${model.name ?? ""}`.toLowerCase();
-  if (HEAVY_MODEL_PATTERN.test(text)) return false;
-  return PREFERRED_FAST_MODEL_PATTERNS.some((pattern) => pattern.test(text));
-}
-
-function rankPreferredFastLibrarianModel(model: any): number {
-  const text = `${model.provider ?? ""} ${model.id ?? ""} ${model.name ?? ""}`.toLowerCase();
-  let score = rankLibrarianModel(model);
-  const patternIndex = PREFERRED_FAST_MODEL_PATTERNS.findIndex((pattern) => pattern.test(text));
-  if (patternIndex >= 0) score += patternIndex * 100;
-  return score;
+  if (preference >= 0) score += preference * 100;
+  return { model, score, preferred: preference >= 0 };
 }
 
 // A model the catalog advertises but the active provider/subscription cannot
@@ -866,13 +864,11 @@ async function buildLibrarianCandidates(
   }
 
   const available = await getAutoSelectableModels(ctx);
-  const preferred = available.filter(isPreferredFastLibrarianModel);
-  const ranked =
-    preferred.length > 0
-      ? [...preferred].sort(
-          (a, b) => rankPreferredFastLibrarianModel(a) - rankPreferredFastLibrarianModel(b),
-        )
-      : [...available].sort((a, b) => rankLibrarianModel(a) - rankLibrarianModel(b));
+  const scored = available.map(scoreLibrarianModel);
+  const preferred = scored.filter((candidate) => candidate.preferred);
+  const ranked = (preferred.length ? preferred : scored)
+    .sort((a, b) => a.score - b.score)
+    .map((candidate) => candidate.model);
   const fallbackText =
     normalized && !configuredMatched
       ? ` Configured model ${normalized} was unavailable, so Librarian fell back to auto-selection.`

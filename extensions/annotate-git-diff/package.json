@@ -17,6 +17,7 @@
     "directory": "extensions/annotate-git-diff"
   },
   "files": [
+    "object-guards.ts",
     "index.ts",
     "clipboard.ts",
     "git.ts",

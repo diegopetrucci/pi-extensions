@@ -1,3 +1,4 @@
+import { isObjectLike } from "./object-guards.ts";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { scriptJson } from "./inline-script.ts";
@@ -386,9 +387,7 @@ function safeJson(value: unknown): string {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
+const isRecord = isObjectLike;
 
 function isKnownPositiveNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
