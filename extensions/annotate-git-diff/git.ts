@@ -82,7 +82,7 @@ async function getRepoRoot(pi: ExtensionAPI, cwd: string): Promise<string> {
   if (result.code !== 0) {
     throw new Error("Not inside a git repository.");
   }
-  return result.stdout.trim();
+  return result.stdout.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
 }
 
 async function hasHead(pi: ExtensionAPI, repoRoot: string): Promise<boolean> {

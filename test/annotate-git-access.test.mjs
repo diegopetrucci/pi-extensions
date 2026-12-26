@@ -391,6 +391,27 @@ for (const kind of ["text", "image", "binary"]) {
   });
 }
 
+test("reviewing a subdirectory preserves trailing whitespace in the repository root", async (t) => {
+  if (process.platform === "win32") return t.skip("Windows restricts these directory names");
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-roots-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, templatePath } = await createIsolatedGitFixture(scratchDir);
+
+  for (const name of ["repo", "repo ", "repo\t", "repo\r", "repo\n"]) {
+    const root = path.join(scratchDir, name);
+    const nested = path.join(root, "subdir");
+    await mkdir(nested, { recursive: true });
+    git(root, "init", "-b", "main", `--template=${templatePath}`);
+    await writeFile(path.join(root, "marker.txt"), name);
+
+    const data = await getReviewWindowData(pi, nested);
+    assert.equal(data.repoRoot, await fsPromises.realpath(root));
+    assert.deepEqual(sortedPaths(data.files), ["marker.txt"]);
+    const contents = await loadReviewFileContents(pi, data.repoRoot, data.files[0], "branch");
+    assert.equal(contents.modifiedContent, name);
+  }
+});
+
 test("preserves quoted, backslash, whitespace, and non-ASCII filenames with their contents", async (t) => {
   if (process.platform === "win32") {
     t.skip("backslash and double quote are not valid filename characters on Windows");
