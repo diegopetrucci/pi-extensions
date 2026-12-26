@@ -6,6 +6,8 @@ When the `librarian` tool runs, it can cache/reuse repository checkouts locally.
 
 The internal librarian subagent uses a fast auto-selected model by default, requests `low` thinking, and prompts its scout to batch independent GitHub probes in parallel. Automatic candidates and fallbacks stay within the current Pi session's model scope when that scope is non-empty; an explicit tool or `/librarian-config` model remains authoritative. Use `/librarian-config` to set a persistent internal model or thinking-level preference.
 
+Each research call has ten turns and ten minutes in total, including setup and fallback attempts. A timed-out call keeps its checkout lease until the child finishes shutting down.
+
 ## Install
 
 ### Standalone npm package

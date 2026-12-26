@@ -1,4 +1,4 @@
-import { createSubagentTurnBudget } from "./subagent-runtime.ts";
+import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { readFinalAssistant } from "./subagent-answer.ts";
@@ -1515,6 +1515,7 @@ async function runAudit(
     throw new Error("/agent-workflow-audit needs an active model, but ctx.model is unavailable.");
 
   const cwd = path.resolve(ctx.cwd);
+  const guard = createSubagentRun("/agent-workflow-audit", runtimeOverrides.maxRunMs);
   const mode: AuditMode = options.planOnly ? "plan-only" : "execute";
   const details: AuditDetails = {
     status: "running",
@@ -1524,14 +1525,14 @@ async function runAudit(
     turns: 0,
     toolCallCount: 0,
     toolCalls: [],
-    startedAt: Date.now(),
+    startedAt: guard.startedAt,
     initialGitStatus: options.initialGitStatus,
   };
 
   let lastContent = "(auditing agent workflow...)";
   let session: AgentSession | undefined;
   let unsubscribe: (() => void) | undefined;
-  let runTimeout: NodeJS.Timeout | undefined;
+
   let abortListenerAdded = false;
   let escArmedAt: number | undefined;
   let unsubscribeTerminalInput: (() => void) | undefined;
@@ -1574,6 +1575,7 @@ async function runAudit(
     resolveCallerAbort = resolve;
   });
   const checkCancelled = () => {
+    guard.check();
     if (abortController.callerAborted) throw new Error("Aborted");
   };
   const abortFromCaller = () => {
@@ -1662,32 +1664,35 @@ async function runAudit(
       agentsFilesOverride: () => ({ agentsFiles: [] }),
     });
 
-    await resourceLoader.reload();
+    await guard.step(() => resourceLoader.reload());
     checkCancelled();
 
     const tools = options.planOnly
       ? ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS]
       : ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS];
-    const created = await runtimeOverrides.createAgentSession({
-      cwd,
-      ...getModelRuntimeOption(ctx),
-      resourceLoader,
-      settingsManager: isolatedSettingsManager,
-      sessionManager: SessionManager.inMemory(cwd),
-      model: ctx.model,
-      thinkingLevel: pi.getThinkingLevel(),
-      tools,
-    });
+    const created = await guard.step(
+      () =>
+        runtimeOverrides.createAgentSession({
+          cwd,
+          ...getModelRuntimeOption(ctx),
+          resourceLoader,
+          settingsManager: isolatedSettingsManager,
+          sessionManager: SessionManager.inMemory(cwd),
+          model: ctx.model,
+          thinkingLevel: pi.getThinkingLevel(),
+          tools,
+        }),
+      (late) => disposeSubagentSession(late.session),
+    );
 
     // Assign session BEFORE bindExtensions so the finally block can dispose it
     // even if binding fails partway through (e.g. a server starts then an
     // extension's session_start throws).
     session = created.session;
     checkCancelled();
-    // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
-    await (created.session as any).bindExtensions?.({ mode: "json" });
+    await guard.bind(created.session);
     checkCancelled();
-    turns.bind(created.session);
+    turns.bind(created.session, checkCancelled);
     unsubscribe = session.subscribe((event) => {
       (lateRecorder ?? usageRecorder).handleEvent(event);
       // Pi may await auth/preflight before the run is active, so an earlier abort() had
@@ -1748,33 +1753,30 @@ async function runAudit(
     });
 
     if (!abortController.callerAborted) {
-      promptPromise = session.prompt(
-        buildUserPrompt({
-          cwd,
-          focus: options.focus,
-          initialGitStatus: options.initialGitStatus,
-          planOnly: options.planOnly,
-        }),
-        { expandPromptTemplates: false },
-      );
-      promptPromise.then(
+      await guard.step(
         () => {
-          promptSettled = true;
-        },
-        () => {
-          promptSettled = true;
-        },
-      );
-      const timeoutPromise = new Promise<never>((_resolve, reject) => {
-        runTimeout = setTimeout(() => {
-          const timeoutError = new Error(
-            `/agent-workflow-audit timed out after ${Math.round(runtimeOverrides.maxRunMs / 1000)} seconds.`,
+          promptPromise = created.session.prompt(
+            buildUserPrompt({
+              cwd,
+              focus: options.focus,
+              initialGitStatus: options.initialGitStatus,
+              planOnly: options.planOnly,
+            }),
+            { expandPromptTemplates: false },
           );
-          reject(timeoutError);
-          abortController.abortForCleanup();
-        }, runtimeOverrides.maxRunMs);
-      });
-      await Promise.race([promptPromise, timeoutPromise, callerAbortPromise]);
+          promptPromise.then(
+            () => {
+              promptSettled = true;
+            },
+            () => {
+              promptSettled = true;
+            },
+          );
+          return Promise.race([promptPromise, callerAbortPromise]);
+        },
+        undefined,
+        () => abortController.abortForCleanup(),
+      );
     }
 
     const outcome = session
@@ -1807,7 +1809,6 @@ async function runAudit(
     if (abortController.callerAborted) return { report: message, details };
     return { report: `## Agent Workflow Audit failed\n\n${message}`, details };
   } finally {
-    if (runTimeout) clearTimeout(runTimeout);
     try {
       unsubscribeTerminalInput?.();
     } catch {
@@ -1882,7 +1883,7 @@ async function runAudit(
       // Flush before disposal: session_shutdown can wait on slow MCP teardown.
       usageRecorder.flush(pi);
       try {
-        await disposeSubagentSession(session);
+        await guard.cleanup(() => disposeSubagentSession(session));
       } catch {
         // Cleanup errors are non-fatal.
       }

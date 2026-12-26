@@ -1,4 +1,4 @@
-import { createPromptGuard, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import * as fs from "node:fs/promises";
 import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
@@ -422,6 +422,7 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
     parameters: TestRunnerParams,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      const guard = createSubagentRun("test-runner", MAX_RUN_MS);
       const steps = Array.isArray(params.steps)
         ? params.steps.filter((step): step is string => typeof step === "string")
         : [];
@@ -433,7 +434,9 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
         throw new Error(
           "Invalid parameters: expected steps to be a non-empty array of non-empty strings.",
         );
-      const cwd = signal?.aborted ? ctx.cwd : await resolveRunCwd(ctx.cwd, params.cwd);
+      const resolved = await guard.prepare(signal, () => resolveRunCwd(ctx.cwd, params.cwd));
+      if (!resolved.ok) return resolved.result;
+      const cwd = resolved.value;
 
       const input = {
         steps,
@@ -446,14 +449,12 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
         turns: 0,
         toolCallCount: 0,
         toolCalls: [],
-        startedAt: Date.now(),
+        startedAt: guard.startedAt,
       };
 
       let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let runTimeout: NodeJS.Timeout | undefined;
-      const guard = createPromptGuard();
       let abortListenerAdded = false;
       let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
@@ -465,10 +466,6 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
         });
       };
 
-      const abortForCleanup = () => {
-        guard.stop(session);
-      };
-
       const abortFromCaller = () => {
         if (details.status !== "running") return;
         callerAborted = true;
@@ -476,7 +473,7 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
         details.endedAt = Date.now();
         lastContent = "Aborted";
         emit();
-        abortForCleanup();
+        guard.stop(session);
       };
 
       if (signal?.aborted) abortFromCaller();
@@ -524,28 +521,31 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
           agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
-        await resourceLoader.reload();
+        await guard.step(() => resourceLoader.reload());
         signal?.throwIfAborted();
 
         const thinking = resolveThinkingLevel(model, DEFAULT_THINKING_LEVEL);
         applyModelAttemptDetails(details, model, thinking);
 
-        const created = await createAgentSession({
-          cwd,
-          ...getModelRuntimeOption(ctx),
-          resourceLoader,
-          settingsManager: isolatedSettingsManager,
-          sessionManager: SessionManager.inMemory(cwd),
-          model: model as CreateAgentSessionModel,
-          thinkingLevel: thinking.effective,
-          tools: [...BUILTIN_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
-        });
+        const created = await guard.step(
+          () =>
+            createAgentSession({
+              cwd,
+              ...getModelRuntimeOption(ctx),
+              resourceLoader,
+              settingsManager: isolatedSettingsManager,
+              sessionManager: SessionManager.inMemory(cwd),
+              model: model as CreateAgentSessionModel,
+              thinkingLevel: thinking.effective,
+              tools: [...BUILTIN_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
+            }),
+          (late) => disposeSubagentSession(late.session),
+        );
         session = created.session;
         signal?.throwIfAborted();
-        // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
-        await (created.session as any).bindExtensions?.({ mode: "json" });
+        await guard.bind(created.session);
         signal?.throwIfAborted();
-        turns.bind(created.session);
+        turns.bind(created.session, guard.check);
         unsubscribe = session.subscribe((event) => {
           guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
@@ -579,19 +579,11 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
         });
 
         if (!callerAborted) {
-          const promptPromise = session.prompt(buildUserPrompt(input, cwd), {
-            expandPromptTemplates: false,
-          });
-          const timeoutPromise = new Promise<never>((_resolve, reject) => {
-            runTimeout = setTimeout(() => {
-              guard.deferCleanupUntil(promptPromise);
-              abortForCleanup();
-              reject(
-                new Error(`test-runner timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`),
-              );
-            }, MAX_RUN_MS);
-          });
-          await Promise.race([promptPromise, timeoutPromise]);
+          await guard.prompt(created.session, () =>
+            created.session.prompt(buildUserPrompt(input, cwd), {
+              expandPromptTemplates: false,
+            }),
+          );
         }
 
         const outcome = inspectFinalAssistant(session.state.messages);
@@ -626,7 +618,6 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
-        if (runTimeout) clearTimeout(runTimeout);
         if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
         await guard.cleanup(async () => {
           unsubscribe?.();

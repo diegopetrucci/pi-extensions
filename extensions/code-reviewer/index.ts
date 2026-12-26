@@ -1,4 +1,4 @@
-import { createPromptGuard, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
@@ -1205,6 +1205,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
     parameters: CodeReviewerParams,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      const guard = createSubagentRun("code_reviewer", MAX_RUN_MS);
       const task = typeof params.task === "string" ? params.task.trim() : "";
       if (!task) throw new Error("Invalid parameters: expected task to be a non-empty string.");
 
@@ -1221,14 +1222,12 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         turns: 0,
         toolCallCount: 0,
         toolCalls: [],
-        startedAt: Date.now(),
+        startedAt: guard.startedAt,
       };
 
       let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let runTimeout: NodeJS.Timeout | undefined;
-      const guard = createPromptGuard();
       let abortListenerAdded = false;
       let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
@@ -1240,10 +1239,6 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         });
       };
 
-      const abortForCleanup = () => {
-        guard.stop(session);
-      };
-
       const abortFromCaller = () => {
         if (details.status !== "running") return;
         callerAborted = true;
@@ -1251,7 +1246,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         details.endedAt = Date.now();
         lastContent = "Aborted";
         emit();
-        abortForCleanup();
+        guard.stop(session);
       };
 
       if (signal?.aborted) abortFromCaller();
@@ -1297,10 +1292,10 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
           agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
-        await resourceLoader.reload();
+        await guard.step(() => resourceLoader.reload());
         signal?.throwIfAborted();
 
-        const modelSelection = await selectCodeReviewerModel(ctx);
+        const modelSelection = await guard.step(() => selectCodeReviewerModel(ctx));
         signal?.throwIfAborted();
         if (!modelSelection.ok) throw new Error(modelSelection.error);
 
@@ -1309,6 +1304,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         const activeThinkingLevel = normalizeThinkingLevel(pi.getThinkingLevel());
         for (let index = 0; index < modelSelection.ordered.length; index += 1) {
           if (callerAborted) break;
+          guard.check();
           const candidate = modelSelection.ordered[index];
           const thinking = resolveThinkingLevel(candidate, activeThinkingLevel);
           applyModelAttemptDetails(details, candidate, thinking);
@@ -1321,23 +1317,26 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             signal?.throwIfAborted();
           }
           try {
-            const created = await createAgentSession({
-              cwd,
-              ...getModelRuntimeOption(ctx),
-              resourceLoader,
-              settingsManager: isolatedSettingsManager,
-              sessionManager: SessionManager.inMemory(cwd),
-              model: candidate as CreateAgentSessionModel,
-              thinkingLevel: thinking.effective,
-              tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
-            });
+            const created = await guard.step(
+              () =>
+                createAgentSession({
+                  cwd,
+                  ...getModelRuntimeOption(ctx),
+                  resourceLoader,
+                  settingsManager: isolatedSettingsManager,
+                  sessionManager: SessionManager.inMemory(cwd),
+                  model: candidate as CreateAgentSessionModel,
+                  thinkingLevel: thinking.effective,
+                  tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
+                }),
+              (late) => disposeSubagentSession(late.session),
+            );
             attemptSession = created.session;
             session = attemptSession;
             signal?.throwIfAborted();
-            // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
-            await (created.session as any).bindExtensions?.({ mode: "json" });
+            await guard.bind(created.session);
             signal?.throwIfAborted();
-            turns.bind(created.session);
+            turns.bind(created.session, guard.check);
             attemptUnsubscribe = attemptSession.subscribe((event) => {
               guard.onEvent(created.session, event.type);
               addSessionEventUsage(usage, event);
@@ -1372,21 +1371,11 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             unsubscribe = attemptUnsubscribe;
 
             if (!callerAborted) {
-              const promptPromise = attemptSession.prompt(buildUserPrompt(input, cwd), {
-                expandPromptTemplates: false,
-              });
-              const timeoutPromise = new Promise<never>((_resolve, reject) => {
-                runTimeout = setTimeout(() => {
-                  guard.deferCleanupUntil(promptPromise);
-                  abortForCleanup();
-                  reject(
-                    new Error(
-                      `code_reviewer timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`,
-                    ),
-                  );
-                }, MAX_RUN_MS);
-              });
-              await Promise.race([promptPromise, timeoutPromise]);
+              await guard.prompt(created.session, () =>
+                created.session.prompt(buildUserPrompt(input, cwd), {
+                  expandPromptTemplates: false,
+                }),
+              );
             }
 
             const outcome = inspectFinalAssistant(attemptSession.state.messages);
@@ -1416,10 +1405,6 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
               isModelAvailabilityError(message);
             if (!canFallBack) throw error;
           } finally {
-            if (runTimeout) {
-              clearTimeout(runTimeout);
-              runTimeout = undefined;
-            }
             if (attemptSession && !succeeded) {
               if (unsubscribe === attemptUnsubscribe) unsubscribe = undefined;
               await guard.cleanup(async () => {
@@ -1461,10 +1446,11 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: lastContent }], details, usage };
       } finally {
-        if (runTimeout) clearTimeout(runTimeout);
         if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
-        unsubscribe?.();
-        await disposeSubagentSession(session);
+        await guard.cleanup(async () => {
+          unsubscribe?.();
+          await disposeSubagentSession(session);
+        });
       }
     },
   });

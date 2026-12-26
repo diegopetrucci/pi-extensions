@@ -64,7 +64,7 @@ test("a prompt released after timeout stays guarded until a single disposal", as
   const timer = globalThis.setTimeout;
   let expire;
   t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
-    if (ms === 1800000) {
+    if (ms > 1700000 && ms <= 1800000) {
       expire = fn;
       return;
     }

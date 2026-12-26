@@ -80,6 +80,6 @@ Use code_reviewer on this task before merging:
 
 ## Limitations
 
-- The subagent has an 8-turn and 8-minute budget.
+- The subagent has eight turns and eight minutes in total, including setup and fallback attempts.
 - The review quality depends on the local checkout matching the change being reviewed.
 - `gh`-based inspection is available only when GitHub CLI is installed and authenticated, but the tool can still review local changes without it.

@@ -1,4 +1,4 @@
-import { createPromptGuard, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import { randomUUID } from "node:crypto";
 import type { Dirent, Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -1683,6 +1683,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
     parameters: LibrarianParams,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      const guard = createSubagentRun("Librarian", MAX_RUN_MS);
       const parentWorkspaces = completedWorkspaces;
       const rawQuery = (params as { query?: unknown }).query;
       const query = typeof rawQuery === "string" ? rawQuery.trim() : "";
@@ -1701,28 +1702,28 @@ export default function librarianExtension(pi: ExtensionAPI) {
         parseThinkingLevel((params as { thinkingLevel?: unknown }).thinkingLevel) ??
         explicitModel.thinkingLevel ??
         thinkingPreference;
-      const abortedBeforeSetup = () => ({
-        content: [{ type: "text" as const, text: "Aborted" }],
-        details: { status: "aborted" as const },
-      });
-      if (signal?.aborted) return abortedBeforeSetup();
-      const candidates = await buildLibrarianCandidates(
-        ctx,
-        explicitModel.model ?? modelPreference,
-        thinkingLevel,
+      const selection = await guard.prepare(signal, () =>
+        buildLibrarianCandidates(ctx, explicitModel.model ?? modelPreference, thinkingLevel),
       );
-      if (signal?.aborted) return abortedBeforeSetup();
+      if (!selection.ok) return selection.result;
+      const candidates = selection.value;
       const selectedModel = candidates[0];
 
       let cacheRoot = getUserCacheReposRoot();
-      const runWorkspace = await createRunWorkspace();
+      const allocated = await guard.prepare(signal, createRunWorkspace, removeRunWorkspace);
+      if (!allocated.ok) return allocated.result;
+      const runWorkspace = allocated.value;
       const workspace = runWorkspace.path;
       let cacheLease: CacheLease | undefined;
       let cacheDecision = resolveCacheDecision(cachePreference);
       let cleanup: { deleted: number; errors: string[] } = { deleted: 0, errors: [] };
       if (cacheDecision.enabled && !signal?.aborted) {
         try {
-          cacheLease = await acquireCacheLease(cacheRoot, signal);
+          const cacheSignal = signal ? AbortSignal.any([signal, guard.signal]) : guard.signal;
+          cacheLease = await guard.step(
+            () => acquireCacheLease(cacheRoot, cacheSignal),
+            (lease) => lease?.release(),
+          );
           if (cacheLease) {
             cacheRoot = cacheLease.root;
             cleanup = cacheLease.cleanup;
@@ -1757,7 +1758,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         turns: 0,
         toolCallCount: 0,
         toolCalls: [],
-        startedAt: Date.now(),
+        startedAt: guard.startedAt,
       };
 
       let lastContent = "(searching GitHub...)";
@@ -1770,8 +1771,6 @@ export default function librarianExtension(pi: ExtensionAPI) {
           }
         | undefined;
       let unsubscribe: (() => void) | undefined;
-      let runTimeout: NodeJS.Timeout | undefined;
-      const guard = createPromptGuard();
       let abortListenerAdded = false;
       const usage = createEmptyUsage();
 
@@ -1797,6 +1796,8 @@ export default function librarianExtension(pi: ExtensionAPI) {
           abortListenerAdded = true;
         }
 
+        signal?.throwIfAborted();
+        guard.check();
         emit();
         signal?.throwIfAborted();
 
@@ -1839,7 +1840,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
           agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
-        await resourceLoader.reload();
+        await guard.step(() => resourceLoader.reload());
         signal?.throwIfAborted();
 
         const runAttempt = async (
@@ -1849,16 +1850,20 @@ export default function librarianExtension(pi: ExtensionAPI) {
           emit();
           signal?.throwIfAborted();
 
-          const created = await createAgentSession({
-            cwd: workspace,
-            ...getModelRuntimeOption(ctx),
-            resourceLoader,
-            settingsManager: isolatedSettingsManager,
-            sessionManager: SessionManager.inMemory(workspace),
-            model: candidate.model,
-            thinkingLevel: candidate.details.thinkingLevel,
-            tools: ["read", "bash", ...SUBAGENT_MCP_TOOLS],
-          });
+          const created = await guard.step(
+            () =>
+              createAgentSession({
+                cwd: workspace,
+                ...getModelRuntimeOption(ctx),
+                resourceLoader,
+                settingsManager: isolatedSettingsManager,
+                sessionManager: SessionManager.inMemory(workspace),
+                model: candidate.model,
+                thinkingLevel: candidate.details.thinkingLevel,
+                tools: ["read", "bash", ...SUBAGENT_MCP_TOOLS],
+              }),
+            (late) => disposeSubagentSession(late.session),
+          );
 
           // Assign session BEFORE bindExtensions so the finally block can dispose it
           // even if binding fails partway through (e.g. a server starts then an
@@ -1866,10 +1871,9 @@ export default function librarianExtension(pi: ExtensionAPI) {
           session = created.session as typeof session;
           try {
             signal?.throwIfAborted();
-            // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
-            await (created.session as any).bindExtensions?.({ mode: "json" });
+            await guard.bind(created.session);
             signal?.throwIfAborted();
-            turns.bind(created.session);
+            turns.bind(created.session, guard.check);
 
             unsubscribe = (created.session as any).subscribe((event: any) => {
               guard.onEvent(created.session, event.type);
@@ -1909,32 +1913,18 @@ export default function librarianExtension(pi: ExtensionAPI) {
             });
 
             if (!abortController.callerAborted) {
-              const promptPromise = created.session.prompt(
-                buildUserPrompt(query, repos, owners, maxSearchResults, details.cache),
-                {
-                  expandPromptTemplates: false,
-                },
+              await guard.prompt(created.session, () =>
+                created.session.prompt(
+                  buildUserPrompt(query, repos, owners, maxSearchResults, details.cache),
+                  {
+                    expandPromptTemplates: false,
+                  },
+                ),
               );
-              const timeoutPromise = new Promise<never>((_resolve, reject) => {
-                runTimeout = setTimeout(() => {
-                  guard.deferCleanupUntil(promptPromise);
-                  reject(
-                    new Error(
-                      `Librarian timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`,
-                    ),
-                  );
-                  abortController.abortForCleanup();
-                }, MAX_RUN_MS);
-              });
-              await Promise.race([promptPromise, timeoutPromise]);
             }
 
             return inspectFinalAssistant(session?.state.messages ?? []);
           } finally {
-            if (runTimeout) {
-              clearTimeout(runTimeout);
-              runTimeout = undefined;
-            }
             const detach = unsubscribe;
             await guard.cleanup(async () => {
               detach?.();
@@ -1949,6 +1939,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         let attemptErrorReason: string | undefined;
         for (let index = 0; index < candidates.length; index++) {
           if (abortController.callerAborted) break;
+          guard.check();
           const candidate =
             index === 0
               ? candidates[index]
@@ -2027,10 +2018,12 @@ export default function librarianExtension(pi: ExtensionAPI) {
         };
       } finally {
         try {
-          if (runTimeout) clearTimeout(runTimeout);
           if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
-          unsubscribe?.();
-          await disposeSubagentSession(session);
+          if (session)
+            await guard.cleanup(async () => {
+              unsubscribe?.();
+              await disposeSubagentSession(session);
+            });
         } finally {
           const finish = async () => {
             await cacheLease?.release();

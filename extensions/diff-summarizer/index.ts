@@ -1,4 +1,4 @@
-import { createPromptGuard, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
@@ -463,7 +463,10 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
     parameters: DiffSummarizerParams,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
-      const cwd = signal?.aborted ? ctx.cwd : await resolveRunCwd(ctx.cwd, params.cwd);
+      const guard = createSubagentRun("diff_summarizer", MAX_RUN_MS);
+      const resolved = await guard.prepare(signal, () => resolveRunCwd(ctx.cwd, params.cwd));
+      if (!resolved.ok) return resolved.result;
+      const cwd = resolved.value;
 
       const input = {
         diff: typeof params.diff === "string" ? params.diff : undefined,
@@ -475,14 +478,12 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         turns: 0,
         toolCallCount: 0,
         toolCalls: [],
-        startedAt: Date.now(),
+        startedAt: guard.startedAt,
       };
 
       let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let runTimeout: NodeJS.Timeout | undefined;
-      const guard = createPromptGuard();
       let abortListenerAdded = false;
       let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
@@ -494,10 +495,6 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         });
       };
 
-      const abortForCleanup = () => {
-        guard.stop(session);
-      };
-
       const abortFromCaller = () => {
         if (details.status !== "running") return;
         callerAborted = true;
@@ -505,7 +502,7 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         details.endedAt = Date.now();
         lastContent = "Aborted";
         emit();
-        abortForCleanup();
+        guard.stop(session);
       };
 
       if (signal?.aborted) abortFromCaller();
@@ -557,28 +554,31 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
           agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
-        await resourceLoader.reload();
+        await guard.step(() => resourceLoader.reload());
         signal?.throwIfAborted();
 
         const thinking = resolveThinkingLevel(model, DEFAULT_THINKING_LEVEL);
         applyModelAttemptDetails(details, model, thinking);
 
-        const created = await createAgentSession({
-          cwd,
-          ...getModelRuntimeOption(ctx),
-          resourceLoader,
-          settingsManager: isolatedSettingsManager,
-          sessionManager: SessionManager.inMemory(cwd),
-          model: model as CreateAgentSessionModel,
-          thinkingLevel: thinking.effective,
-          tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
-        });
+        const created = await guard.step(
+          () =>
+            createAgentSession({
+              cwd,
+              ...getModelRuntimeOption(ctx),
+              resourceLoader,
+              settingsManager: isolatedSettingsManager,
+              sessionManager: SessionManager.inMemory(cwd),
+              model: model as CreateAgentSessionModel,
+              thinkingLevel: thinking.effective,
+              tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
+            }),
+          (late) => disposeSubagentSession(late.session),
+        );
         session = created.session;
         signal?.throwIfAborted();
-        // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
-        await (created.session as any).bindExtensions?.({ mode: "json" });
+        await guard.bind(created.session);
         signal?.throwIfAborted();
-        turns.bind(created.session);
+        turns.bind(created.session, guard.check);
         unsubscribe = session.subscribe((event) => {
           guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
@@ -612,21 +612,11 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         });
 
         if (!callerAborted) {
-          const promptPromise = session.prompt(buildUserPrompt(input, cwd), {
-            expandPromptTemplates: false,
-          });
-          const timeoutPromise = new Promise<never>((_resolve, reject) => {
-            runTimeout = setTimeout(() => {
-              guard.deferCleanupUntil(promptPromise);
-              abortForCleanup();
-              reject(
-                new Error(
-                  `diff_summarizer timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`,
-                ),
-              );
-            }, MAX_RUN_MS);
-          });
-          await Promise.race([promptPromise, timeoutPromise]);
+          await guard.prompt(created.session, () =>
+            created.session.prompt(buildUserPrompt(input, cwd), {
+              expandPromptTemplates: false,
+            }),
+          );
         }
 
         const outcome = inspectFinalAssistant(session.state.messages);
@@ -661,7 +651,6 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
-        if (runTimeout) clearTimeout(runTimeout);
         if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
         await guard.cleanup(async () => {
           unsubscribe?.();

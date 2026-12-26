@@ -1,4 +1,4 @@
-import { createPromptGuard, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
@@ -1878,6 +1878,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
     prepareArguments,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      const guard = createSubagentRun("triage_comments", MAX_RUN_MS);
       if (!ctx.model)
         throw new Error("triage_comments needs an active model, but ctx.model is unavailable.");
       const input = normalizeInput(params);
@@ -1889,24 +1890,18 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         turns: 0,
         toolCallCount: 0,
         toolCalls: [],
-        startedAt: Date.now(),
+        startedAt: guard.startedAt,
       };
 
       let lastContent = "(triaging comments...)";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let runTimeout: NodeJS.Timeout | undefined;
-      const guard = createPromptGuard();
       let abortListenerAdded = false;
       let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
 
       const emit = () => {
         onUpdate?.({ content: [{ type: "text", text: lastContent }], details });
-      };
-
-      const abortForCleanup = () => {
-        guard.stop(session);
       };
 
       const abortFromCaller = () => {
@@ -1916,7 +1911,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         details.endedAt = Date.now();
         lastContent = "Aborted";
         emit();
-        abortForCleanup();
+        guard.stop(session);
       };
 
       if (signal?.aborted) abortFromCaller();
@@ -1960,29 +1955,32 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
-        await resourceLoader.reload();
+        await guard.step(() => resourceLoader.reload());
         signal?.throwIfAborted();
 
-        const created = await createAgentSession({
-          cwd,
-          ...getModelRuntimeOption(ctx),
-          resourceLoader,
-          settingsManager: isolatedSettingsManager,
-          sessionManager: SessionManager.inMemory(cwd),
-          model: ctx.model,
-          thinkingLevel: pi.getThinkingLevel(),
-          tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
-        });
+        const created = await guard.step(
+          () =>
+            createAgentSession({
+              cwd,
+              ...getModelRuntimeOption(ctx),
+              resourceLoader,
+              settingsManager: isolatedSettingsManager,
+              sessionManager: SessionManager.inMemory(cwd),
+              model: ctx.model,
+              thinkingLevel: pi.getThinkingLevel(),
+              tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
+            }),
+          (late) => disposeSubagentSession(late.session),
+        );
 
         // Assign session BEFORE bindExtensions so the finally block can dispose it
         // even if binding fails partway through (e.g. a server starts then an
         // extension's session_start throws).
         session = created.session;
         signal?.throwIfAborted();
-        // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
-        await (created.session as any).bindExtensions?.({ mode: "json" });
+        await guard.bind(created.session);
         signal?.throwIfAborted();
-        turns.bind(created.session);
+        turns.bind(created.session, guard.check);
         unsubscribe = session.subscribe((event) => {
           guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
@@ -2016,21 +2014,11 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         });
 
         if (!callerAborted) {
-          const promptPromise = session.prompt(buildUserPrompt(input, cwd), {
-            expandPromptTemplates: false,
-          });
-          const timeoutPromise = new Promise<never>((_resolve, reject) => {
-            runTimeout = setTimeout(() => {
-              guard.deferCleanupUntil(promptPromise);
-              abortForCleanup();
-              reject(
-                new Error(
-                  `triage_comments timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`,
-                ),
-              );
-            }, MAX_RUN_MS);
-          });
-          await Promise.race([promptPromise, timeoutPromise]);
+          await guard.prompt(created.session, () =>
+            created.session.prompt(buildUserPrompt(input, cwd), {
+              expandPromptTemplates: false,
+            }),
+          );
         }
 
         const outcome = session
@@ -2072,7 +2060,6 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
-        if (runTimeout) clearTimeout(runTimeout);
         if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
         await guard.cleanup(async () => {
           unsubscribe?.();

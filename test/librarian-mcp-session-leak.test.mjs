@@ -291,10 +291,24 @@ test("librarian timeout keeps the checkout leased until the child prompt settles
   const { run, lock } = await createRunFixture(t);
   const pending = Promise.withResolvers();
   const timer = globalThis.setTimeout;
-  const clock = t.mock.method(globalThis, "setTimeout", (fn, delay, ...args) =>
-    timer(fn, delay === 600_000 ? 0 : delay, ...args),
-  );
-  const result = await run({ prompt: () => pending.promise });
+  let expire;
+  const clock = t.mock.method(globalThis, "setTimeout", (fn, delay, ...args) => {
+    if (delay > 500_000 && delay <= 600_000) {
+      expire = fn;
+      return;
+    }
+    return timer(fn, delay, ...args);
+  });
+  const entered = Promise.withResolvers();
+  const running = run({
+    prompt: () => {
+      entered.resolve();
+      return pending.promise;
+    },
+  });
+  await entered.promise;
+  expire();
+  const result = await running;
   clock.mock.restore();
   assert.match(result.details.error, /timed out/);
   assert.ok(existsSync(result.details.workspace));
