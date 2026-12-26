@@ -24,6 +24,7 @@ interface GlimpseProtocolMessage {
 
 export interface QuietGlimpseWindow {
   readonly closed: boolean;
+  readonly exited: boolean;
   readonly failure: Error | null;
   on(event: "message", listener: (data: unknown) => void): this;
   on(event: "closed", listener: () => void): this;
@@ -86,18 +87,17 @@ class QuietGlimpseWindowImpl extends EventEmitter implements QuietGlimpseWindow 
     });
 
     proc.on("error", (error) => this.#reportError(error));
-    proc.on("exit", (code, signal) => {
+    // The host can exit before the final protocol line and stderr have drained.
+    proc.on("close", (code, signal) => {
       const stderr = this.#stderr.trim();
       const failed = signal != null || (code != null && code !== 0);
-      if (!this.#closed && failed) {
+      if (!this.#closed && !this.#failure && failed) {
         const message =
           stderr || `Glimpse process exited abnormally (code: ${code}, signal: ${signal}).`;
         this.#reportError(new Error(message));
       }
       this.#markClosed();
     });
-    // Spawn failures can emit `error` and then `close` without `exit`.
-    proc.on("close", () => this.#markClosed());
   }
 
   send(js: string): void {
@@ -110,6 +110,10 @@ class QuietGlimpseWindowImpl extends EventEmitter implements QuietGlimpseWindow 
 
   get closed(): boolean {
     return this.#closed;
+  }
+
+  get exited(): boolean {
+    return this.#proc.exitCode !== null || this.#proc.signalCode !== null;
   }
 
   get failure(): Error | null {
@@ -128,7 +132,7 @@ class QuietGlimpseWindowImpl extends EventEmitter implements QuietGlimpseWindow 
   }
 
   #write(obj: Record<string, unknown>): void {
-    if (this.#closed) return;
+    if (this.#closed || this.exited) return;
     this.#proc.stdin.write(`${JSON.stringify(obj)}\n`);
   }
 

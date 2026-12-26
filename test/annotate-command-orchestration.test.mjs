@@ -2876,6 +2876,10 @@ test(
         const commitCallsBeforeClose = closedState.commitFilesCalls.length;
         const reviewCallsBeforeClose = closedState.getReviewWindowDataCalls.length;
 
+        closedWindow.exited = true;
+        closedWindow.emit("message", { type: "clipboard-write", text: "late write during drain" });
+        assert.deepEqual(closedState.clipboardWrites, []);
+
         closedWindow.closed = true;
         closedWindow.emit("closed");
         closedWindow.emit("message", {

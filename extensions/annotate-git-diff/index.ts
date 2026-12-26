@@ -277,7 +277,7 @@ export default function (pi: ExtensionAPI) {
       const contentCache = new Map<string, Promise<ReviewFileContents>>();
       let currentSnapshot = createReviewReadSnapshot(reviewData, 0, null);
       const isLiveWindow = (): boolean =>
-        activeWindow === window && attempt === reviewAttempt && !window.closed;
+        activeWindow === window && attempt === reviewAttempt && !window.closed && !window.exited;
 
       const cacheCommitSha = (cacheKey: string): string | null => {
         if (!cacheKey.startsWith("commits:")) return null;
