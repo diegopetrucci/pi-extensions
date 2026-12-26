@@ -1115,3 +1115,17 @@ test("nested calls are noted once on the first emitted result segment", () => {
     assert.equal(redacted.segments[0].note, "[redacted note]");
   }
 });
+
+test("custom image segments retain the same hidden display flag as their parent", () => {
+  const image = { type: "image", mimeType: "image/webp" };
+  for (const display of [true, false]) {
+    for (const content of [[image], [{ type: "text", text: "note" }, image]]) {
+      const { segments } = analyzeEntries(
+        [{ type: "message", message: { role: "custom", display, content } }],
+        false,
+      );
+      assert.ok(segments.some((s) => s.category === "images"));
+      for (const segment of segments) assert.equal(segment.displayOnly, !display);
+    }
+  }
+});

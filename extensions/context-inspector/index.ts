@@ -525,6 +525,7 @@ function addImageSegment(
     toolName?: string;
     toolCallId?: string;
     excluded?: boolean;
+    displayOnly?: boolean;
     turn?: number;
     note?: string;
     mimeType?: string;
@@ -542,6 +543,7 @@ function addImageSegment(
     toolName: base.toolName,
     toolCallId: base.toolCallId,
     excluded: base.excluded,
+    displayOnly: base.displayOnly,
     note: [
       base.mimeType
         ? `Image block (${base.mimeType}); token count is a conservative estimate.`
@@ -756,6 +758,7 @@ function analyzeCustomMessage(
         {
           source: "custom-message",
           role: "custom",
+          displayOnly: message.display === false,
           entryId: entry?.id,
           timestamp,
           mimeType: block.mimeType ?? block.source?.mediaType,
