@@ -134,6 +134,19 @@ async function fireSessionStart(handlers, ctx) {
   await handler({ type: "session_start", reason: "startup" }, ctx);
 }
 
+async function startWithServers(t, mcpServers) {
+  const { agentDir, projectDir } = setupTempDirs(t);
+  setAgentDirEnv(t, agentDir);
+  createPiResources(projectDir);
+  writeFileSync(path.join(projectDir, ".mcp.json"), JSON.stringify({ mcpServers }));
+
+  const { pi, handlers, registered } = makePi();
+  extension(pi);
+  const { ctx, notifications } = makeCtx({ cwd: projectDir });
+  await fireSessionStart(handlers, ctx);
+  return { registered, notifications };
+}
+
 // ---------------------------------------------------------------------------
 // Minimal .mcp.json content
 // ---------------------------------------------------------------------------
@@ -204,6 +217,28 @@ test("hasTrustRequiringProjectResources=true: loads .mcp.json without checking t
 
   assert.equal(registered.length, 1, "should register server when Pi resources exist");
   assert.equal(registered[0].name, "myserver");
+});
+
+test("empty defaults skip only servers with an empty expanded command or url", async (t) => {
+  const saved = process.env.PI_TEST_MCP_UNSET;
+  delete process.env.PI_TEST_MCP_UNSET;
+  t.after(() => {
+    if (saved !== undefined) process.env.PI_TEST_MCP_UNSET = saved;
+  });
+  const empty = "${PI_TEST_MCP_UNSET:-}";
+  const { registered, notifications } = await startWithServers(t, {
+    local: { command: empty },
+    remote: { type: "streamable-http", url: empty },
+    good: { command: `fixture${empty}`, args: [empty], env: { KEY: empty } },
+    web: { url: `https://example.invalid/${empty}`, headers: { X: empty } },
+  });
+  assert.deepEqual(registered, [
+    { name: "good", config: { type: "stdio", command: "fixture", args: [""], env: { KEY: "" } } },
+    { name: "web", config: { type: "http", url: "https://example.invalid/", headers: { X: "" } } },
+  ]);
+  assert.equal(notifications.length, 2);
+  assert.match(notifications[0].message, /"local".*command must be a non-empty string/);
+  assert.match(notifications[1].message, /"remote".*url must be a non-empty string/);
 });
 
 // ---------------------------------------------------------------------------

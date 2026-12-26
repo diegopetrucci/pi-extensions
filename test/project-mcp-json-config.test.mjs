@@ -330,6 +330,18 @@ test("parseMcpJson: command variable expansion, not encoded", () => {
   assert.equal(cfg.command, "node");
 });
 
+test("parseMcpJson: command and url must be non-empty after expansion", () => {
+  for (const field of ["command", "url"]) {
+    for (const value of ["", null, "${EMPTY}", "${EMPTY:-unused}"]) {
+      const { servers, warnings } = parseMcpJson(json({ s: { [field]: value } }), { EMPTY: "" });
+      assert.deepEqual(servers, []);
+      assert.deepEqual(warnings, [
+        `project-mcp-json: server "s": ${field} must be a non-empty string; skipping`,
+      ]);
+    }
+  }
+});
+
 test("parseMcpJson: stdio with missing var in env skips server with warning naming var", () => {
   const input = json({ s: { command: "sh", env: { KEY: "${NO_SUCH_38fh}" } } });
   const { servers, warnings } = parseMcpJson(input);
