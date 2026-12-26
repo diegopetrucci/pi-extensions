@@ -340,6 +340,13 @@ The harness warns and skips files that fail replay or contain no assistant
 calls on the active branch. If no usable sessions remain, it exits with
 status 1 without printing recommendations, including in JSON mode.
 
+Replay uses the session header’s working directory for relative file paths.
+It follows the last entry’s branch and approximates calls from its message
+entries. Both replay modes skip branches with `compaction`, `context_edit`
+or repeated tool call or result IDs. Those histories need a different view
+of visible targets at each call to measure savings reliably. The session
+count in the report reflects these exclusions.
+
 Options:
 
 - `--limit N`: only process the first N session files found.

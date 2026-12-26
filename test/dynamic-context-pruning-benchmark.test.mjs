@@ -498,6 +498,65 @@ test("a malformed assistant cannot abort later session replay or compression", a
   assert.ok(result.simulated.rangeCount > 0);
 });
 
+test("the harness resolves relative file operations in the session cwd", async (t) => {
+  const messages = [
+    userMsg("read"),
+    toolCallMsg("r", "read", { path: "a" }),
+    toolResultMsg("r", "read", tokensOfText(400)),
+    toolCallMsg("e", "edit", { path: "/repo/a" }),
+    toolResultMsg("e", "edit", "ok"),
+    ...buildRangeFixtureMessages({ turns: 0 }),
+  ];
+  const entries = messages.map((message) => ({ type: "message", message }));
+  const same = await writeSession(t, entries, { cwd: "/repo" });
+  const different = await writeSession(t, entries, { cwd: "/other" });
+  const { sessionResults } = await runBenchmark({ paths: [same, different], ratios: [0.1] });
+  assert.deepEqual(
+    sessionResults.map((s) => s.candidates.map((c) => c.toolCallId)),
+    [["r"], []],
+  );
+});
+
+test("only active compactions or context edits disqualify a session from both replay modes", async (t) => {
+  const entries = buildRangeFixtureMessages({ turns: 1 }).map((message, index) => ({
+    type: "message",
+    message,
+    id: String(index),
+    parentId: index ? String(index - 1) : null,
+  }));
+  const edit = {
+    type: "context_edit",
+    id: "edit",
+    parentId: entries.at(-1).id,
+    targetId: "2",
+    replacement: null,
+  };
+  const compact = {
+    type: "compaction",
+    id: "compact",
+    parentId: entries.at(-1).id,
+    firstKeptEntryId: "4",
+  };
+  const edited = await writeSession(t, [...entries, edit]);
+  const compacted = await writeSession(t, [...entries, compact]);
+  const valid = await writeSession(t, [
+    ...entries,
+    edit,
+    { id: "last", parentId: entries.at(-1).id, type: "message", message: assistantTextMsg("ok") },
+  ]);
+  const result = await runBenchmark({
+    paths: [edited, compacted, valid],
+    ratios: [0.1],
+    simulateCompression: true,
+    simMinRangeTokens: 100,
+  });
+  assert.deepEqual(
+    result.sessionResults.map((s) => s.sessionFile),
+    [valid],
+  );
+  assert.equal(result.simulated.rangeCount, 1);
+});
+
 test("runBenchmark processes all fixture sessions and produces the documented JSON shape", async () => {
   const { sessionFiles, sessionResults, aggregate, ratios } = await runBenchmark({
     paths: [fixturesDir],
@@ -691,6 +750,44 @@ test("computeSimulatedRangeExclusions leaves unprotected messages untouched", ()
   const protections = dcp.normalizeConfig(undefined).protections;
   const excluded = computeSimulatedRangeExclusions(messages, pairIndex, protections);
   assert.deepEqual(excluded, [false, false, false, false]);
+});
+
+test("simulated ranges protect nested paths and every occurrence of ambiguous IDs", () => {
+  const nested = { files: [{ path: ".env" }] };
+  const messages = [
+    toolCallMsg("x", "lookup", nested),
+    toolResultMsg("x", "lookup", "one"),
+    toolCallMsg("x", "lookup", {}),
+    toolResultMsg("x", "lookup", "two"),
+    toolCallMsg("y", "lookup", nested),
+    toolResultMsg("y", "lookup", "three"),
+  ];
+  const exclusions = computeSimulatedRangeExclusions(
+    messages,
+    dcp.buildToolCallPairIndex(messages),
+    dcp.defaultConfig().protections,
+  );
+  assert.deepEqual(exclusions, [true, true, true, true, true, true]);
+});
+
+test("the harness skips ambiguous calls and never proposes nested protected data", async (t) => {
+  const messages = [
+    userMsg("run"),
+    toolCallMsg("x", "lookup", { files: [{ path: ".env" }] }),
+    toolResultMsg("x", "lookup", tokensOfText(400)),
+    toolCallMsg("y", "lookup", { files: [{ path: ".env" }] }),
+    toolResultMsg("y", "lookup", "two"),
+    ...buildRangeFixtureMessages({ turns: 0 }),
+  ];
+  const entries = messages.map((message) => ({ type: "message", message }));
+  const protectedFile = await writeSession(t, entries);
+  const ambiguous = await writeSession(t, [...entries, entries[1]]);
+  const result = await runBenchmark({ paths: [ambiguous, protectedFile], ratios: [0.1] });
+  assert.deepEqual(
+    result.sessionResults.map((s) => s.sessionFile),
+    [protectedFile],
+  );
+  assert.equal(result.aggregate.candidateCount, 0);
 });
 
 /** Build a session: N "old" turns each with a sizeable tool read, then `fillerTurns` small trailing turns. */

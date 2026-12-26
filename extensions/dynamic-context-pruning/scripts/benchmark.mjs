@@ -265,7 +265,8 @@ export async function resolveSessionFiles(inputPaths) {
  * no id/parentId), v2/v3 (tree structure with id/parentId): entries lacking
  * an `id` are treated as already-linear (v1) and kept in file order.
  */
-export function parseSessionLines(sessionFile, rawText) {
+function parseSession(sessionFile, rawText) {
+  let cwd;
   const entries = [];
   const lines = rawText.split("\n");
   for (let lineNo = 0; lineNo < lines.length; lineNo++) {
@@ -286,10 +287,17 @@ export function parseSessionLines(sessionFile, rawText) {
       );
       continue;
     }
-    if (parsed.type === "session") continue; // header line, not part of the entry tree
+    if (parsed.type === "session") {
+      if (typeof parsed.cwd === "string") cwd ??= parsed.cwd;
+      continue;
+    }
     entries.push(parsed);
   }
-  return entries;
+  return { entries, cwd };
+}
+
+export function parseSessionLines(sessionFile, rawText) {
+  return parseSession(sessionFile, rawText).entries;
 }
 
 /**
@@ -352,6 +360,36 @@ function percentile(sortedValues, p) {
   return sortedValues[index];
 }
 
+// Scan both sides independently. A pair index alone can drop earlier
+// occurrences of a repeated ID, including their protected arguments.
+function inspectToolIds(messages, protections) {
+  const calls = new Set();
+  const results = new Set();
+  const ambiguous = new Set();
+  const protectedIds = new Set();
+  for (const message of messages) {
+    if (message.role === "toolResult") {
+      if (results.has(message.toolCallId)) ambiguous.add(message.toolCallId);
+      results.add(message.toolCallId);
+      if (isProtectedToolName(message.toolName, protections)) protectedIds.add(message.toolCallId);
+    }
+    if (message.role !== "assistant") continue;
+    for (const block of message.content) {
+      if (block.type !== "toolCall") continue;
+      if (calls.has(block.id)) ambiguous.add(block.id);
+      calls.add(block.id);
+      if (
+        isProtectedToolName(block.name, protections) ||
+        collectArgStringValues(block.arguments, Infinity).some((value) =>
+          isProtectedPath(value, protections),
+        )
+      )
+        protectedIds.add(block.id);
+    }
+  }
+  return { ambiguous, protectedIds };
+}
+
 /**
  * Replay one session's messages, boundary by boundary (before each assistant
  * message), running the real strategies+pipeline in dry-run (gate mode
@@ -371,7 +409,7 @@ function percentile(sortedValues, p) {
 export function replaySession(
   sessionFile,
   messages,
-  { ratios = DEFAULT_RATIOS, config: configOverride } = {},
+  { ratios = DEFAULT_RATIOS, config: configOverride, cwd } = {},
 ) {
   // `configOverride` lets callers (e.g. tests isolating a specific
   // strategy/gate behavior on a small fixture) replay against a
@@ -381,6 +419,8 @@ export function replaySession(
   // entrypoint below) intentionally omit this and use full defaults, so the
   // minCharsSaved floor applies there exactly as it would in production.
   const config = configOverride ?? normalizeConfig(undefined);
+  const { ambiguous, protectedIds } = inspectToolIds(messages, config.protections);
+  if (ambiguous.size) throw new Error("ambiguous tool call or result IDs");
   const offConfig = { ...config, gate: { ...config.gate, mode: "off" } };
 
   const assistantIndices = [];
@@ -398,6 +438,7 @@ export function replaySession(
 
     const result = runDynamicContextPruningPipeline({
       messages: prefix,
+      cwd,
       config: offConfig,
       persistedDecisions,
       knownIdempotencyKeys,
@@ -405,6 +446,7 @@ export function replaySession(
     });
 
     for (const decision of result.newlyAppliedDecisions) {
+      if (protectedIds.has(decision.correlation.toolCallId)) continue;
       const estimate = estimateDecisionSavings(prefix, decision);
       if (!estimate || estimate.tokensRemoved <= 0) continue;
 
@@ -473,22 +515,6 @@ export function replaySession(
 // ============================================================================
 
 /**
- * Collect the (shallow, depth-limited) string values embedded in a toolCall's
- * arguments for a given pair, mirroring index.ts's internal (unexported)
- * `resolveArgStringsForPair` using only exported building blocks.
- */
-function argStringsForPair(messages, pair) {
-  if (!pair || pair.assistantIndex === undefined || pair.toolCallBlockIndex === undefined)
-    return [];
-  const assistantMessage = messages[pair.assistantIndex];
-  const block = Array.isArray(assistantMessage?.content)
-    ? assistantMessage.content[pair.toolCallBlockIndex]
-    : undefined;
-  if (!block || block.type !== "toolCall") return [];
-  return collectArgStringValues(block.arguments);
-}
-
-/**
  * Per-message exclusion flags for range compression: a message is excluded
  * from EVER being part of a simulated range if it (or its paired
  * toolCall/toolResult counterpart) touches a protected tool name or a
@@ -506,36 +532,14 @@ function argStringsForPair(messages, pair) {
  * dropping the whole pair from ever joining a range.
  */
 export function computeSimulatedRangeExclusions(messages, pairIndex, protections) {
-  const excluded = new Array(messages.length).fill(false);
-
-  messages.forEach((message, index) => {
-    if (message.role === "toolResult") {
-      if (isProtectedToolName(message.toolName, protections)) {
-        excluded[index] = true;
-        return;
-      }
-      const pair = pairIndex.get(message.toolCallId);
-      if (argStringsForPair(messages, pair).some((value) => isProtectedPath(value, protections)))
-        excluded[index] = true;
-      return;
-    }
-    if (message.role === "assistant" && Array.isArray(message.content)) {
-      for (const block of message.content) {
-        if (block.type !== "toolCall") continue;
-        if (isProtectedToolName(block.name, protections)) {
-          excluded[index] = true;
-          break;
-        }
-        if (
-          collectArgStringValues(block.arguments).some((value) =>
-            isProtectedPath(value, protections),
-          )
-        ) {
-          excluded[index] = true;
-          break;
-        }
-      }
-    }
+  const { ambiguous, protectedIds } = inspectToolIds(messages, protections);
+  const exclude = (id) => ambiguous.has(id) || protectedIds.has(id);
+  const excluded = messages.map((message) => {
+    if (message.role === "toolResult") return exclude(message.toolCallId);
+    return (
+      message.role === "assistant" &&
+      message.content.some((block) => block.type === "toolCall" && exclude(block.id))
+    );
   });
 
   // Pair-integrity fixup: never split a toolCall/toolResult pair across the
@@ -1061,9 +1065,13 @@ function renderSimulatedSummary(aggregate, simulated, ratios) {
 
 async function loadSessionMessages(sessionFile) {
   const rawText = await fs.readFile(sessionFile, "utf8");
-  const entries = parseSessionLines(sessionFile, rawText);
+  const { entries, cwd } = parseSession(sessionFile, rawText);
   const activeBranch = resolveActiveBranch(entries);
-  return sessionEntriesToMessages(activeBranch);
+  // Neither raw history nor a single final projection describes what was
+  // visible at each earlier call. Both replay modes need a stable sequence.
+  const change = activeBranch.find((e) => e.type === "compaction" || e.type === "context_edit");
+  if (change) throw new Error(`unsupported ${change.type} on active branch`);
+  return { messages: sessionEntriesToMessages(activeBranch), cwd };
 }
 
 export async function runBenchmark({
@@ -1096,7 +1104,7 @@ export async function runBenchmark({
   const allSimulatedRanges = [];
   for (const sessionFile of sessionFiles) {
     try {
-      const messages = await loadSessionMessages(sessionFile);
+      const { messages, cwd } = await loadSessionMessages(sessionFile);
       // Check the final assistant too. It is counted as a call but will never
       // appear in a later prefix where the pipeline could detect bad content.
       for (const message of messages) {
@@ -1107,7 +1115,7 @@ export async function runBenchmark({
         )
           throw new Error("malformed assistant content");
       }
-      const sessionResult = replaySession(sessionFile, messages, { ratios });
+      const sessionResult = replaySession(sessionFile, messages, { ratios, cwd });
       if (!sessionResult.assistantCallCount) {
         console.error(`warning: ${sessionFile}: no assistant calls on active branch, skipping`);
         continue;
