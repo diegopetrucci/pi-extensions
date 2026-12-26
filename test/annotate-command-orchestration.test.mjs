@@ -881,6 +881,26 @@ test("the unfiltered tree opens both sides of file/directory replacements", asyn
   }
 });
 
+for (const modifier of ["ctrlKey", "metaKey"]) {
+  test(`the note hint matches ${modifier}+Enter and plain Enter stays multiline`, async (t) => {
+    const ui = await loadMonacoReview(t);
+    ui.ready();
+    assert.equal(ui.elements.get("overall-comment-button").disabled, false);
+    const popover = openReviewNote(ui, "overall", "line one\nline two");
+    const enter = (keys) => {
+      const event = new Event("keydown", { cancelable: true });
+      ui.document.dispatchEvent(Object.assign(event, { key: "Enter", ...keys }));
+      return event.defaultPrevented;
+    };
+    assert.equal(enter({}), false);
+    assert.equal(enter({ shiftKey: true }), false);
+    assert.equal(ui.state.overallComment, "");
+    assert.equal(enter({ [modifier]: true }), true);
+    assert.equal(ui.state.overallComment, "line one\nline two");
+    assert.match(popover.innerHTML, /Ctrl\/⌘ \+ Enter to save/);
+  });
+}
+
 async function loadClipboardReview(t) {
   const ui = await loadMonacoReview(t);
   ui.ready();

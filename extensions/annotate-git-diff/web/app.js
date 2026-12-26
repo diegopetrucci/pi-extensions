@@ -1316,7 +1316,7 @@ function showTextPopover(trigger, options) {
     <div id="review-popover-warning" role="alert" class="text-[12px] text-[#d29922]"></div>
     <textarea id="review-popover-text" class="scrollbar-thin w-full resize-y rounded-md border border-review-border bg-[#010409] px-2.5 py-1.5 text-[13px] text-review-text outline-none focus:border-review-accent focus:ring-1 focus:ring-review-accent" placeholder="${escapeHtml(options.placeholder ?? "")}">${escapeHtml(options.initialValue ?? "")}</textarea>
     <div class="mt-2 flex items-center justify-between gap-2">
-      <div class="text-[10px] text-review-subtle">↵ to save · Esc to close</div>
+      <div class="text-[10px] text-review-subtle">Ctrl/⌘ + Enter to save · Esc to close</div>
       <div class="flex gap-2">
         <button id="review-popover-cancel" class="cursor-pointer rounded-md border border-review-border bg-review-panel px-3 py-1 text-[12px] font-medium text-review-text hover:bg-review-panel-hover">Cancel</button>
         <button id="review-popover-save" class="cursor-pointer rounded-md border border-[rgba(240,246,252,0.1)] bg-review-success-emphasis px-3 py-1 text-[12px] font-medium text-white hover:bg-review-success">${escapeHtml(options.saveLabel ?? "Save")}</button>
