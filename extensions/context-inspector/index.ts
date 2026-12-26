@@ -1059,7 +1059,7 @@ function finalizeDataset(
     authoritativeTokens != null && visibleRawTokens > authoritativeTokens && visibleRawTokens > 0
       ? authoritativeTokens / visibleRawTokens
       : 1;
-  const displayTotal = authoritativeTokens ?? visibleRawTokens;
+  const displayTotal = Math.round(authoritativeTokens ?? visibleRawTokens);
 
   const byCategory = new Map<CategoryId, { tokens: number; segments: number }>();
   for (const segment of visibleSegments) {
@@ -1076,8 +1076,7 @@ function finalizeDataset(
     .map((categoryId) => {
       const current = byCategory.get(categoryId) ?? { tokens: 0, segments: 0 };
       const rawTokens = current.tokens;
-      const displayTokens =
-        categoryId === "providerDelta" ? rawTokens : Math.round(rawTokens * reconciliationScale);
+      const displayTokens = Math.floor(rawTokens * reconciliationScale);
       const meta = CATEGORY_META[categoryId];
       return {
         id: categoryId,
@@ -1086,18 +1085,29 @@ function finalizeDataset(
         description: meta.description,
         tokens: Math.round(rawTokens),
         displayTokens,
-        percent: displayTotal > 0 ? (displayTokens / displayTotal) * 100 : 0,
+        percent: 0,
         segments: current.segments,
       };
     })
-    .filter((stat) => stat.tokens > 0 || stat.displayTokens > 0)
-    .sort((a, b) => b.displayTokens - a.displayTokens);
+    .filter((stat) => stat.tokens > 0);
+
+  // Split leftover tokens by largest fractional remainder, with category order breaking ties.
+  const remaining = displayTotal - categories.reduce((sum, c) => sum + c.displayTokens, 0);
+  if (remaining > 0) {
+    const fraction = (c: CategoryStat) => c.tokens * reconciliationScale - c.displayTokens;
+    const ranked = [...categories].sort((a, b) => fraction(b) - fraction(a));
+    for (const category of ranked.slice(0, remaining)) category.displayTokens++;
+  }
+  for (const category of categories) {
+    category.percent = displayTotal > 0 ? (category.displayTokens / displayTotal) * 100 : 0;
+  }
+  categories.sort((a, b) => b.displayTokens - a.displayTokens);
 
   return {
     id,
     segments,
     stats: {
-      tokens: Math.round(displayTotal),
+      tokens: displayTotal,
       excludedTokens: Math.round(excludedTokens),
       providerDeltaTokens,
       estimatorOverageTokens,

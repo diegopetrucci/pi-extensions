@@ -962,3 +962,30 @@ test("the context card stays on the current estimate while viewing full history"
     assert.equal(get("cards").children[0].children[1].textContent, String(tokens ?? 1));
   }
 });
+
+test("scaled category counts share a single rounding budget", () => {
+  for (const tokens of [0, 1, 2, 3]) {
+    const {
+      datasets: {
+        current: { stats },
+      },
+    } = buildReportData(
+      createPi(),
+      createContext({
+        branchEntries: [userEntry("abcd")],
+        systemPrompt: "abcd",
+        usage: { tokens },
+      }),
+      { defaultDataset: "current" },
+    );
+    assert.equal(
+      stats.categories.reduce((sum, c) => sum + c.displayTokens, 0),
+      tokens,
+    );
+    assert.equal(
+      Math.round(stats.categories.reduce((sum, c) => sum + c.percent, 0)),
+      tokens ? 100 : 0,
+    );
+    assert.ok(stats.categories.every((c) => Number.isInteger(c.displayTokens)));
+  }
+});
