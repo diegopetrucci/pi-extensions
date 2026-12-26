@@ -641,76 +641,49 @@ export interface ToolCallPairIndices {
  */
 export function buildToolCallPairIndex(
   messages: MinimalMessage[],
+  ambiguousIds = new Set<string>(),
 ): Map<string, ToolCallPairIndices> {
   const index = new Map<string, ToolCallPairIndices>();
-  const getOrCreate = (toolCallId: string): ToolCallPairIndices => {
-    let pair = index.get(toolCallId);
-    if (!pair) {
-      pair = {};
-      index.set(toolCallId, pair);
+  // A decision identifies only the call ID. When either half repeats, none
+  // of those occurrences can be addressed safely, even during an in-flight call.
+  const add = (
+    id: string,
+    side: "assistantIndex" | "resultIndex",
+    position: number,
+    blockIndex?: number,
+  ) => {
+    if (ambiguousIds.has(id)) return;
+    const pair = index.get(id) ?? {};
+    if (pair[side] !== undefined) {
+      index.delete(id);
+      ambiguousIds.add(id);
+      return;
     }
-    return pair;
+    pair[side] = position;
+    if (blockIndex !== undefined) pair.toolCallBlockIndex = blockIndex;
+    index.set(id, pair);
   };
   messages.forEach((message, messageIndex) => {
-    if (
-      message.role === "assistant" &&
-      Array.isArray((message as MinimalAssistantMessage).content)
-    ) {
+    if (message.role === "assistant") {
       const content = (message as MinimalAssistantMessage).content;
-      const seenInThisMessage = new Set<string>();
+      if (!Array.isArray(content)) return;
       content.forEach((block, blockIndex) => {
-        if (block.type !== "toolCall") return;
-        // Mirror findToolCallPairIndices' content.findIndex: within a single
-        // message, the FIRST matching block wins (duplicate ids in one
-        // message's content are pathological but must resolve identically).
-        if (seenInThisMessage.has(block.id)) return;
-        seenInThisMessage.add(block.id);
-        const pair = getOrCreate(block.id);
-        pair.assistantIndex = messageIndex;
-        pair.toolCallBlockIndex = blockIndex;
+        if (block?.type === "toolCall") add(block.id, "assistantIndex", messageIndex, blockIndex);
       });
     } else if (message.role === "toolResult") {
-      const pair = getOrCreate((message as MinimalToolResultMessage).toolCallId);
-      pair.resultIndex = messageIndex;
+      add((message as MinimalToolResultMessage).toolCallId, "resultIndex", messageIndex);
     }
   });
   return index;
 }
 
-/**
- * Primary correlation: locate an assistant toolCall block and/or its
- * toolResult by toolCallId. Pass a precomputed `pairIndex` (see
- * `buildToolCallPairIndex`) to resolve in O(1) instead of rescanning
- * `messages`; omitting it preserves the original O(n) full-scan behavior.
- */
+/** Resolve an unambiguous (possibly partial) pair. Use a precomputed index for O(1) lookup. */
 export function findToolCallPairIndices(
   messages: MinimalMessage[],
   toolCallId: string,
-  pairIndex?: Map<string, ToolCallPairIndices>,
+  pairIndex = buildToolCallPairIndex(messages),
 ): ToolCallPairIndices {
-  if (pairIndex) return pairIndex.get(toolCallId) ?? {};
-  const pair: ToolCallPairIndices = {};
-  messages.forEach((message, index) => {
-    if (
-      message.role === "assistant" &&
-      Array.isArray((message as MinimalAssistantMessage).content)
-    ) {
-      const content = (message as MinimalAssistantMessage).content;
-      const blockIndex = content.findIndex(
-        (block) => block.type === "toolCall" && block.id === toolCallId,
-      );
-      if (blockIndex >= 0) {
-        pair.assistantIndex = index;
-        pair.toolCallBlockIndex = blockIndex;
-      }
-    } else if (
-      message.role === "toolResult" &&
-      (message as MinimalToolResultMessage).toolCallId === toolCallId
-    ) {
-      pair.resultIndex = index;
-    }
-  });
-  return pair;
+  return pairIndex.get(toolCallId) ?? {};
 }
 
 export type PruneTargetKind = "tool_result_content" | "tool_call_input";
@@ -1422,6 +1395,7 @@ export function computeContextSizeSnapshot(
 }
 
 export interface StrategyProposeInput {
+  pairIndex?: Map<string, ToolCallPairIndices>;
   messages: MinimalMessage[];
   /**
    * Full config, so strategies can read their own enable flag and any
@@ -1495,31 +1469,22 @@ export interface ToolCallOccurrence {
  */
 export function collectCompletedToolCallOccurrences(
   messages: MinimalMessage[],
+  pairIndex = buildToolCallPairIndex(messages),
 ): ToolCallOccurrence[] {
-  const resultIndexById = new Map<string, number>();
-  const isErrorById = new Map<string, boolean>();
-  messages.forEach((message, index) => {
-    if (message.role === "toolResult") {
-      const result = message as MinimalToolResultMessage;
-      resultIndexById.set(result.toolCallId, index);
-      isErrorById.set(result.toolCallId, result.isError);
-    }
-  });
-
   const occurrences: ToolCallOccurrence[] = [];
   messages.forEach((message, assistantIndex) => {
     if (message.role !== "assistant") return;
     for (const block of (message as MinimalAssistantMessage).content) {
       if (block.type !== "toolCall") continue;
-      const resultIndex = resultIndexById.get(block.id);
-      if (resultIndex === undefined) continue; // still in flight; nothing to dedupe/purge yet
+      const resultIndex = pairIndex.get(block.id)?.resultIndex;
+      if (resultIndex === undefined) continue;
       occurrences.push({
         toolCallId: block.id,
         toolName: block.name,
         arguments: block.arguments,
         assistantIndex,
         resultIndex,
-        isError: isErrorById.get(block.id) ?? false,
+        isError: (messages[resultIndex] as MinimalToolResultMessage).isError,
       });
     }
   });
@@ -1536,7 +1501,7 @@ export const dedupeStrategy: PruneStrategy = {
   propose(input: StrategyProposeInput): ProposedPrune[] {
     if (input.config.strategies.dedupe.enabled === false) return [];
 
-    const occurrences = collectCompletedToolCallOccurrences(input.messages);
+    const occurrences = collectCompletedToolCallOccurrences(input.messages, input.pairIndex);
     const groups = new Map<string, ToolCallOccurrence[]>();
     for (const occurrence of occurrences) {
       const key = buildDedupeKey(occurrence.toolName, occurrence.arguments);
@@ -1570,7 +1535,7 @@ export const errorPurgeStrategy: PruneStrategy = {
     if (input.config.strategies.errorPurge.enabled === false) return [];
     const minTurnsOld = input.config.strategies.errorPurge.minTurnsOld;
 
-    const occurrences = collectCompletedToolCallOccurrences(input.messages);
+    const occurrences = collectCompletedToolCallOccurrences(input.messages, input.pairIndex);
     const proposals: ProposedPrune[] = [];
     for (const occurrence of occurrences) {
       if (!occurrence.isError) continue;
@@ -1697,9 +1662,10 @@ interface FileOpOccurrence {
 function collectFileOpOccurrences(
   messages: MinimalMessage[],
   cwd: string | undefined,
+  pairIndex?: Map<string, ToolCallPairIndices>,
 ): FileOpOccurrence[] {
   const occurrences: FileOpOccurrence[] = [];
-  for (const occurrence of collectCompletedToolCallOccurrences(messages)) {
+  for (const occurrence of collectCompletedToolCallOccurrences(messages, pairIndex)) {
     const kind = occurrence.toolName.trim().toLowerCase();
     if (!FILE_OP_TOOL_NAMES.has(kind)) continue;
     const rawPath = extractFileOpPathArg(occurrence.arguments);
@@ -1751,7 +1717,7 @@ export const supersededFileOpsStrategy: PruneStrategy = {
   propose(input: StrategyProposeInput): ProposedPrune[] {
     if (input.config.strategies.supersededFileOps.enabled === false) return [];
 
-    const occurrences = collectFileOpOccurrences(input.messages, input.cwd);
+    const occurrences = collectFileOpOccurrences(input.messages, input.cwd, input.pairIndex);
     const byPath = new Map<string, FileOpOccurrence[]>();
     for (const occurrence of occurrences) {
       const group = byPath.get(occurrence.normalizedPath);
@@ -1889,6 +1855,8 @@ function collectProposals(input: StrategyProposeInput): ProposedPrune[] {
 }
 
 export interface PipelineInput {
+  /** Repeated IDs on the active branch or in the projection, including hidden pairs. */
+  ambiguousIds?: ReadonlySet<string>;
   messages: MinimalMessage[];
   config: DynamicContextPruningConfig;
   persistedDecisions: PruneDecisionRecord[];
@@ -1955,9 +1923,10 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
   // Positions are stable across the apply loop below (and against
   // `input.messages`) because decisions only ever replace a message's
   // content at its existing index, never insert/remove/reorder messages.
-  const pairIndex = buildToolCallPairIndex(messages);
+  const pairIndex = buildToolCallPairIndex(messages, new Set(input.ambiguousIds));
 
   const proposals = collectProposals({
+    pairIndex,
     messages,
     config: input.config,
     cwd: input.cwd,
@@ -2125,6 +2094,21 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
   return { messages, newlyAppliedDecisions, newlyAppliedStats, contextSizeSnapshot, gate };
 }
 
+// Scan each view separately so an occurrence present in multiple views
+// counts only once. Raw history detects ambiguity even when a pair has
+// disappeared through compaction or a context edit. Never restore its content.
+function sessionTargets(ctx: ExtensionContext) {
+  const branch = ctx.sessionManager.getBranch() as unknown as MinimalSessionEntry[];
+  const raw = sessionEntriesToMessages(branch);
+  const ambiguousIds = new Set<string>();
+  const rawIndex = buildToolCallPairIndex(raw, ambiguousIds);
+  const projection = resolveSessionProjection(ctx);
+  if (!projection) return { messages: raw, pairIndex: rawIndex, ambiguousIds };
+  const messages = sessionEntriesToMessages(branch, projection);
+  const pairIndex = buildToolCallPairIndex(messages, ambiguousIds);
+  return { messages, pairIndex, ambiguousIds };
+}
+
 function resolveSessionProjection(ctx: ExtensionContext): MinimalSessionProjection | undefined {
   try {
     const sessionManager = ctx.sessionManager as unknown as {
@@ -2181,9 +2165,10 @@ export function buildPrunableItems(
   messages: MinimalMessage[],
   activeByToolCallId: Map<string, PruneDecisionRecord>,
   restoredToolCallIds: ReadonlySet<string>,
+  pairIndex?: Map<string, ToolCallPairIndices>,
 ): PrunableItem[] {
   const items: PrunableItem[] = [];
-  for (const occurrence of collectCompletedToolCallOccurrences(messages)) {
+  for (const occurrence of collectCompletedToolCallOccurrences(messages, pairIndex)) {
     const resultMessage = messages[occurrence.resultIndex] as MinimalToolResultMessage;
     // Only provider-visible transcript content is economically attributable;
     // bounded nested-call metadata has no child result content to estimate.
@@ -2517,6 +2502,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
 
     const result = runDynamicContextPruningPipeline({
       messages: event.messages as unknown as MinimalMessage[],
+      ambiguousIds: sessionTargets(ctx).ambiguousIds,
       config,
       persistedDecisions,
       knownIdempotencyKeys,
@@ -2595,16 +2581,26 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
     description:
       "Review, manually prune, and restore prunable tool results (interactive picker in TUI/RPC)",
     handler: async (_args, ctx) => {
-      const branchEntries = ctx.sessionManager.getBranch() as unknown as MinimalSessionEntry[];
-      const projection = resolveSessionProjection(ctx);
-      const messages = sessionEntriesToMessages(branchEntries, projection);
-      const activeByToolCallId = buildActiveResultDecisionMap(persistedDecisions);
-      const restoredToolCallIds = new Set(
-        Array.from(lastDecisionByKey.values())
-          .filter((d) => restoredIdempotencyKeys.has(d.idempotencyKey))
-          .map((d) => d.correlation.toolCallId),
-      );
-      const items = buildPrunableItems(messages, activeByToolCallId, restoredToolCallIds);
+      const inventory = () => {
+        const { messages, pairIndex } = sessionTargets(ctx);
+        const activeByToolCallId = buildActiveResultDecisionMap(persistedDecisions);
+        const restoredToolCallIds = new Set(
+          Array.from(lastDecisionByKey.values())
+            .filter(
+              (d) =>
+                d.kind === "tool_result_content" && restoredIdempotencyKeys.has(d.idempotencyKey),
+            )
+            .map((d) => d.correlation.toolCallId),
+        );
+        const items = buildPrunableItems(
+          messages,
+          activeByToolCallId,
+          restoredToolCallIds,
+          pairIndex,
+        );
+        return { messages, items, pairIndex };
+      };
+      const { items } = inventory();
 
       if (!ctx.hasUI) {
         notify(
@@ -2626,20 +2622,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
 
       const doneLabel = "Done";
       while (true) {
-        const latestBranch = ctx.sessionManager.getBranch() as unknown as MinimalSessionEntry[];
-        const latestProjection = resolveSessionProjection(ctx);
-        const latestMessages = sessionEntriesToMessages(latestBranch, latestProjection);
-        const latestActive = buildActiveResultDecisionMap(persistedDecisions);
-        const latestRestoredToolCallIds = new Set(
-          Array.from(lastDecisionByKey.values())
-            .filter((d) => restoredIdempotencyKeys.has(d.idempotencyKey))
-            .map((d) => d.correlation.toolCallId),
-        );
-        const latestItems = buildPrunableItems(
-          latestMessages,
-          latestActive,
-          latestRestoredToolCallIds,
-        );
+        const { messages: latestMessages, items: latestItems, pairIndex } = inventory();
         if (latestItems.length === 0) {
           notify(ctx, "No prunable tool results found in the current model context.", "info");
           return;
@@ -2682,6 +2665,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
           latestMessages,
           previewDecision,
           estimateTokensForText,
+          pairIndex,
         );
         const cost = estimate
           ? computeCacheCostModel({
