@@ -725,13 +725,11 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
 <script>
 /**
  * Keyboard shortcut bridge for WKWebView (glimpseui).
- * glimpseui loads inline HTML as about:blank/null-origin content. That is not a
- * secure context, so navigator.clipboard is unavailable and Cmd+C/V/X/A are not
- * backed by a native Edit menu. We bridge clipboard reads/writes through the
- * extension host and use DOM/Monaco APIs only to collect or insert text.
+ * The native window lacks an Edit menu, so the extension host handles clipboard access.
  */
 (() => {
   const pendingClipboardReads = new Map();
+  let pendingCut = null;
   let clipboardRequestSeq = 0;
 
   function isTextControl(el) {
@@ -777,15 +775,34 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
     return getDomSelectionText();
   }
 
-  function deleteSelectedText() {
+  function captureCut(text) {
     const active = document.activeElement;
-    if (active && isEditableTextControl(active) && !isMonacoInput(active)) {
-      return replaceTextControlSelection(active, "");
+    if (!active || isMonacoInput(active)) return null;
+    const stillFocused = () =>
+      document.activeElement === active && active.isConnected && !isMonacoInput(active);
+    if (isEditableTextControl(active)) {
+      const { value, selectionStart, selectionEnd } = active;
+      return () => {
+        if (!stillFocused() || !isEditableTextControl(active) || active.value !== value) return;
+        if (active.selectionStart !== selectionStart || active.selectionEnd !== selectionEnd) return;
+        replaceTextControlSelection(active, "");
+      };
     }
-    if (active?.isContentEditable) {
-      return document.execCommand("delete");
-    }
-    return false;
+    if (!active.isContentEditable) return null;
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount !== 1 || selection.toString() !== text) return null;
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+    if (!active.contains(anchorNode) || !active.contains(focusNode)) return null;
+    const original = active.textContent;
+    return () => {
+      if (!stillFocused() || !active.isContentEditable || active.textContent !== original) return;
+      if (!active.contains(anchorNode) || !active.contains(focusNode)) return;
+      const current = window.getSelection();
+      if (current?.rangeCount !== 1 || current.toString() !== text) return;
+      if (current.anchorNode !== anchorNode || current.anchorOffset !== anchorOffset) return;
+      if (current.focusNode !== focusNode || current.focusOffset !== focusOffset) return;
+      document.execCommand("delete");
+    };
   }
 
   function canReceivePaste() {
@@ -805,16 +822,15 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
     return false;
   }
 
-  function writeClipboardText(text) {
-    if (!text) return;
-    if (window.glimpse?.send) {
-      window.glimpse.send({ type: "clipboard-write", text });
-      return;
-    }
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).catch(() => {});
-    }
+  function finishCut(requestId, success) {
+    if (!pendingCut || pendingCut.requestId !== requestId) return;
+    const { remove, timeoutId } = pendingCut;
+    pendingCut = null;
+    clearTimeout(timeoutId);
+    if (success === true) remove();
   }
+
+  window.__reviewReceiveClipboardWrite = (message) => finishCut(message.requestId, message.success);
 
   function requestClipboardText() {
     if (!window.glimpse?.send) {
@@ -840,12 +856,32 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
     pending.resolve(typeof message.text === "string" ? message.text : "");
   };
 
-  function handleCopyOrCut(e, cut) {
+  async function handleCopyOrCut(e, cut) {
     const text = getSelectedText();
     if (!text) return;
     e.preventDefault();
-    writeClipboardText(text);
-    if (cut) deleteSelectedText();
+    if (pendingCut) finishCut(pendingCut.requestId, false);
+    const remove = cut ? captureCut(text) : null;
+    const requestId = remove ? `cut:${Date.now()}:${++clipboardRequestSeq}` : undefined;
+    if (remove) {
+      // Linux may try three clipboard commands with a five-second timeout each.
+      const timeoutId = setTimeout(() => finishCut(requestId, false), 16_000);
+      pendingCut = { requestId, remove, timeoutId };
+    }
+    try {
+      if (window.glimpse?.send) {
+        const message = { type: "clipboard-write", text };
+        if (remove) message.requestId = requestId;
+        window.glimpse.send(message);
+        return;
+      }
+      if (!navigator.clipboard?.writeText) return finishCut(requestId, false);
+      await navigator.clipboard.writeText(text);
+    } catch {
+      finishCut(requestId, false);
+      return;
+    }
+    finishCut(requestId, true);
   }
 
   async function handlePaste(e) {
@@ -888,11 +924,11 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
         return;
       }
       if (key === "c") {
-        handleCopyOrCut(e, false);
+        void handleCopyOrCut(e, false);
         return;
       }
       if (key === "x") {
-        handleCopyOrCut(e, true);
+        void handleCopyOrCut(e, true);
         return;
       }
       if (key === "a") {
