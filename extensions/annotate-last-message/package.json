@@ -18,6 +18,7 @@
   "files": [
     "index.ts",
     "prompt.ts",
+    "window-result.ts",
     "quiet-glimpse.ts",
     "session.ts",
     "theme.ts",

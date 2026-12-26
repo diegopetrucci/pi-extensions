@@ -137,6 +137,13 @@ async function importTsEntryWithStubs(relativePath, stubs, state) {
 
   await mkdir(moduleDir, { recursive: true });
   await writeFile(entryPath, transpiled.outputText);
+  for (const name of ["window-result"]) {
+    const sourcePath = path.join(repoRoot, path.dirname(relativePath), name + ".ts");
+    const helper = ts.transpileModule(await readFile(sourcePath, "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+    });
+    await writeFile(path.join(moduleDir, name + ".js"), helper.outputText);
+  }
 
   for (const [specifier, content] of Object.entries(stubs(stateKey))) {
     const stubPath = path.join(moduleDir, specifier);

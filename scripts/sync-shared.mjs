@@ -79,6 +79,12 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/glimpse/glimpseui.d.ts",
     destination: "extensions/annotate-last-message/glimpseui.d.ts",
   }),
+  ...["annotate-git-diff", "annotate-last-message"].map((role) =>
+    Object.freeze({
+      source: "shared/window-result/window-result.ts",
+      destination: `extensions/${role}/window-result.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/pi-tool-paths/pi-tool-paths.ts",
     destination: "extensions/agent-workflow-audit/pi-tool-paths.ts",

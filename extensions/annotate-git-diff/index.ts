@@ -1,3 +1,4 @@
+import { createWindowResult } from "./window-result.js";
 // Standalone /annotate-git-diff extension.
 // Adapted from @ryan_nookpi/pi-extension-diff-review (MIT), itself inspired by
 // badlogic/pi-diff-review. See ./README.md for attribution details.
@@ -421,23 +422,10 @@ export default function (pi: ExtensionAPI) {
 
       const terminalMessagePromise = new Promise<ReviewSubmitPayload | ReviewCancelPayload | null>(
         (resolve, reject) => {
-          let settled = false;
-          let closeTimer: ReturnType<typeof setTimeout> | null = null;
           let removeUiServerErrorListener = (): void => {};
-
-          const requestWindowClose = (): void => {
-            try {
-              window.close();
-            } catch {
-              // Ignore races when the native process has already exited.
-            }
-          };
-
-          const cleanup = (): void => {
-            if (closeTimer != null) {
-              clearTimeout(closeTimer);
-              closeTimer = null;
-            }
+          const { settle, onClosed, onError } = createWindowResult<
+            ReviewSubmitPayload | ReviewCancelPayload
+          >(window, resolve, reject, () => {
             window.removeListener("message", onMessage);
             window.removeListener("closed", onClosed);
             window.removeListener("error", onError);
@@ -449,14 +437,7 @@ export default function (pi: ExtensionAPI) {
             }
             if (activeUiServer === uiServer) activeUiServer = null;
             uiServer.dispose();
-          };
-
-          const settle = (value: ReviewSubmitPayload | ReviewCancelPayload | null): void => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            resolve(value);
-          };
+          });
 
           const handleRequestFile = async (message: ReviewRequestFilePayload): Promise<void> => {
             const snapshot = currentSnapshot;
@@ -689,12 +670,10 @@ export default function (pi: ExtensionAPI) {
             const submit = parseSubmitPayload(message);
             if (submit != null) {
               settle(submit);
-              requestWindowClose();
               return;
             }
             if (isCancelPayload(message)) {
               settle(message);
-              requestWindowClose();
               return;
             }
             if (!isLiveWindow()) return;
@@ -717,22 +696,6 @@ export default function (pi: ExtensionAPI) {
             if (isClipboardWritePayload(message)) {
               handleClipboardWrite(message);
             }
-          };
-
-          const onClosed = (): void => {
-            if (settled || closeTimer != null) return;
-            closeTimer = setTimeout(() => {
-              closeTimer = null;
-              settle(null);
-            }, 250);
-          };
-
-          const onError = (error: Error): void => {
-            if (settled) return;
-            settled = true;
-            requestWindowClose();
-            cleanup();
-            reject(error);
           };
 
           window.on("message", onMessage);

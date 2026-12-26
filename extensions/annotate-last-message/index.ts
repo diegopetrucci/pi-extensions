@@ -1,3 +1,4 @@
+import { createWindowResult } from "./window-result.js";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { openQuietGlimpse, type QuietGlimpseWindow } from "./quiet-glimpse.js";
@@ -119,36 +120,19 @@ function registerAnnotateLastMessageCommand(pi: ExtensionAPI): void {
       const terminalMessagePromise = new Promise<
         AnnotateLastMessageSubmitPayload | AnnotateLastMessageCancelPayload | null
       >((resolve, reject) => {
-        let settled = false;
-        let closeTimer: ReturnType<typeof setTimeout> | null = null;
-
-        const requestWindowClose = (): void => {
-          try {
-            window.close();
-          } catch {
-            // Ignore races when the native process has already exited.
-          }
-        };
-
-        const cleanup = (): void => {
-          if (closeTimer != null) {
-            clearTimeout(closeTimer);
-            closeTimer = null;
-          }
-          window.removeListener("message", onMessage);
-          window.removeListener("closed", onClosed);
-          window.removeListener("error", onError);
-          if (activeWindow === window) {
-            activeWindow = null;
-          }
-        };
-
-        const settle = (value: AnnotateLastMessageWindowMessage | null): void => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve(value);
-        };
+        const { settle, onClosed, onError } = createWindowResult<AnnotateLastMessageWindowMessage>(
+          window,
+          resolve,
+          reject,
+          () => {
+            window.removeListener("message", onMessage);
+            window.removeListener("closed", onClosed);
+            window.removeListener("error", onError);
+            if (activeWindow === window) {
+              activeWindow = null;
+            }
+          },
+        );
 
         const onMessage = (data: unknown): void => {
           if (isSubmitPayload(data)) {
@@ -163,23 +147,6 @@ function registerAnnotateLastMessageCommand(pi: ExtensionAPI): void {
             }
           } else if (!isCancelPayload(data)) return;
           settle(data);
-          requestWindowClose();
-        };
-
-        const onClosed = (): void => {
-          if (settled || closeTimer != null) return;
-          closeTimer = setTimeout(() => {
-            closeTimer = null;
-            settle(null);
-          }, 250);
-        };
-
-        const onError = (error: Error): void => {
-          if (settled) return;
-          settled = true;
-          requestWindowClose();
-          cleanup();
-          reject(error);
         };
 
         window.on("message", onMessage);

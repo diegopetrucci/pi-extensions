@@ -21,6 +21,7 @@
     "clipboard.ts",
     "git.ts",
     "prompt.ts",
+    "window-result.ts",
     "quiet-glimpse.ts",
     "review-server.ts",
     "types.ts",
