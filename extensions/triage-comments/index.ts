@@ -1,4 +1,13 @@
-import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import { formatExpandHint } from "./expand-hint.ts";
+import {
+  classifyRunFailure,
+  createTurnGuard,
+  disposeSubagentSession,
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
@@ -30,7 +39,7 @@ import {
   getMarkdownTheme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 const MAX_COMMENTS = 50;
 const MAX_TURNS = 8;
@@ -70,42 +79,11 @@ const TRIAGE_COMMAND_USAGE =
 const IMPLEMENTATION_NOTE =
   "Do not implement changes from this triage automatically; ask the parent/user which option to take before implementation.";
 
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = (
-      session as unknown as {
-        extensionRunner?: {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        };
-      }
-    ).extensionRunner;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
 const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
 const { getBlockedBashReason, buildSafeGitCommand, tokenizeSegment, getExecutableName } =
   createReadOnlyBash("Triage bash");
 
 type TriageStatus = "running" | "done" | "error" | "aborted";
-
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-
-function getModelRuntimeOption(ctx: {
-  modelRegistry?: unknown;
-}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
-  const modelRuntime = (
-    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
-  )?.runtime;
-  return modelRuntime ? { modelRuntime } : {};
-}
 
 type ToolCall = {
   id: string;
@@ -126,21 +104,7 @@ type TriageDetails = {
   error?: string;
 };
 
-type NormalizedComment = {
-  index: number;
-  id?: string;
-  body: string;
-  path?: string;
-  line?: number;
-  startLine?: number;
-  side?: string;
-  diffHunk?: string;
-  author?: string;
-  url?: string;
-  createdAt?: string;
-  context?: string;
-  metadata?: Record<string, unknown>;
-};
+type NormalizedComment = Static<typeof CommentSchema> & { index: number };
 
 type NormalizedInput = {
   comments: NormalizedComment[];
@@ -429,24 +393,16 @@ function addSessionEventUsage(total: Usage, event: unknown): void {
 
 const inspectFinalAssistant = createFinalAssistantInspector("triage_comments");
 
-function classifyRunFailure(
-  error: unknown,
-  aborted: boolean,
-): { status: "aborted" | "error"; message: string; error?: string } {
-  const message = aborted ? "Aborted" : error instanceof Error ? error.message : String(error);
-  return { status: aborted ? "aborted" : "error", message, error: aborted ? undefined : message };
-}
-
 function createTriageRuntimeGuardExtension(options: {
   cwd: string;
   turnsUsed?: () => number;
   maxTurns: number;
 }): ExtensionFactory {
   return (pi) => {
-    let currentTurn = 0;
+    const turn = createTurnGuard(options);
 
     pi.on("turn_start", async (event) => {
-      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
+      turn.start(event.turnIndex);
     });
 
     pi.on("tool_call", async (event) => {
@@ -457,7 +413,7 @@ function createTriageRuntimeGuardExtension(options: {
         };
       }
 
-      if (currentTurn >= options.maxTurns - 1) {
+      if (turn.isFinal()) {
         return {
           block: true,
           reason: `Tool use is disabled on final triage_comments turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
@@ -515,7 +471,7 @@ function createTriageRuntimeGuardExtension(options: {
         ...(event.content ?? []),
         {
           type: "text",
-          text: `\n\n[triage_comments turn budget] turn ${Math.min(currentTurn + 1, options.maxTurns)}/${options.maxTurns}`,
+          text: `\n\n[triage_comments turn budget] turn ${turn.label()}`,
         },
       ],
     }));
@@ -1810,14 +1766,6 @@ export const __test__ = {
   classifyRunFailure,
 };
 
-function formatExpandHint(
-  theme: { fg(color: any, text: string): string },
-  context?: { keyHint?: (keybinding: any, description: string) => string },
-): string {
-  if (typeof context?.keyHint !== "function") return theme.fg("muted", "(Ctrl+O to expand)");
-  return `${theme.fg("muted", "(")}${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-}
-
 export default function triageCommentsExtension(pi: ExtensionAPI) {
   pi.on("tool_result", async (event) => {
     if (event.toolName !== "triage_comments") return undefined;
@@ -1949,14 +1897,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
-          cwd,
-          agentDir: getAgentDir(),
-          settingsManager: isolatedSettingsManager,
-          noExtensions: true,
-          noSkills: true,
-          noPromptTemplates: true,
-          noThemes: true,
-          noContextFiles: true,
+          ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
           extensionFactories: [
             createTriageRuntimeGuardExtension({ cwd, turnsUsed: turns.used, maxTurns: MAX_TURNS }),
             ...createMcpSubagentFactories(),
@@ -1982,7 +1923,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
               sessionManager: SessionManager.inMemory(cwd),
               model: ctx.model,
               thinkingLevel: pi.getThinkingLevel(),
-              tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
+              tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
             }),
           (late) => disposeSubagentSession(late.session),
         );

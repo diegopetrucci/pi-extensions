@@ -1,3 +1,5 @@
+import { formatExpandHint } from "./expand-hint.ts";
+import { renderCollapsedText, runPiChild } from "./subagent-cli.ts";
 import {
   isTransientErrorMessage,
   isUnavailableAfterRetries as isModelAvailabilityError,
@@ -26,14 +28,13 @@ import {
   appendThinkingLevelClampReason,
 } from "./subagent-thinking.ts";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { StringDecoder } from "node:string_decoder";
+
 import type { Usage } from "@earendil-works/pi-ai";
 import {
   getAgentDir,
-  getPackageDir,
   getMarkdownTheme,
   type AgentToolResult,
   type ExtensionAPI,
@@ -41,7 +42,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type, type TUnsafe } from "typebox";
-import { SUBAGENT_MCP_TOOLS } from "./subagent-mcp.ts";
+import { cliReadTools, SUBAGENT_MCP_TOOLS } from "./subagent-mcp.ts";
 
 // Local helper: pi-ai 1.5 StringEnum no longer returns a TypeBox schema, which breaks Static inference.
 function StringEnum<const T extends readonly string[]>(
@@ -121,10 +122,7 @@ interface OraclePreferences {
   thinkingLevel?: ThinkingLevel;
 }
 
-const READ_ONLY_TOOLS = ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS];
-const READ_ONLY_PLUS_BASH_TOOLS = ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS];
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "xhigh";
-const COLLAPSED_LINE_LIMIT = 8;
 const ORACLE_STATUS_ID = "oracle";
 const ORACLE_WIDGET_ID = "oracle";
 const ORACLE_CONFIG_FILE = "oracle.json";
@@ -351,18 +349,6 @@ function formatUsage(stats: UsageStats): string {
   return parts.join(" ");
 }
 
-function extractTextFromContent(content: unknown): string {
-  if (!Array.isArray(content)) return "";
-  const parts: string[] = [];
-  for (const part of content) {
-    if (part && typeof part === "object" && (part as { type?: string }).type === "text") {
-      const text = (part as { text?: string }).text;
-      if (typeof text === "string" && text.trim()) parts.push(text);
-    }
-  }
-  return parts.join("\n\n").trim();
-}
-
 function formatOracleModelError(
   stopReason: "error" | "aborted",
   errorMessage: string | undefined,
@@ -380,24 +366,6 @@ function shorten(text: string, max: number): string {
   const singleLine = text.replace(/\s+/g, " ").trim();
   if (singleLine.length <= max) return singleLine;
   return `${singleLine.slice(0, Math.max(1, max - 3))}...`;
-}
-
-function getPiInvocation(args: string[]): { command: string; args: string[] } {
-  const execName = path.basename(process.execPath).toLowerCase();
-  if (/^pi(\.exe)?$/.test(execName) || process.argv[1]?.startsWith("/$bunfs/root/")) {
-    return { command: process.execPath, args };
-  }
-
-  // In an SDK host argv[1] belongs to the embedding app. Use Pi's installed entry point.
-  if (/^(node(?:js)?|bun)(\.exe)?$/.test(execName)) {
-    const packageDir = getPackageDir();
-    for (const entry of ["dist/bundle/cli.js", "dist/cli.js"]) {
-      const cli = path.join(packageDir, entry);
-      if (existsSync(cli)) return { command: process.execPath, args: [cli, ...args] };
-    }
-  }
-
-  return { command: "pi", args };
 }
 
 function isGptSolModel(model: PiModel | undefined): boolean {
@@ -566,177 +534,41 @@ async function runOracle(
 > {
   const cwd = params.cwd ?? defaultCwd;
   const includeBash = params.includeBash ?? false;
-  const tools = includeBash ? READ_ONLY_PLUS_BASH_TOOLS : READ_ONLY_TOOLS;
+  const tools = cliReadTools(includeBash);
   const startedAt = Date.now();
   const usage = createEmptyUsage();
-  let currentText = "";
-  let finalOutput = "";
-  let stderr = "";
-
-  let lastStopReason: string | undefined;
-  let lastErrorMessage: string | undefined;
-
   const details: OracleDetails = {
     ...selection,
     includeBash,
     usage,
-    stderr,
+    stderr: "",
     exitCode: 0,
     durationMs: 0,
     cwd,
   };
 
-  const emit = () => {
+  const onProgress = (text: string, stderr: string) => {
     details.stderr = stderr;
     details.durationMs = Date.now() - startedAt;
     onUpdate?.({
-      content: [{ type: "text", text: currentText || finalOutput || "Consulting oracle..." }],
+      content: [{ type: "text", text: text || "Consulting oracle..." }],
       details,
     });
   };
 
   const modelArg = withThinking(selection.modelRef, selection.thinkingLevel);
-  const args = [
-    "--mode",
-    "json",
-    "-p",
-    "--no-session",
-    "--model",
-    modelArg,
-    "--tools",
-    tools.join(","),
-    "--append-system-prompt",
-    ORACLE_SYSTEM_PROMPT,
-    params.task,
-  ];
-
-  const invocation = getPiInvocation(args);
-  let wasAborted = false;
-
-  const exitStatus = await new Promise<number | NodeJS.Signals>((resolve) => {
-    const proc = spawnImpl(invocation.command, invocation.args, {
+  const { exitStatus, stderr, wasAborted, lastStopReason, lastErrorMessage, finalOutput } =
+    await runPiChild({
+      modelArg,
+      tools,
+      systemPrompt: ORACLE_SYSTEM_PROMPT,
+      task: params.task,
       cwd,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
+      signal,
+      spawnImpl,
+      onProgress,
+      onUsage: (source, options) => addUsageStats(usage, source, options),
     });
-    let buffer = "";
-    const stdoutDecoder = new StringDecoder("utf8");
-    const stderrDecoder = new StringDecoder("utf8");
-
-    const processLine = (line: string) => {
-      if (!line.trim()) return;
-      let event: any;
-      try {
-        event = JSON.parse(line);
-      } catch {
-        return;
-      }
-
-      if (!event || typeof event !== "object" || Array.isArray(event)) return;
-
-      if (event.type === "message_start" && event.message?.role === "assistant") {
-        // A later assistant turn supersedes any earlier tool/intermediate answer.
-        // Keep only the current message so a tool-only final turn cannot return stale text.
-        currentText = "";
-        finalOutput = "";
-        lastStopReason = undefined;
-        lastErrorMessage = undefined;
-        emit();
-        return;
-      }
-
-      if (event.type === "message_update" && event.assistantMessageEvent?.type === "text_delta") {
-        currentText += event.assistantMessageEvent.delta ?? "";
-        emit();
-        return;
-      }
-
-      if (event.type === "message_end" && event.message?.role === "assistant") {
-        finalOutput = extractTextFromContent(event.message.content) || currentText;
-        currentText = "";
-
-        const stopReason = event.message.stopReason;
-        lastStopReason = typeof stopReason === "string" ? stopReason : undefined;
-        const errorMessageField = event.message.errorMessage;
-        lastErrorMessage = typeof errorMessageField === "string" ? errorMessageField : undefined;
-
-        addUsageStats(usage, event.message.usage as Usage | undefined, {
-          countTurn: true,
-          updateContextTokens: true,
-        });
-        emit();
-        return;
-      }
-
-      if (event.type === "compaction_end") {
-        addUsageStats(usage, event.result?.usage as Usage | undefined);
-      }
-    };
-
-    proc.stdout.on("data", (data) => {
-      buffer += stdoutDecoder.write(data);
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      for (const line of lines) processLine(line);
-    });
-
-    proc.stderr.on("data", (data) => {
-      stderr += stderrDecoder.write(data);
-      emit();
-    });
-
-    let closed = false;
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
-    let abortListener: (() => void) | undefined;
-
-    const childHasExited = () => proc.exitCode !== null || proc.signalCode !== null;
-    const clearEscalation = () => {
-      if (killTimer) {
-        clearTimeout(killTimer);
-        killTimer = undefined;
-      }
-    };
-    const cleanup = () => {
-      clearEscalation();
-      if (signal && abortListener) {
-        signal.removeEventListener("abort", abortListener);
-        abortListener = undefined;
-      }
-    };
-
-    proc.on("exit", () => {
-      clearEscalation();
-    });
-
-    proc.on("close", (code, exitSignal) => {
-      closed = true;
-      cleanup();
-      buffer += stdoutDecoder.end();
-      stderr += stderrDecoder.end();
-      if (buffer.trim()) processLine(buffer);
-      resolve(exitSignal ?? code ?? 1);
-    });
-
-    proc.on("error", (error) => {
-      cleanup();
-      stderr += `${error instanceof Error ? error.message : String(error)}\n`;
-      resolve(1);
-    });
-
-    if (signal) {
-      abortListener = () => {
-        wasAborted = true;
-        proc.kill("SIGTERM");
-        if (closed || childHasExited()) return;
-        killTimer = setTimeout(() => {
-          if (!closed && !childHasExited()) proc.kill("SIGKILL");
-        }, 5000);
-      };
-      if (signal.aborted) abortListener();
-      else signal.addEventListener("abort", abortListener, { once: true });
-    }
-  });
-
   details.stderr = stderr.trim();
   details.exitCode = typeof exitStatus === "number" ? exitStatus : 1;
   details.durationMs = Date.now() - startedAt;
@@ -802,12 +634,6 @@ async function runOracle(
   };
 }
 
-function renderCollapsedText(text: string, lineLimit = COLLAPSED_LINE_LIMIT): string {
-  const lines = text.trim().split("\n");
-  if (lines.length <= lineLimit) return lines.join("\n");
-  return [...lines.slice(0, lineLimit), `... (${lines.length - lineLimit} more lines)`].join("\n");
-}
-
 type OracleExtensionDeps = {
   spawnImpl?: typeof spawn;
 };
@@ -827,14 +653,6 @@ export const __test__ = {
   resolveThinkingLevel,
   selectOracleModel,
 };
-
-function formatExpandHint(
-  theme: { fg(color: any, text: string): string },
-  context?: { keyHint?: (keybinding: any, description: string) => string },
-): string {
-  if (typeof context?.keyHint !== "function") return theme.fg("muted", "(Ctrl+O to expand)");
-  return `${theme.fg("muted", "(")}${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-}
 
 export default function oracleExtension(pi: ExtensionAPI) {
   createOracleExtension(pi);

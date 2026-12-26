@@ -17,6 +17,8 @@
   },
   "files": [
     "model-errors.ts",
+    "expand-hint.ts",
+    "subagent-cli.ts",
     "index.ts",
     "model-ranking.ts",
     "model-preferences.ts",

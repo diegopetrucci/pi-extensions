@@ -1,5 +1,15 @@
 import { isModelAvailabilityError } from "./model-errors.ts";
-import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import { formatExpandHint } from "./expand-hint.ts";
+import {
+  createSubagentAbortController as createLibrarianAbortController,
+  classifyRunFailure,
+  createTurnGuard,
+  disposeSubagentSession,
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
 import {
   type ModelSelectionContext as SelectionContext,
   hasModelScope,
@@ -81,40 +91,8 @@ type PiModel = {
 
 type ModelSelectionContext = SelectionContext<PiModel>;
 
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-
-function getModelRuntimeOption(ctx: {
-  modelRegistry?: unknown;
-}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
-  const modelRuntime = (
-    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
-  )?.runtime;
-  return modelRuntime ? { modelRuntime } : {};
-}
-
 const DEFAULT_CACHE_MODE: CacheMode = "disabled";
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "low";
-
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(
-  session: { extensionRunner?: unknown; dispose(): void } | undefined,
-): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = session.extensionRunner as
-      | {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        }
-      | undefined;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
 
 const PREFERRED_FAST_MODEL_PATTERNS = [
   /\bgpt[-_. ]?5\.5(?:[-_. ].*)?\b(?:mini|nano|fast|lite)\b/,
@@ -1006,14 +984,14 @@ function createLibrarianRuntimeGuardExtension(options: {
   cacheEnabled: boolean;
 }): ExtensionFactory {
   return (pi) => {
-    let currentTurn = 0;
+    const turn = createTurnGuard(options);
 
     pi.on("turn_start", async (event) => {
-      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
+      turn.start(event.turnIndex);
     });
 
     pi.on("tool_call", async (event) => {
-      if (currentTurn >= options.maxTurns - 1) {
+      if (turn.isFinal()) {
         return {
           block: true,
           reason: `Tool use is disabled on final Librarian turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
@@ -1093,7 +1071,7 @@ function createLibrarianRuntimeGuardExtension(options: {
         ...(event.content ?? []),
         {
           type: "text",
-          text: `\n\n[librarian turn budget] turn ${Math.min(currentTurn + 1, options.maxTurns)}/${options.maxTurns}`,
+          text: `\n\n[librarian turn budget] turn ${turn.label()}`,
         },
       ],
     }));
@@ -1213,22 +1191,6 @@ function inspectFinalAssistant(messages: unknown[]):
   };
 }
 
-function classifyRunFailure(
-  error: unknown,
-  callerAborted: boolean,
-): { status: "aborted" | "error"; message: string; error?: string } {
-  const message = callerAborted
-    ? "Aborted"
-    : error instanceof Error
-      ? error.message
-      : String(error);
-  return {
-    status: callerAborted ? "aborted" : "error",
-    message,
-    error: callerAborted ? undefined : message,
-  };
-}
-
 function resolveLibrarianTerminalOutcome(
   outcome: ReturnType<typeof inspectFinalAssistant> | undefined,
   callerAborted: boolean,
@@ -1244,23 +1206,6 @@ function resolveLibrarianTerminalOutcome(
     fallbackReason ??
     (outcome?.stopReason ? outcome.reason : describeNoAnswerReason(outcome?.message, turns));
   return { status: "error", reason };
-}
-
-function createLibrarianAbortController(abortChild: () => void, onCallerAbort: () => void) {
-  let callerAborted = false;
-  return {
-    get callerAborted() {
-      return callerAborted;
-    },
-    abortForCleanup() {
-      abortChild();
-    },
-    abortFromCaller() {
-      callerAborted = true;
-      onCallerAbort();
-      abortChild();
-    },
-  };
 }
 
 function describeNoAnswerReason(message: AssistantLikeMessage | undefined, turns: number): string {
@@ -1344,14 +1289,6 @@ export const __test__ = {
   CLEANUP_LOCK_STALE_MS,
   CLEANUP_LOCK_MAX_LEASE_MS,
 };
-
-function formatExpandHint(
-  theme: { fg(color: any, text: string): string },
-  context?: { keyHint?: (keybinding: any, description: string) => string },
-): string {
-  if (typeof context?.keyHint !== "function") return theme.fg("muted", "(Ctrl+O to expand)");
-  return `${theme.fg("muted", "(")}${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-}
 
 export default function librarianExtension(pi: ExtensionAPI) {
   let cachePreference: CacheMode = DEFAULT_CACHE_MODE;
@@ -1729,14 +1666,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
-          cwd: workspace,
-          agentDir: getAgentDir(),
-          settingsManager: isolatedSettingsManager,
-          noExtensions: true,
-          noSkills: true,
-          noPromptTemplates: true,
-          noThemes: true,
-          noContextFiles: true,
+          ...isolatedLoaderOptions(workspace, getAgentDir(), isolatedSettingsManager),
           extensionFactories: [
             createLibrarianRuntimeGuardExtension({
               turnsUsed: turns.used,

@@ -1,4 +1,12 @@
-import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import {
+  classifyRunFailure,
+  createTurnGuard,
+  disposeSubagentSession,
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
 import {
   type ThinkingLevel,
   type ThinkingLevelMap,
@@ -12,7 +20,7 @@ import * as path from "node:path";
 import { resolveRunCwd, resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { formatToolHistory, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
   SUBAGENT_MCP_TOOLS,
@@ -38,27 +46,6 @@ const MAX_RUN_MS = 30 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 120;
 const DEFAULT_THINKING_LEVEL = "high";
 const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "grep", "find", "ls", "bash"] as const;
-
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = (
-      session as unknown as {
-        extensionRunner?: {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        };
-      }
-    ).extensionRunner;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
 
 const DeveloperParams = Type.Object({
   task: Type.String({
@@ -113,15 +100,6 @@ type PiModel = {
 
 type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
 type CreateAgentSessionModel = CreateAgentSessionOptions["model"];
-
-function getModelRuntimeOption(ctx: {
-  modelRegistry?: unknown;
-}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
-  const modelRuntime = (
-    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
-  )?.runtime;
-  return modelRuntime ? { modelRuntime } : {};
-}
 
 function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
   return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
@@ -184,18 +162,6 @@ function addSessionEventUsage(total: Usage, event: unknown): void {
 
 const inspectFinalAssistant = createFinalAssistantInspector("developer");
 
-function classifyRunFailure(
-  error: unknown,
-  aborted: boolean,
-): { status: "aborted" | "error"; message: string; error?: string } {
-  const message = aborted ? "Aborted" : error instanceof Error ? error.message : String(error);
-  return {
-    status: aborted ? "aborted" : "error",
-    message,
-    error: aborted ? undefined : message,
-  };
-}
-
 /**
  * Write/edit guard. Every strict candidate (as written plus Pi <=1.10 legacy resolutions) is followed
  * through symlinks (nearest existing ancestor, dangling links) and must stay inside the checkout.
@@ -246,10 +212,10 @@ function createDeveloperRuntimeGuardExtension(options: {
   maxTurns: number;
 }): ExtensionFactory {
   return (pi) => {
-    let currentTurn = 0;
+    const turn = createTurnGuard(options);
 
     pi.on("turn_start", async (event) => {
-      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
+      turn.start(event.turnIndex);
     });
 
     pi.on("tool_call", async (event) => {
@@ -263,7 +229,7 @@ function createDeveloperRuntimeGuardExtension(options: {
         };
       }
 
-      if (currentTurn >= options.maxTurns - 1) {
+      if (turn.isFinal()) {
         return {
           block: true,
           reason: `Tool use is disabled on final developer turn ${options.maxTurns}/${options.maxTurns}. Report what is done and any blockers now.`,
@@ -292,7 +258,7 @@ function createDeveloperRuntimeGuardExtension(options: {
         ...(event.content ?? []),
         {
           type: "text",
-          text: `\n\n[developer turn budget] turn ${Math.min(currentTurn + 1, options.maxTurns)}/${options.maxTurns}`,
+          text: `\n\n[developer turn budget] turn ${turn.label()}`,
         },
       ],
     }));
@@ -397,24 +363,9 @@ function formatToolCall(call: ToolCall): string {
   return call.name;
 }
 
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const seconds = Math.round(ms / 100) / 10;
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.round((seconds % 60) * 10) / 10;
-  return `${minutes}m ${remainingSeconds}s`;
-}
-
 function appendRunDetails(report: string, details: RunDetails): string {
   const trimmed = report.trim();
-  const toolSummary = formatToolHistory(details, formatToolCall);
-  const duration = formatDuration((details.endedAt ?? Date.now()) - details.startedAt);
-  const modelSummary = details.modelRef ? `model ${details.modelRef}` : "model unknown";
-  const thinkingSummary = details.effectiveThinkingLevel
-    ? `thinking ${details.effectiveThinkingLevel}${details.thinkingLevelNote ? ` (${details.thinkingLevelNote})` : ""}`
-    : "thinking unknown";
-  const suffix = `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${totalToolCalls(details)} tool call(s); duration ${duration}; cwd ${details.cwd}; ${toolSummary}.`;
+  const suffix = formatRunSummary(details, formatToolCall);
   if (!trimmed)
     return `## Summary\n- No completion report was produced.\n\n## Files changed\n- unknown\n\n## Validation\n- none\n\n## Problems encountered\n- The isolated developer session returned no assistant text.${suffix}`;
   return `${trimmed}${suffix}`;
@@ -530,14 +481,7 @@ export default function developerExtension(pi: ExtensionAPI) {
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
-          cwd,
-          agentDir: getAgentDir(),
-          settingsManager: isolatedSettingsManager,
-          noExtensions: true,
-          noSkills: true,
-          noPromptTemplates: true,
-          noThemes: true,
-          noContextFiles: true,
+          ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
           extensionFactories: [
             createDeveloperRuntimeGuardExtension({
               cwd,

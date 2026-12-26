@@ -1,4 +1,13 @@
-import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import {
+  createSubagentAbortController as createAuditAbortController,
+  classifyRunFailure,
+  createTurnGuard,
+  disposeSubagentSession,
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { readFinalAssistant } from "./subagent-answer.ts";
@@ -40,6 +49,8 @@ const { isKeyRelease, isKeyRepeat } = piTui as {
 };
 /** Window in which a second Esc confirms audit cancellation. */
 const ESC_CANCEL_WINDOW_MS = 1000;
+const INSPECTION_TOOLS = ["read", "grep", "find", "ls"];
+const AUDIT_TOOLS = [...INSPECTION_TOOLS, "bash"];
 const MAX_TOOL_CALLS_TO_KEEP = 120;
 const MAX_RUN_MS = 12 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 120;
@@ -91,17 +102,6 @@ type ParsedArgs = {
   focus?: string;
   error?: string;
 };
-
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-
-function getModelRuntimeOption(ctx: {
-  modelRegistry?: unknown;
-}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
-  const modelRuntime = (
-    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
-  )?.runtime;
-  return modelRuntime ? { modelRuntime } : {};
-}
 
 function parseArgs(args: string): ParsedArgs {
   const parts = args.trim().split(/\s+/).filter(Boolean);
@@ -215,39 +215,6 @@ function inspectFinalAssistant(messages: unknown[]): AuditAssistantOutcome {
   };
 }
 
-function classifyRunFailure(
-  error: unknown,
-  callerAborted: boolean,
-): { status: "aborted" | "error"; message: string; error?: string } {
-  const message = callerAborted
-    ? "Aborted"
-    : error instanceof Error
-      ? error.message
-      : String(error);
-  return {
-    status: callerAborted ? "aborted" : "error",
-    message,
-    error: callerAborted ? undefined : message,
-  };
-}
-
-function createAuditAbortController(abortChild: () => void, onCallerAbort: () => void) {
-  let callerAborted = false;
-  return {
-    get callerAborted() {
-      return callerAborted;
-    },
-    abortForCleanup() {
-      abortChild();
-    },
-    abortFromCaller() {
-      callerAborted = true;
-      onCallerAbort();
-      abortChild();
-    },
-  };
-}
-
 function renderCollapsedReport(report: string, lineLimit = COLLAPSED_REPORT_LINES): string {
   const lines = report.trim().split("\n");
   if (lines.length <= lineLimit) return lines.join("\n");
@@ -343,27 +310,6 @@ const SAFE_DIRECT_COMMANDS = new Set([
 
 // Teardowns for children whose prompt outlived the settle window; run on prompt settle or parent shutdown.
 const deferredTeardowns = new Set<() => Promise<void>>();
-
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = (
-      session as unknown as {
-        extensionRunner?: {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        };
-      }
-    ).extensionRunner;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
 
 const READ_ONLY_GIT_SUBCOMMANDS = new Set([
   "blame",
@@ -1180,24 +1126,21 @@ function createAuditRuntimeGuardExtension(options: {
   planOnly: boolean;
 }): ExtensionFactory {
   return (pi) => {
-    let currentTurn = 0;
+    const turn = createTurnGuard(options);
 
     pi.on("turn_start", async (event) => {
-      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
+      turn.start(event.turnIndex);
     });
 
     pi.on("tool_call", async (event) => {
-      if (
-        !["read", "grep", "find", "ls", "bash"].includes(event.toolName) &&
-        !isSubagentMcpTool(event.toolName)
-      ) {
+      if (!AUDIT_TOOLS.includes(event.toolName) && !isSubagentMcpTool(event.toolName)) {
         return {
           block: true,
           reason: `agent-workflow-audit exposes only read, grep, find, ls, guarded bash, and MCP tools; ${event.toolName} is not allowed.`,
         };
       }
 
-      if (currentTurn >= options.maxTurns - 1) {
+      if (turn.isFinal()) {
         return {
           block: true,
           reason: `Tool use is disabled on final agent-workflow-audit turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
@@ -1254,7 +1197,7 @@ function createAuditRuntimeGuardExtension(options: {
         ...(event.content ?? []),
         {
           type: "text",
-          text: `\n\n[agent-workflow-audit turn budget] turn ${Math.min(currentTurn + 1, options.maxTurns)}/${options.maxTurns}`,
+          text: `\n\n[agent-workflow-audit turn budget] turn ${turn.label()}`,
         },
       ],
     }));
@@ -1292,7 +1235,7 @@ Workflow:
 
 Constraints:
 - Do not fix application code or failing tests. Do not edit, write, move, delete, commit, checkout, reset, clean, push, publish, deploy, or mutate GitHub.
-- Use built-in read/grep/find/ls for file inspection. Use bash only for safe documented project commands or read-only local inspection. Configured MCP tools are also available and run without confirmation; use them only to gather evidence or context, not for state-changing actions unless the task explicitly requires it. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.
+- Use built-in ${INSPECTION_TOOLS.join("/")} for file inspection. Use bash only for safe documented project commands or read-only local inspection. Configured MCP tools are also available and run without confirmation; use them only to gather evidence or context, not for state-changing actions unless the task explicitly requires it. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.
 - Do not paste raw full logs. Summarize command output and include short excerpts only when needed to prove a finding.
 - Never present a command as successful unless tool output showed success.
 - Mark inferred steps as assumptions.
@@ -1651,14 +1594,7 @@ async function runAudit(
     );
     const turns = createSubagentTurnBudget(MAX_TURNS);
     const resourceLoader = new DefaultResourceLoader({
-      cwd,
-      agentDir: getAgentDir(),
-      settingsManager: isolatedSettingsManager,
-      noExtensions: true,
-      noSkills: true,
-      noPromptTemplates: true,
-      noThemes: true,
-      noContextFiles: true,
+      ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
       extensionFactories: [
         createAuditRuntimeGuardExtension({
           cwd,
@@ -1685,9 +1621,7 @@ async function runAudit(
     await guard.step(() => resourceLoader.reload());
     checkCancelled();
 
-    const tools = options.planOnly
-      ? ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS]
-      : ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS];
+    const tools = [...(options.planOnly ? INSPECTION_TOOLS : AUDIT_TOOLS), ...SUBAGENT_MCP_TOOLS];
     const created = await guard.step(
       () =>
         runtimeOverrides.createAgentSession({
