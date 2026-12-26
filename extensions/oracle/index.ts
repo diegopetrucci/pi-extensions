@@ -513,8 +513,10 @@ async function selectOracleModel(
   } else if (candidates.length === 0 && allReasoning.length > 0) {
     candidates = allReasoning;
     providerForPreferences = undefined;
-    reason =
-      "No current model/provider was active, so the top-ranked reasoning model across all available providers was used.";
+    const explanation = currentProvider
+      ? `The current provider ${currentProvider} had no eligible models${hasModelScope(ctx) ? " in the session scope" : ""}`
+      : "No current model/provider was active";
+    reason = `${explanation}, so the top-ranked reasoning model across all available providers was used.`;
   } else if (candidates.length === 0) {
     candidates = available;
     providerForPreferences = undefined;
