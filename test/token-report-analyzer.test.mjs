@@ -1290,3 +1290,17 @@ test("primary totals equal the disjoint buckets including turns without usage", 
   assert.equal(a.totals.primary.turns, 1);
   assert.equal(a.totals.primary.totalTokens, 10);
 });
+
+test("toolName-only calls count without timestamps and unnamed calls do not fabricate latency", () => {
+  const a = assistantEntry("a", null, undefined, {
+    content: [
+      { type: "toolCall", toolName: "mcp", toolCallId: "a" },
+      { type: "toolCall", id: "missing-name" },
+    ],
+  });
+  const report = analyzeSessionEntries([a]);
+  assert.equal(report.tools.totalCalls, 1);
+  assert.equal(report.tools.mcpProxyCalls, 1);
+  assert.equal(report.primaryAssistant.timeline[0].toolCalls.mcp, 1);
+  assert.equal(report.tools.byTool[0].observedLatency, undefined);
+});
