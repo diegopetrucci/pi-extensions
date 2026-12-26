@@ -5,6 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import {
+  PUBLIC_REGISTRY,
+  REGISTRY_READ_TIMEOUT_MS,
+  REPOSITORY as TRUSTED_REPOSITORY,
+} from "./release-targets.mjs";
 import { packArgs, singlePackResult } from "./release-pack.mjs";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
 import {
@@ -21,9 +26,7 @@ export { parseEvidence };
 export { gzipPayloadEqual } from "./gzip-payload.mjs";
 
 const execFileAsync = promisify(execFile);
-export const PUBLIC_REGISTRY = "https://registry.npmjs.org";
-const REGISTRY_READ_TIMEOUT_MS = 60_000;
-const TRUSTED_REPOSITORY = "diegopetrucci/pi-extensions";
+export { PUBLIC_REGISTRY };
 const TRUSTED_WORKFLOW = "publish.yml";
 const TRUSTED_ENVIRONMENT = "npm-release";
 const PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS = 5_000;

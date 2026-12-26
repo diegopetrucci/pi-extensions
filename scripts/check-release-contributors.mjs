@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-export const REPO = "diegopetrucci/pi-extensions";
+import { REPOSITORY as REPO } from "./release-targets.mjs";
+export { REPO };
 export const OWNER_LOGINS = ["diegopetrucci"];
 // TLH tool attribution footer address; a non-human co-author with no GitHub login.
 export const TLH_TOOL_EMAIL = "hi@thelastharness.com";

@@ -1,3 +1,4 @@
+import { PUBLIC_REGISTRY, REPOSITORY } from "../scripts/release-targets.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -53,4 +54,15 @@ test("the lock records current workspace identities, engines and dependency cons
       assert.deepEqual(entry[key], manifest[key], relative + " " + key);
     }
   }
+});
+
+test("verification and trusted publication pin the same release tools", () => {
+  const workflow = read(".github/workflows/publish.yml");
+  const setups = workflow.match(
+    /      - name: Set up Node\.js[\s\S]*?test "\$\(npm --version\)" = [\d.]+/g,
+  );
+  assert.equal(setups?.length, 2);
+  assert.equal(setups[0], setups[1]);
+  assert.ok(setups[0].includes("registry=" + PUBLIC_REGISTRY));
+  assert.equal(root.repository.url, "git+https://github.com/" + REPOSITORY + ".git");
 });

@@ -13,6 +13,7 @@ import {
   parseChangelogEntries,
 } from "./changelog.mjs";
 import { evidenceMarker, readEvidenceMarker, packageEvidence } from "./release-evidence.mjs";
+import { PUBLIC_REGISTRY, REGISTRY_READ_TIMEOUT_MS } from "./release-targets.mjs";
 import { packArgs, singlePackResult } from "./release-pack.mjs";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
 import {
@@ -25,8 +26,7 @@ import {
 } from "./release-workspace.mjs";
 
 const execFileAsync = promisify(execFile);
-export const PUBLIC_REGISTRY = "https://registry.npmjs.org";
-const REGISTRY_READ_TIMEOUT_MS = 60_000;
+export { PUBLIC_REGISTRY };
 
 async function defaultRun(file, args, options = {}) {
   try {
