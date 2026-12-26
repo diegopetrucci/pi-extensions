@@ -2023,6 +2023,11 @@ window.__reviewReceive = (message) => {
     return;
   }
 
+  if (message.type === "clipboard-write-result") {
+    window.__reviewReceiveClipboardWrite?.(message);
+    return;
+  }
+
   if (message.type === "working-tree-changed") {
     const observedAt = Date.now();
     state.localChangesDetected = true;

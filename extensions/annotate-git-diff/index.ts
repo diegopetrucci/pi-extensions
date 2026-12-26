@@ -133,7 +133,11 @@ function isClipboardReadPayload(value: unknown): value is ReviewClipboardReadPay
 }
 
 function isClipboardWritePayload(value: unknown): value is ReviewClipboardWritePayload {
-  return hasMessageType(value, "clipboard-write") && isString(value.text);
+  return (
+    hasMessageType(value, "clipboard-write") &&
+    isString(value.text) &&
+    (value.requestId === undefined || isString(value.requestId))
+  );
 }
 
 function escapeForInlineScript(value: string): string {
@@ -662,11 +666,20 @@ export default function (pi: ExtensionAPI) {
           };
 
           const handleClipboardWrite = (message: ReviewClipboardWritePayload): void => {
+            let success = false;
             try {
               writeSystemClipboard(message.text);
+              success = true;
             } catch (error) {
               const messageText = error instanceof Error ? error.message : String(error);
               ctx.ui.notify(`Failed to copy from review window: ${messageText}`, "warning");
+            }
+            if (message.requestId !== undefined) {
+              sendWindowMessage({
+                type: "clipboard-write-result",
+                requestId: message.requestId,
+                success,
+              });
             }
           };
 

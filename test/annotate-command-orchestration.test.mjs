@@ -640,6 +640,150 @@ test("Monaco mounts the review once and ignores late loader callbacks", async (t
   assert.match(elements.get("current-file-label").innerHTML, /app\.ts/);
 });
 
+async function loadClipboardReview(t) {
+  const ui = await loadMonacoReview(t);
+  ui.ready();
+  const html = await readFile(
+    path.join(repoRoot, "extensions/annotate-git-diff/web/index.html"),
+    "utf8",
+  );
+  const bridge = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find((match) =>
+    match[1].includes("clipboard-write"),
+  )[1];
+  class Textarea extends EventTarget {
+    value = "keep this review";
+    selectionStart = 5;
+    selectionEnd = 10;
+    isConnected = true;
+  }
+  const field = new Textarea();
+  const input = t.mock.fn();
+  field.addEventListener("input", input);
+  ui.document.activeElement = field;
+  let keydown;
+  ui.document.addEventListener = (name, handler) => {
+    if (name === "keydown") keydown = handler;
+  };
+  Object.assign(ui.context, {
+    HTMLTextAreaElement: Textarea,
+    HTMLInputElement: class {},
+    Event,
+    navigator: {},
+  });
+  vm.runInContext(bridge, ui.context);
+  function press(key = "x") {
+    const index = ui.sentPayloads.length;
+    const event = new Event("keydown", { cancelable: true });
+    keydown(Object.assign(event, { key, metaKey: true }));
+    assert.ok(event.defaultPrevented);
+    return ui.sentPayloads[index];
+  }
+  function reply(request, success) {
+    ui.window.__reviewReceive({
+      type: "clipboard-write-result",
+      requestId: request.requestId,
+      success,
+    });
+  }
+  return { ...ui, Textarea, field, input, press, reply };
+}
+
+test("Cut waits for the host write and preserves a comment on failure", async (t) => {
+  const win = createMockWindow();
+  const state = createAnnotateGitDiffState({
+    windows: [win],
+    clipboardWriteError: new Error("denied"),
+  });
+  const { pi, commands } = createExtensionHarness();
+  const extension = await loadAnnotateGitDiffExtension(state);
+  extension(pi);
+  const { ctx } = createCommandContext();
+  await commands.get("annotate-git-diff").handler({}, ctx);
+  t.after(() => win.emit("message", { type: "cancel" }));
+  const { field, input, press, window } = await loadClipboardReview(t);
+  for (const success of [false, true]) {
+    if (success) state.clipboardWriteError = null;
+    const request = press();
+    assert.equal(field.value, "keep this review");
+    win.emit("message", request);
+    assert.equal(state.clipboardWrites.at(-1), "this ");
+    const response = parseReviewWindowMessage(win.sendCalls.at(-1));
+    assert.equal(response.requestId, request.requestId);
+    assert.equal(response.success, success);
+    window.__reviewReceive(response);
+    await flushAsyncWork();
+    assert.equal(field.value, success ? "keep review" : "keep this review");
+    assert.equal(input.mock.callCount(), success ? 1 : 0);
+  }
+  assert.equal(field.selectionStart, 5);
+  assert.equal(field.selectionEnd, 5);
+});
+
+test("Cut ignores superseded, malformed and expired write confirmations", async (t) => {
+  const { field, input, press, reply } = await loadClipboardReview(t);
+  const first = press();
+  const second = press();
+  assert.notEqual(first.requestId, second.requestId);
+  reply(first, true);
+  reply(second, "true");
+  await flushAsyncWork();
+  const beforeCopy = press();
+  const copy = press("c");
+  assert.equal(copy.text, "this ");
+  assert.equal(copy.requestId, undefined);
+  reply(beforeCopy, true);
+  const expired = press();
+  t.mock.timers.tick(30000);
+  reply(expired, true);
+  await flushAsyncWork();
+  assert.equal(field.value, "keep this review");
+  assert.equal(input.mock.callCount(), 0);
+});
+
+test("Cut only deletes the original selection in the same editable field", async (t) => {
+  const { Textarea, field, document, press, reply } = await loadClipboardReview(t);
+  for (const change of [
+    { value: "keep this change" },
+    { selectionStart: 0 },
+    { selectionEnd: 12 },
+    { readOnly: true },
+    { disabled: true },
+    { isConnected: false },
+  ]) {
+    const target = new Textarea();
+    document.activeElement = target;
+    const request = press();
+    Object.assign(target, change);
+    reply(request, true);
+    await flushAsyncWork();
+    assert.equal(target.value, change.value ?? "keep this review");
+  }
+  document.activeElement = field;
+  const request = press();
+  document.activeElement = new Textarea();
+  reply(request, true);
+  await flushAsyncWork();
+  assert.equal(field.value, "keep this review");
+  assert.equal(document.activeElement.value, "keep this review");
+});
+
+test("Cut only removes text after the browser clipboard write resolves", async (t) => {
+  const { context, field, press, window } = await loadClipboardReview(t);
+  delete window.glimpse;
+  press();
+  assert.equal(field.value, "keep this review");
+  for (const success of [false, true]) {
+    const write = createDeferred();
+    context.navigator.clipboard = { writeText: () => write.promise };
+    press();
+    assert.equal(field.value, "keep this review");
+    if (success) write.resolve();
+    else write.reject(new Error("denied"));
+    await flushAsyncWork();
+    assert.equal(field.value, success ? "keep review" : "keep this review");
+  }
+});
+
 test(
   "annotate-last-message command orchestration covers UI guards, shutdown cleanup, and prompt flows",
   { concurrency: false },
@@ -1704,6 +1848,7 @@ test(
           { type: "request-commit", requestId: "commit-array", sha: [] },
           { type: "request-review-data", requestId: [] },
           { type: "clipboard-read", requestId: [] },
+          { type: "clipboard-write", requestId: [], text: "invalid request" },
           { type: "clipboard-write", text: [] },
         ]) {
           window.emit("message", message);
