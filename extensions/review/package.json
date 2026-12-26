@@ -17,6 +17,7 @@
     "directory": "extensions/review"
   },
   "files": [
+    "project-trust.ts",
     "index.ts",
     "README.md",
     "CHANGELOG.md",

@@ -1,3 +1,4 @@
+import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
@@ -144,11 +145,6 @@ type UsageSessionState = {
   gitCache?: GitFooterCache;
 };
 
-type ProjectConfigContext = {
-  cwd: string;
-  isProjectTrusted?: () => boolean;
-};
-
 function readConfigFile(path: string): RecursivePartial<MinimalFooterConfig> {
   if (!existsSync(path)) return {};
 
@@ -250,10 +246,6 @@ function normalizeDumbZoneColor(value: unknown, fallback: DumbZoneColor): DumbZo
   return DUMB_ZONE_COLORS.has(value as DumbZoneColor) ? (value as DumbZoneColor) : fallback;
 }
 
-function canReadProjectConfig(ctx: ProjectConfigContext): boolean {
-  return typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
-
 function findProjectConfigPath(cwd: string): string {
   let current = cwd;
   while (true) {
@@ -268,9 +260,7 @@ function findProjectConfigPath(cwd: string): string {
 
 function loadConfig(ctx: ProjectConfigContext): MinimalFooterConfig {
   const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "minimal-footer.json"));
-  const projectConfig = canReadProjectConfig(ctx)
-    ? readConfigFile(findProjectConfigPath(ctx.cwd))
-    : {};
+  const projectConfig = isTrustedProject(ctx) ? readConfigFile(findProjectConfigPath(ctx.cwd)) : {};
   return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);
 }
 
@@ -290,7 +280,7 @@ function shouldShowGitStatus(config: MinimalFooterConfig): boolean {
 }
 
 function canRunProjectGit(ctx: ProjectConfigContext): boolean {
-  return canReadProjectConfig(ctx);
+  return isTrustedProject(ctx);
 }
 
 function renderFooterLines(options: {

@@ -1,3 +1,4 @@
+import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -85,11 +86,6 @@ type SessionState = {
   lastInjectedModel?: string;
 };
 
-type ProjectConfigContext = {
-  cwd: string;
-  isProjectTrusted?: () => boolean;
-};
-
 type RecursivePartial<T> = {
   [P in keyof T]?: T[P] extends object ? RecursivePartial<T[P]> : T[P];
 };
@@ -127,10 +123,6 @@ function mergeConfig(base: FastConfig, overrides: RecursivePartial<FastConfig>):
   };
 }
 
-function canReadProjectConfig(ctx: ProjectConfigContext): boolean {
-  return typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
-
 function findProjectConfigPath(cwd: string): string {
   let current = cwd;
   while (true) {
@@ -145,9 +137,7 @@ function findProjectConfigPath(cwd: string): string {
 
 function loadConfig(ctx: ProjectConfigContext): FastConfig {
   const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "fast.json"));
-  const projectConfig = canReadProjectConfig(ctx)
-    ? readConfigFile(findProjectConfigPath(ctx.cwd))
-    : {};
+  const projectConfig = isTrustedProject(ctx) ? readConfigFile(findProjectConfigPath(ctx.cwd)) : {};
   return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);
 }
 

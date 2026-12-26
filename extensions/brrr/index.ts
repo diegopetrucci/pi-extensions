@@ -9,6 +9,7 @@
  * - <cwd>/<pi-config-dir>/brrr.json, when the project is trusted
  */
 
+import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -43,11 +44,6 @@ interface BrrrPayload {
   open_url?: string;
   image_url?: string;
 }
-
-type ProjectConfigContext = {
-  cwd: string;
-  isProjectTrusted?: () => boolean;
-};
 
 const DEFAULT_CONFIG: BrrrConfig = {
   enabled: true,
@@ -97,13 +93,9 @@ function mergeConfig(base: BrrrConfig, overrides: Partial<BrrrConfig>): BrrrConf
   };
 }
 
-function canReadProjectConfig(ctx: ProjectConfigContext): boolean {
-  return typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
-
 function loadConfig(ctx: ProjectConfigContext): BrrrConfig {
   const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "brrr.json"));
-  const projectConfig = canReadProjectConfig(ctx)
+  const projectConfig = isTrustedProject(ctx)
     ? readConfigFile(join(ctx.cwd, CONFIG_DIR_NAME, "brrr.json"))
     : {};
   return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);

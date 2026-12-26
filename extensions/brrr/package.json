@@ -16,6 +16,7 @@
     "directory": "extensions/brrr"
   },
   "files": [
+    "project-trust.ts",
     "index.ts",
     "README.md",
     "CHANGELOG.md",

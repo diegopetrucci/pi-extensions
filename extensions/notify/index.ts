@@ -13,6 +13,7 @@
  * - <cwd>/<pi-config-dir>/notify.json, when the project is trusted
  */
 
+import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -24,11 +25,6 @@ type TerminalBackend = "auto" | "osc777" | "osc99" | "none";
 type TmuxPassthrough = "auto" | "always" | "never";
 type DesktopBackend = "auto" | "macos" | "linux" | "windows-toast" | "none";
 type SoundBackend = "auto" | "macos" | "linux" | "windows-beep" | "command" | "none";
-
-type ProjectConfigContext = {
-  cwd: string;
-  isProjectTrusted?: () => boolean;
-};
 
 interface NotifyConfig {
   enabled: boolean;
@@ -163,13 +159,9 @@ function mergeConfig(base: NotifyConfig, overrides: Partial<NotifyConfig>): Noti
   };
 }
 
-function canReadProjectConfig(ctx: ProjectConfigContext): boolean {
-  return typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
-
 function loadConfig(ctx: ProjectConfigContext): NotifyConfig {
   const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "notify.json"));
-  const projectConfig = canReadProjectConfig(ctx)
+  const projectConfig = isTrustedProject(ctx)
     ? readConfigFile(join(ctx.cwd, CONFIG_DIR_NAME, "notify.json"))
     : {};
   return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);

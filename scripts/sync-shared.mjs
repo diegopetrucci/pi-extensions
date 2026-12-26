@@ -59,6 +59,12 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/footer/git-status.ts",
     destination: "extensions/git-footer/git-status.ts",
   }),
+  ...["notify", "fast", "brrr", "minimal-footer", "git-footer", "review"].map((role) =>
+    Object.freeze({
+      source: "shared/project-trust/project-trust.ts",
+      destination: `extensions/${role}/project-trust.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/footer/git-status.ts",
     destination: "extensions/minimal-footer/git-status.ts",

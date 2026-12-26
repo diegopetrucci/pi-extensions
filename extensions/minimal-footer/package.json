@@ -19,6 +19,7 @@
     "git-status.ts",
     "openai-usage.ts",
     "minimal-footer.example.json",
+    "project-trust.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

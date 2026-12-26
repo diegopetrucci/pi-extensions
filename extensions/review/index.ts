@@ -14,6 +14,7 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { CONFIG_DIR_NAME, DynamicBorder, BorderedLoader } from "@earendil-works/pi-coding-agent";
+import { isTrustedProject } from "./project-trust.ts";
 import {
   Container,
   fuzzyFilter,
@@ -72,15 +73,6 @@ type ReviewSettingsState = {
   loopFixingEnabled?: boolean;
   customInstructions?: string;
 };
-
-type ProjectConfigContext = {
-  cwd: string;
-  isProjectTrusted?: () => boolean;
-};
-
-function canReadProjectConfig(ctx: ProjectConfigContext): boolean {
-  return typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
 
 function setReviewWidget(ctx: ExtensionContext, active: boolean) {
   if (!ctx.hasUI) return;
@@ -1644,7 +1636,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
       includeLocalChanges: options?.includeLocalChanges === true,
     });
     const hint = getUserFacingHint(target);
-    const projectGuidelines = canReadProjectConfig(ctx)
+    const projectGuidelines = isTrustedProject(ctx)
       ? await loadProjectReviewGuidelines(ctx.cwd)
       : null;
 
