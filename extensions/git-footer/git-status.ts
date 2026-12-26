@@ -55,6 +55,8 @@ export type GitFooterCacheOptions = {
 const BRANCH_HEAD_PREFIX = "# branch.head ";
 const BRANCH_AB_PREFIX = "# branch.ab ";
 const STATUS_SEPARATOR = " • ";
+// Node replaces delays above the signed 32-bit limit with 1 ms.
+const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
 export const DEFAULT_REFRESH_INTERVAL_MS = 8_000;
 export const DEFAULT_GIT_TIMEOUT_MS = 1_500;
 export const DEFAULT_GH_TIMEOUT_MS = 3_000;
@@ -323,9 +325,12 @@ export class GitFooterCache {
     this.ghTimeoutMs = options.ghTimeoutMs ?? DEFAULT_GH_TIMEOUT_MS;
     this.onChange = options.onChange;
 
-    this.intervalHandle = this.clock.setInterval(() => {
-      void this.refresh();
-    }, this.refreshIntervalMs);
+    this.intervalHandle = this.clock.setInterval(
+      () => {
+        void this.refresh();
+      },
+      Math.min(this.refreshIntervalMs, MAX_NODE_TIMER_DELAY_MS),
+    );
     void this.refresh();
   }
 
@@ -462,7 +467,10 @@ export class GitFooterCache {
     if (this.disposed) return { kind: "transient" };
     const controller = new AbortController();
     this.inflightControllers.add(controller);
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const timeoutId = setTimeout(
+      () => controller.abort(),
+      Math.min(timeoutMs, MAX_NODE_TIMER_DELAY_MS),
+    );
     try {
       const result = await this.runner(command, args, {
         cwd: this.cwd(),

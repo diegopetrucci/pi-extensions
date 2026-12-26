@@ -4,6 +4,8 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const PROVIDER_ID = "openai-codex";
 const JWT_CLAIM_PATH = "https://api.openai.com/auth";
+// Node replaces delays above the signed 32-bit limit with 1 ms.
+export const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
  * Usage status is deliberately separate from a snapshot. A direct OpenAI
@@ -254,7 +256,7 @@ export async function fetchOpenAICodexUsage(
   }
 
   const controller = new AbortController();
-  const timeoutMs = options?.timeoutMs ?? 10_000;
+  const timeoutMs = Math.min(options?.timeoutMs ?? 10_000, MAX_NODE_TIMER_DELAY_MS);
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {

@@ -415,6 +415,16 @@ test("minimal-footer openai usage throws on non-ok responses and clears its time
   assert.equal(cleared.length, 1);
 });
 
+test("minimal-footer caps the usage request timeout at Node's timer limit", async (t) => {
+  const timer = t.mock.method(globalThis, "setTimeout", () => undefined);
+  const authStorage = { getApiKey: async () => fakeCodexToken("acct-timeout") };
+  await withPatchedFetch(
+    async () => ({ ok: true, json: async () => ({}) }),
+    () => fetchOpenAICodexUsage(authStorage, { timeoutMs: 2_147_483_648 }),
+  );
+  assert.equal(timer.mock.calls[0].arguments[1], 2_147_483_647);
+});
+
 test("minimal-footer openai usage aborts on timeout and clears the scheduled timer", async () => {
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;

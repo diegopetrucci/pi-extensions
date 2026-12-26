@@ -303,6 +303,36 @@ test("footer caches share the documented defaults and keep instances isolated", 
   }
 });
 
+test("footer caches cap the polling interval and command timeouts at Node's timer limit", async () => {
+  for (const { name, testing } of suites) {
+    const fakeClock = createFakeClock();
+    const timeouts = installFakeTimeouts();
+    const cache = new testing.GitFooterCache({
+      cwd: () => "/tmp/footer-status",
+      clock: fakeClock.clock,
+      refreshIntervalMs: 2_147_483_648,
+      gitTimeoutMs: 2_147_483_648,
+      ghTimeoutMs: Number.MAX_SAFE_INTEGER,
+      runner: createScriptedRunner([
+        { command: "git", result: { stdout: createStatusOutput(), stderr: "", exitCode: 0 } },
+        { command: "gh", result: { stdout: '{"number":4}', stderr: "", exitCode: 0 } },
+      ]).runner,
+    });
+    try {
+      await cache.refresh();
+      assert.equal(fakeClock.handles[0].ms, 2_147_483_647, name);
+      assert.deepEqual(
+        timeouts.handles.map(({ ms }) => ms),
+        [2_147_483_647, 2_147_483_647],
+        name,
+      );
+    } finally {
+      cache.dispose();
+      timeouts.restore();
+    }
+  }
+});
+
 test("footer status helpers parse porcelain v2 output for git-footer and minimal-footer", async (t) => {
   for (const { name, testing } of suites) {
     await t.test(name, () => {
