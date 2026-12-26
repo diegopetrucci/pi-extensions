@@ -33,7 +33,10 @@ const decision = (id) => dcp.proposalToDecisionRecord(dcp.buildManualPrunePropos
 
 // Exercise the registered handlers with an isolated config and branch. Keep
 // branch, canonical projection and actual request independently controllable.
-test.beforeEach((t) => {
+const configured = new WeakSet();
+function configureSession(t) {
+  if (configured.has(t)) return;
+  configured.add(t);
   const agentDir = mkdtempSync(path.join(os.tmpdir(), "pruning-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -42,8 +45,9 @@ test.beforeEach((t) => {
     else process.env.PI_CODING_AGENT_DIR = previous;
     rmSync(agentDir, { recursive: true, force: true });
   });
-});
+}
 async function session(t, branch, projected = branch) {
+  configureSession(t);
   const agentDir = process.env.PI_CODING_AGENT_DIR;
   const commands = {},
     events = {},
@@ -288,7 +292,8 @@ test("manual decision remains live on a stats failure and restore stops missing 
   const s = await session(t, branch);
   failOnce(s, "stats");
   await s.pick();
-  assert.match(s.selections.at(-1)[0], /pruned by manual/);
+  assert.match((await s.context())[2].content[0].text, /pruned by/);
+  assert.match(s.selections.at(-1)[0], /manual/);
   assert.deepEqual(writes(branch), ["decision"]);
   assert.match(await s.stats(), /0 across 0/);
   assert.ok(s.notices.some((n) => n.level === "warning"));
@@ -313,4 +318,98 @@ test("exceptions after a durable append reconcile without duplicating decisions,
     assert.match(await s.stats(), /across 1 prune/);
     assert.deepEqual(writes(branch), ["decision", "stats", "restore"]);
   }
+});
+
+test("both picker modes explain tool, path and recency protections and disallow new saves", async (t) => {
+  const branch = entries([
+    user(),
+    ...tool("x", "todo"),
+    ...tool("y", "read", { path: "demo/fixture.key" }),
+    ...age(4),
+    ...tool("z"),
+  ]);
+  const s = await session(t, branch);
+  for (const i of [0, 1, 2]) {
+    await s.pick(i, () => assert.fail("blocked result should not be confirmed"));
+  }
+  const errors = t.mock.method(console, "error", () => {});
+  s.ctx.hasUI = false;
+  await s.prune();
+  for (const output of [errors.mock.calls[0].arguments[0], s.selections[0].join("\n")]) {
+    assert.match(output, /protected tool/);
+    assert.match(output, /protected path/);
+    assert.match(output, /recent/);
+  }
+  assert.deepEqual(writes(branch), []);
+});
+
+test("manual picker rechecks eligibility and target identity after the confirmation", async (t) => {
+  for (const change of [
+    (_, p) => p.splice(2, 1),
+    (_, p) => (p[2].message.content[0].text = "b".repeat(1200)),
+    (_, p) => (p[2].message.content[0].text = "tiny"),
+    (_, p) => (p[1].message.content[0].arguments = { path: "ok.txt" }),
+    (_, p) => p.pop(),
+    (_, p) => p.push(...entries(tool("x"), "other")),
+    (s) => s.tree(),
+    (s) => s.command("off"),
+  ]) {
+    const branch = entries([user(), ...tool("x"), ...age()]);
+    const projected = structuredClone(branch);
+    const s = await session(t, branch, projected);
+    await s.pick(0, async () => {
+      await change(s, projected);
+      return true;
+    });
+    assert.deepEqual(writes(branch), []);
+    assert.ok(s.notices.some((n) => n.level === "warning"));
+  }
+});
+
+test("manual pruning bypasses gate and size floor, credits the first application once and preserves restores when off", async (t) => {
+  const branch = entries([user(), ...tool("x", "lookup", {}, "a".repeat(160)), ...age(3)]);
+  const s = await session(t, branch);
+  await s.pick();
+  assert.deepEqual(writes(branch), []);
+  branch.push(...entries([{ role: "user", content: "t".repeat(9000) }], "extra"));
+  await s.pick(0, () => false);
+  assert.deepEqual(writes(branch), []);
+  await s.pick();
+  assert.deepEqual(writes(branch), ["decision"]);
+  assert.match(await s.stats(), /0 across 0/);
+  await s.reload();
+  await s.command("off");
+  await s.prune();
+  assert.match(s.selections.at(-1)[0], /pending.*disabled/);
+  await s.context();
+  assert.deepEqual(writes(branch), ["decision"]);
+  await s.command("on");
+  await s.context([user()]);
+  assert.deepEqual(writes(branch), ["decision"]);
+  const effective = await s.context();
+  assert.match(effective[2].content[0].text, /pruned by/);
+  const { tokensSavedThisCall } = dcp.computeContextSizeSnapshot(
+    dcp.sessionEntriesToMessages(branch),
+    effective,
+  );
+  assert.ok(tokensSavedThisCall > 0);
+  assert.equal(branch.at(-1).data.tokensRemoved, tokensSavedThisCall);
+  await s.command("off");
+  await s.pick();
+  await s.pick();
+  assert.deepEqual(writes(branch), ["decision", "stats", "restore"]);
+  await s.command("on");
+  assert.equal((await s.context())[2].content[0].text, "a".repeat(160));
+});
+
+test("a saved prune remains pending under protection and can be restored while blocked", async (t) => {
+  const branch = [
+    ...entries([user(), ...tool("x", "todo"), ...age()]),
+    custom("decision", decision("x")),
+  ];
+  const s = await session(t, branch);
+  await s.pick();
+  assert.match(s.selections[0][0], /pending.*protected tool/);
+  await s.context();
+  assert.deepEqual(writes(branch), ["decision", "restore"]);
 });

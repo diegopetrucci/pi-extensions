@@ -997,6 +997,26 @@ function resolveArgStringsForPair(pair: ToolCallPairIndices, messages: MinimalMe
   return collectArgStringValues(block?.arguments);
 }
 
+function protectionReason(
+  pair: ToolCallPairIndices,
+  messages: MinimalMessage[],
+  protections: PruneProtections,
+  recencyBoundaryIndex: number,
+): string | undefined {
+  if (isProtectedToolName(resolveToolNameForPair(pair, messages), protections))
+    return "protected tool";
+  if (resolveArgStringsForPair(pair, messages).some((value) => isProtectedPath(value, protections)))
+    return "protected path";
+  if (
+    (pair.resultIndex !== undefined &&
+      isWithinRecencyWindow(pair.resultIndex, recencyBoundaryIndex)) ||
+    (pair.assistantIndex !== undefined &&
+      isWithinRecencyWindow(pair.assistantIndex, recencyBoundaryIndex))
+  )
+    return "within recent turns";
+  return undefined;
+}
+
 export function isDecisionProtected(
   decision: PruneDecisionRecord,
   messages: MinimalMessage[],
@@ -1005,24 +1025,7 @@ export function isDecisionProtected(
   pairIndex?: Map<string, ToolCallPairIndices>,
 ): boolean {
   const pair = findToolCallPairIndices(messages, decision.correlation.toolCallId, pairIndex);
-  if (
-    pair.resultIndex !== undefined &&
-    isWithinRecencyWindow(pair.resultIndex, recencyBoundaryIndex)
-  )
-    return true;
-  if (
-    pair.assistantIndex !== undefined &&
-    isWithinRecencyWindow(pair.assistantIndex, recencyBoundaryIndex)
-  )
-    return true;
-
-  const toolName = resolveToolNameForPair(pair, messages);
-  if (isProtectedToolName(toolName, protections)) return true;
-
-  const argStrings = resolveArgStringsForPair(pair, messages);
-  if (argStrings.some((value) => isProtectedPath(value, protections))) return true;
-
-  return false;
+  return protectionReason(pair, messages, protections, recencyBoundaryIndex) !== undefined;
 }
 
 export interface DecisionSavingsEstimate {
@@ -2147,7 +2150,7 @@ export function buildArgsDigest(args: unknown, maxLength = 80): string {
   return `${json.slice(0, Math.max(0, maxLength - 1))}\u2026`;
 }
 
-export type PrunableItemStatus = "active" | "pruned" | "restored";
+export type PrunableItemStatus = "active" | "pending" | "pruned" | "restored";
 
 export interface PrunableItem {
   toolCallId: string;
@@ -2156,7 +2159,8 @@ export interface PrunableItem {
   /** Estimated tokens of the ORIGINAL (unpruned) tool result content, i.e. what pruning would save / restoring would bring back. */
   estimatedTokens: number;
   status: PrunableItemStatus;
-  /** Set only when status === "pruned": the currently-active decision pruning this result. */
+  blockedReason?: string;
+  /** A saved decision can be restored even while pending. */
   activeDecision?: PruneDecisionRecord;
 }
 
@@ -2171,8 +2175,11 @@ export function buildPrunableItems(
   messages: MinimalMessage[],
   activeByToolCallId: Map<string, PruneDecisionRecord>,
   restoredToolCallIds: ReadonlySet<string>,
-  pairIndex?: Map<string, ToolCallPairIndices>,
+  pairIndex = buildToolCallPairIndex(messages),
+  config?: DynamicContextPruningConfig,
+  knownStatsKeys?: ReadonlySet<string>,
 ): PrunableItem[] {
+  const boundary = computeRecencyBoundaryIndex(messages, config?.protections.recentTurns ?? 0);
   const items: PrunableItem[] = [];
   for (const occurrence of collectCompletedToolCallOccurrences(messages, pairIndex)) {
     const resultMessage = messages[occurrence.resultIndex] as MinimalToolResultMessage;
@@ -2180,16 +2187,30 @@ export function buildPrunableItems(
     // bounded nested-call metadata has no child result content to estimate.
     const estimatedTokens = estimateTokensForContent(resultMessage.content);
     const activeDecision = activeByToolCallId.get(occurrence.toolCallId);
-    const status: PrunableItemStatus = activeDecision
-      ? "pruned"
-      : restoredToolCallIds.has(occurrence.toolCallId)
-        ? "restored"
-        : "active";
+    let blockedReason: string | undefined;
+    if (config) {
+      blockedReason = config.enabled
+        ? protectionReason(
+            pairIndex.get(occurrence.toolCallId)!,
+            messages,
+            config.protections,
+            boundary,
+          )
+        : "pruning disabled";
+    }
+    let status: PrunableItemStatus = restoredToolCallIds.has(occurrence.toolCallId)
+      ? "restored"
+      : "active";
+    if (activeDecision) {
+      const uncredited = knownStatsKeys && !knownStatsKeys.has(activeDecision.idempotencyKey);
+      status = blockedReason || uncredited ? "pending" : "pruned";
+    }
     items.push({
       toolCallId: occurrence.toolCallId,
       toolName: occurrence.toolName,
       argsDigest: buildArgsDigest(occurrence.arguments),
       estimatedTokens,
+      blockedReason,
       status,
       activeDecision,
     });
@@ -2212,13 +2233,17 @@ export function buildActiveResultDecisionMap(
 
 /** Single-line label for a /prune picker option row. */
 export function formatPrunableItemOption(item: PrunableItem): string {
-  const statusLabel =
-    item.status === "pruned"
-      ? `pruned by ${item.activeDecision?.strategyId ?? "?"}${item.activeDecision?.source === "manual" ? " (manual)" : ""}`
-      : item.status === "restored"
-        ? "restored (prunable again)"
-        : "not pruned";
-  return `${item.toolName} ${item.argsDigest} \u2014 ~${item.estimatedTokens} tok \u2014 ${statusLabel}`;
+  let statusLabel = "not pruned";
+  if (item.status === "pending")
+    statusLabel = `pending (${item.activeDecision?.strategyId ?? "?"})`;
+  if (item.status === "pruned") {
+    const source = item.activeDecision?.source === "manual" ? " (manual)" : "";
+    statusLabel = `pruned by ${item.activeDecision?.strategyId ?? "?"}${source}`;
+  }
+  if (item.status === "restored")
+    statusLabel = item.blockedReason ? "restored" : "restored (prunable again)";
+  const reason = item.blockedReason ? ` — ${item.blockedReason}` : "";
+  return `${item.toolName} ${item.argsDigest} — ~${item.estimatedTokens} tok — ${statusLabel}${reason}`;
 }
 
 /**
@@ -2245,6 +2270,8 @@ export function formatPrunableItemDetail(item: PrunableItem, cost?: CacheCostMod
     `Args: ${item.argsDigest}`,
     `Estimated tokens: ${item.estimatedTokens}`,
   ];
+  if (item.status === "pending")
+    lines.push("Saved prune pending", item.blockedReason ?? "Awaiting application or accounting.");
   if (item.status === "pruned" && item.activeDecision) {
     lines.push(
       `Currently pruned by "${item.activeDecision.strategyId}": ${item.activeDecision.reason}`,
@@ -2485,7 +2512,9 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
   // this branch, and only if the decision can still actually be applied.
   const pendingDecisions = new Map<string, PruneDecisionRecord>();
 
+  let branchRevision = 0;
   const rebuildState = (ctx: ExtensionContext) => {
+    branchRevision++;
     const branchEntries = ctx.sessionManager.getBranch() as unknown as MinimalSessionEntry[];
     const tombstoneState = resolvePruneTombstoneState(branchEntries);
     persistedDecisions = tombstoneState.activeDecisions;
@@ -2605,16 +2634,11 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
     return { messages: result.messages as never };
   });
 
-  const persistManualPrune = (
-    ctx: ExtensionContext,
-    messages: MinimalMessage[],
-    toolCallId: string,
-  ) => {
+  // Accounting is emitted by the context handler on the first effective application.
+  const persistManualPrune = (ctx: ExtensionContext, toolCallId: string) => {
     const decision = proposalToDecisionRecord(buildManualPruneProposal(toolCallId));
     if (!persistDecision(ctx, decision)) return false;
     pendingDecisions.delete(buildDecisionTargetKey(decision));
-    const estimate = estimateDecisionSavings(messages, decision);
-    if (estimate) persistStats(ctx, buildStatsRecord(decision, estimate.tokensRemoved));
     return true;
   };
 
@@ -2638,8 +2662,29 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
           activeByToolCallId,
           restoredToolCallIds,
           pairIndex,
+          config,
+          knownStatsKeys,
         );
-        return { messages, items, pairIndex };
+        // Capture the complete selected call and result before the async
+        // confirmation. Digest and token count alone can collide after edits.
+        const selection = (id: string) => {
+          const pair = pairIndex.get(id);
+          if (
+            pair?.assistantIndex === undefined ||
+            pair.toolCallBlockIndex === undefined ||
+            pair.resultIndex === undefined
+          )
+            return undefined;
+          const assistant = messages[pair.assistantIndex] as MinimalAssistantMessage;
+          const result = messages[pair.resultIndex] as MinimalToolResultMessage;
+          return JSON.stringify([
+            assistant.content[pair.toolCallBlockIndex],
+            result.toolName,
+            result.content,
+            result.isError,
+          ]);
+        };
+        return { messages, items, pairIndex, selection, revision: branchRevision };
       };
       const { items } = inventory();
 
@@ -2663,7 +2708,13 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
 
       const doneLabel = "Done";
       while (true) {
-        const { messages: latestMessages, items: latestItems, pairIndex } = inventory();
+        const {
+          messages: latestMessages,
+          items: latestItems,
+          pairIndex,
+          selection,
+          revision,
+        } = inventory();
         if (latestItems.length === 0) {
           notify(ctx, "No prunable tool results found in the current model context.", "info");
           return;
@@ -2683,12 +2734,43 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
         const item = pickerOptions.find((option) => option.label === choice)?.item;
         if (!item) continue;
 
-        if (item.status === "pruned" && item.activeDecision) {
+        if (!item.activeDecision && item.blockedReason) {
+          notify(ctx, `Cannot prune this result — ${item.blockedReason}.`, "warning");
+          continue;
+        }
+        const original = selection(item.toolCallId);
+        const stillCurrent = () => {
+          const latest = inventory();
+          const current = latest.items.find(
+            (candidate) => candidate.toolCallId === item.toolCallId,
+          );
+          if (
+            revision !== latest.revision ||
+            !current ||
+            current.activeDecision?.idempotencyKey !== item.activeDecision?.idempotencyKey ||
+            (!current.activeDecision && current.blockedReason) ||
+            latest.selection(item.toolCallId) !== original
+          ) {
+            notify(
+              ctx,
+              "The selected result or its eligibility changed. Review it again.",
+              "warning",
+            );
+            return false;
+          }
+          return true;
+        };
+
+        if (item.activeDecision) {
           const confirmed = await ctx.ui.confirm(
             "Restore this tool result?",
             formatPrunableItemDetail(item),
           );
-          if (confirmed && persistRestore(ctx, item.activeDecision.idempotencyKey)) {
+          if (
+            confirmed &&
+            stillCurrent() &&
+            persistRestore(ctx, item.activeDecision.idempotencyKey)
+          ) {
             notify(
               ctx,
               `Restored ${item.toolName} result; it will show its original content on the next call.`,
@@ -2723,8 +2805,8 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
           `Prune ${item.toolName} result?`,
           formatPrunableItemDetail(item, cost),
         );
-        if (confirmed && persistManualPrune(ctx, latestMessages, item.toolCallId)) {
-          notify(ctx, `Pruned ${item.toolName} result; it will apply on the next call.`, "info");
+        if (confirmed && stillCurrent() && persistManualPrune(ctx, item.toolCallId)) {
+          notify(ctx, `Saved a prune for ${item.toolName}. It will apply when eligible.`, "info");
         }
       }
     },

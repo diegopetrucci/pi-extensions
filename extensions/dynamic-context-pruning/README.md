@@ -40,10 +40,11 @@ and why it hasn't been built yet.
   count and prune only the parent transcript tool result; they never materialize
   child entries, double-count child output, or infer complete history from a
   truncated/incomplete record.
-- **Persisted decisions remain branch-local.** Nothing is pruned "once and
-  forgotten"; if a tool result would no longer qualify (e.g. it's now within the
-  protected recency window), it isn't proposed again, but an already-applied,
-  persisted decision still applies until explicitly restored.
+- **Persisted decisions remain branch-local.** Saved decisions bypass the cost
+  gate and size floor. They apply only while pruning is enabled and the result
+  is present, unambiguous and outside the current protections. Repeated call or
+  result IDs on the branch stay untouched even when an earlier occurrence is
+  hidden by compaction or a context edit.
 
 ## Strategies
 
@@ -176,10 +177,14 @@ model context:
 /prune
 ```
 
-- Lists active, pruned, and previously-restored tool results.
+- Lists active, pending, pruned and restored results. The picker explains
+  when a protection or disabled pruning blocks a new decision.
+- Confirmation rechecks the projected result and current settings. Savings count
+  once per decision key, on the first application to a model request.
 - Selecting an active result shows a cost preview (predicted cache-bust
   penalty vs. recurring saving) before you confirm the prune.
-- Selecting a pruned result offers to restore it. All automatic strategies leave
+- Selecting a pending or pruned result offers to restore it, even while
+  pruning is disabled. All automatic strategies leave
   the restored result intact on this branch. Select it again to prune it manually.
 - Outside an interactive UI (no `ctx.hasUI`), prints a read-only report of
   prunable results instead.
