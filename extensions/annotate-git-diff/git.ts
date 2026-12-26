@@ -193,10 +193,14 @@ function parseNameStatusZ(output: string): ChangedPath[] {
         changes.push({ status: "renamed", oldPath, newPath });
       }
       index += 3;
-    } else if (code === "M") {
+    } else if (code === "M" || code === "T") {
       const filePath = tokens[index + 1] ?? null;
       if (filePath != null && filePath.length > 0) {
-        changes.push({ status: "modified", oldPath: filePath, newPath: filePath });
+        changes.push({
+          status: code === "T" ? "type-changed" : "modified",
+          oldPath: filePath,
+          newPath: filePath,
+        });
       }
       index += 2;
     } else if (code === "A") {

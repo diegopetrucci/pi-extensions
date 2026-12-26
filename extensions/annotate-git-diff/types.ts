@@ -1,6 +1,6 @@
 export type ReviewScope = "branch" | "commits" | "all";
 
-export type ChangeStatus = "modified" | "added" | "deleted" | "renamed";
+export type ChangeStatus = "modified" | "added" | "deleted" | "renamed" | "type-changed";
 
 export type ReviewFileKind = "text" | "binary" | "image";
 

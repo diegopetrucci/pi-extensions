@@ -2561,6 +2561,17 @@ test(
       },
     );
 
+    await t.test("shows a T badge for a file type change", async () => {
+      const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+      data.files[0].gitDiff.status = "type-changed";
+      data.files[0].worktreeStatus = "type-changed";
+      const { elements } = await loadAnnotateGitDiffUiFixture(data);
+      const badge = elements.get("file-status-badge");
+      assert.equal(badge.textContent, "T");
+      assert.equal(badge.title, "Type changed");
+      assert.match(elements.get("file-tree").children.at(-1).innerHTML, />T<\/span>/);
+    });
+
     await t.test(
       "reconciles removed commit UI state through the live review-data handler while preserving comments",
       async () => {

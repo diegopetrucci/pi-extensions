@@ -225,11 +225,14 @@ test("annotate-git-diff git helpers parse change outputs and decide when branch 
   });
 
   await t.test(
-    "parseNameStatusZ stays aligned after unknown status (T record whose path starts with M)",
+    "parseNameStatusZ keeps type changes and stays aligned after unknown records",
     () => {
-      const parsed = parseNameStatusZ("T\0Makefile\0M\0b.txt\0");
+      const parsed = parseNameStatusZ("X\0Missing\0T\0Makefile\0M\0b.txt\0");
 
-      assert.deepEqual(parsed, [{ status: "modified", oldPath: "b.txt", newPath: "b.txt" }]);
+      assert.deepEqual(parsed, [
+        { status: "type-changed", oldPath: "Makefile", newPath: "Makefile" },
+        { status: "modified", oldPath: "b.txt", newPath: "b.txt" },
+      ]);
     },
   );
 
