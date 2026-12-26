@@ -26,7 +26,7 @@ Load only what is relevant to the current task instead of stuffing all reference
 - `references/composition-patterns.md`: structure types, metaphor-invention method, and anti-copy rules.
 - `references/prompt-template.md`: single-image generation prompt template.
 - `references/qa-checklist.md`: post-generation review and iteration rules.
-- `assets/examples/`: low-frequency visual calibration only. Do not copy these example compositions, objects, or labels.
+- `assets/examples/`: low-frequency visual calibration only. Reuse only what the user explicitly asks to preserve or imitate.
 
 ## Workflow
 
@@ -92,7 +92,7 @@ Each image should express only one core structure. The prompt must include:
 - Xiaohei as the actor performing the core conceptual action
 - prohibitions against PPT slides, commercial illustration, childish/cute styling, dense architecture diagrams, and top-left type titles
 
-Do not copy older example compositions. Examples are only for line density, whitespace, restraint, and Xiaohei participation. Unless the user explicitly asks to imitate a specific example, invent a fresh metaphor for the current article.
+Use examples to calibrate line density, whitespace, restraint, and Xiaohei participation. Invent a fresh metaphor unless the user explicitly asks to recreate a composition or edit an existing image. For a focused edit, preserve everything outside the requested change.
 
 ### 4. Review and iterate
 
