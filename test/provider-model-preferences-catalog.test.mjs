@@ -8,11 +8,35 @@ import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/pro
 const LEGACY_PROVIDER_ALIAS_KEYS = new Set(["azure-openai-responses"]);
 
 import {
-  PROVIDER_POLICY_CONTRACT,
   createModelSelectionContext,
   extractConst,
   loadRoleTestUtils,
 } from "./support/provider-policy-contract-support.mjs";
+
+// Keep the historical catalog fixtures and their independent matcher. Only this
+// test adapter encodes an ID suffix as a string ending in a space.
+function catalogPattern(pattern) {
+  if (typeof pattern === "string") {
+    assert.equal(pattern.trimEnd(), pattern, "use an explicit idSuffix for ID-only matches");
+    return pattern;
+  }
+  assert.ok(pattern.idSuffix);
+  return pattern.idSuffix + " ";
+}
+
+const providersByRole = {};
+const frontierByRole = {};
+for (const role of ["oracle", "contrarian", "code-reviewer"]) {
+  const { modelPreferences } = await loadRoleTestUtils(role);
+  providersByRole[role] = Object.fromEntries(
+    Object.entries(modelPreferences.providers).map(([provider, patterns]) => [
+      provider,
+      patterns.map(catalogPattern),
+    ]),
+  );
+  if (modelPreferences.frontier)
+    frontierByRole[role] = modelPreferences.frontier.map(catalogPattern);
+}
 
 function matchesPreferencePattern(model, pattern) {
   const haystack = `${model.id} ${model.name ?? ""}`.toLowerCase();
@@ -36,7 +60,7 @@ function firstCatalogMatchId(provider, patterns) {
 
 test("Pi 0.87.1 Astra leads direct OpenAI and Codex preferences with Sol/Luna fallbacks retained", () => {
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     for (const provider of ["openai", "openai-codex"]) {
       assert.equal(firstCatalogMatchId(provider, preferences[provider]), "gpt-6.3-astra");
       assert.equal(preferences[provider][0], "gpt-6.3-astra ");
@@ -50,7 +74,7 @@ test("Pi 0.87.1 Astra leads direct OpenAI and Codex preferences with Sol/Luna fa
 
 test("Pi 0.87.1 Meta and Radius ladders prefer their current frontier models", () => {
   for (const role of ["oracle", "contrarian"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     assert.equal(firstCatalogMatchId("meta", preferences.meta), "muse-spark-1.3");
     assert.equal(firstCatalogMatchId("radius", preferences.radius), "gpt-6.3-astra");
     assert.ok(preferences.radius.includes("kimi-k3"));
@@ -60,7 +84,7 @@ test("Pi 0.87.1 Meta and Radius ladders prefer their current frontier models", (
 
 test("Pi 1.5.0 Gemini 4 Argon and Mistral Large 4 lead their provider ladders", () => {
   for (const role of ["oracle", "contrarian"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     for (const provider of ["google", "google-vertex", "opencode-go"]) {
       assert.equal(firstCatalogMatchId(provider, preferences[provider]), "gemini-4-argon");
     }
@@ -70,41 +94,25 @@ test("Pi 1.5.0 Gemini 4 Argon and Mistral Large 4 lead their provider ladders", 
 
 test("oracle and contrarian hardcoded provider coverage matches the built-in provider catalog", () => {
   const builtinProviders = getBuiltinProviders().sort();
-  for (const fixture of PROVIDER_POLICY_CONTRACT.catalogParity.providerPreferenceConstants) {
-    const preferences = extractConst(fixture.source.file, fixture.source.constName);
-    const catalogKeys = Object.keys(preferences)
+  const preferences = providersByRole.oracle;
+  assert.deepEqual(providersByRole.contrarian, preferences);
+  assert.deepEqual(Object.keys(providersByRole.contrarian), Object.keys(preferences));
+  assert.deepEqual(
+    Object.keys(preferences)
       .filter((k) => !LEGACY_PROVIDER_ALIAS_KEYS.has(k))
-      .sort();
-    assert.deepEqual(
-      catalogKeys,
-      builtinProviders,
-      `${fixture.source.file} provider coverage drifted from the built-in catalog`,
-    );
-    // Exactly the approved legacy alias keys must be present — no more, no fewer.
-    const legacyKeys = Object.keys(preferences)
+      .sort(),
+    builtinProviders,
+  );
+  assert.deepEqual(
+    Object.keys(preferences)
       .filter((k) => LEGACY_PROVIDER_ALIAS_KEYS.has(k))
-      .sort();
-    assert.deepEqual(
-      legacyKeys,
-      [...LEGACY_PROVIDER_ALIAS_KEYS].sort(),
-      `${fixture.source.file} has unexpected or missing legacy alias keys`,
-    );
-
-    for (const parityTarget of fixture.parity) {
-      assert.deepEqual(
-        extractConst(parityTarget.file, parityTarget.constName),
-        preferences,
-        `${parityTarget.file} drifted from ${fixture.source.file}`,
-      );
-    }
-  }
+      .sort(),
+    [...LEGACY_PROVIDER_ALIAS_KEYS].sort(),
+  );
 });
 
 test("code-reviewer hardcoded provider coverage matches the built-in provider catalog", () => {
-  const preferences = extractConst(
-    "extensions/code-reviewer/index.ts",
-    "PROVIDER_MODEL_PREFERENCES",
-  );
+  const preferences = providersByRole["code-reviewer"];
   const keys = Object.keys(preferences);
   assert.deepEqual(
     keys.filter((k) => !LEGACY_PROVIDER_ALIAS_KEYS.has(k)).sort(),
@@ -119,17 +127,10 @@ test("code-reviewer hardcoded provider coverage matches the built-in provider ca
 });
 
 test("hardcoded provider preference patterns still match the pinned built-in catalog", () => {
-  const cases = [
-    ["extensions/oracle/index.ts", "PROVIDER_MODEL_PREFERENCES"],
-    ["extensions/contrarian/index.ts", "PROVIDER_MODEL_PREFERENCES"],
-    ["extensions/code-reviewer/index.ts", "PROVIDER_MODEL_PREFERENCES"],
-  ];
-
-  // Collect all stale patterns across every file/provider before asserting, so a
+  // Collect all stale patterns across every role/provider before asserting, so a
   // single failure message lists every offending combination at once.
   const violations = [];
-  for (const [file, constName] of cases) {
-    const preferences = extractConst(file, constName);
+  for (const [file, preferences] of Object.entries(providersByRole)) {
     for (const [provider, patterns] of Object.entries(preferences)) {
       if (LEGACY_PROVIDER_ALIAS_KEYS.has(provider)) continue; // legacy key has no catalog entry
       const models = getBuiltinModels(provider);
@@ -165,7 +166,7 @@ test("Pi 1.7.0 drops the retired OpenRouter Kimi K2 Thinking preference", () => 
   const pattern = "moonshotai/kimi-k2-thinking";
   assert.equal(firstCatalogMatch("openrouter", [pattern]), undefined);
   for (const role of ["oracle", "contrarian"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     assert.equal(preferences.openrouter.includes(pattern), false, `${role} kept ${pattern}`);
     assert.equal(preferences["vercel-ai-gateway"].includes(pattern), false);
   }
@@ -188,7 +189,7 @@ test("Pi 1.7.0 approved ladder additions keep their ordering", () => {
     together: ["Qwen/Qwen4-Max", "Qwen/Qwen3.7-Max"],
   };
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     assert.deepEqual(
       preferences["ant-ling"],
       ["Ling-3.1-flash ", "Ling-3.2-flash ", "Ling-3.0-flash "],
@@ -220,14 +221,10 @@ test("Pi 1.7.0 approved ladder additions keep their ordering", () => {
 
 test("cross-provider frontier preference patterns still match the pinned built-in catalog", () => {
   const catalog = getBuiltinProviders().flatMap((provider) => getBuiltinModels(provider));
-  // Collect all stale patterns across every file before asserting, so a single
-  // failure message lists every offending file/pattern at once.
+  // Collect all stale patterns across every role before asserting, so a single
+  // failure message lists every offending role/pattern at once.
   const violations = [];
-  for (const [file, constName] of [
-    ["extensions/contrarian/index.ts", "CONTRARIAN_MODEL_PREFERENCES"],
-    ["extensions/code-reviewer/index.ts", "CODE_REVIEWER_MODEL_PREFERENCES"],
-  ]) {
-    const patterns = extractConst(file, constName);
+  for (const [file, patterns] of Object.entries(frontierByRole)) {
     const missing = patterns.filter(
       (pattern) => !catalog.some((model) => matchesPreferencePattern(model, pattern)),
     );
@@ -243,7 +240,7 @@ test("cross-provider frontier preference patterns still match the pinned built-i
 });
 
 test("selected Pi 0.84.3 and 0.84.4 frontier additions stay represented in curated preferences", () => {
-  const preferences = extractConst("extensions/oracle/index.ts", "PROVIDER_MODEL_PREFERENCES");
+  const preferences = providersByRole["oracle"];
   const expectedPatterns = {
     "amazon-bedrock": ["openai.gpt-5.6-sol", "xai.grok-4.6"],
     baseten: ["zai-org/GLM-5.3 "],
@@ -266,20 +263,11 @@ test("selected Pi 0.84.3 and 0.84.4 frontier additions stay represented in curat
 });
 
 test("cross-provider frontier preference lists stay in sync where roles intentionally share them", () => {
-  for (const fixture of PROVIDER_POLICY_CONTRACT.catalogParity.frontierPreferenceConstants) {
-    const source = extractConst(fixture.source.file, fixture.source.constName);
-    for (const parityTarget of fixture.parity) {
-      assert.deepEqual(
-        extractConst(parityTarget.file, parityTarget.constName),
-        source,
-        `${parityTarget.file} drifted from ${fixture.source.file}`,
-      );
-    }
-  }
+  assert.deepEqual(frontierByRole.contrarian, frontierByRole["code-reviewer"]);
 });
 
 test("providers with empty oracle ladders expose no chat models except intentionally unranked ones", () => {
-  const preferences = extractConst("extensions/oracle/index.ts", "PROVIDER_MODEL_PREFERENCES");
+  const preferences = providersByRole["oracle"];
   for (const [provider, patterns] of Object.entries(preferences)) {
     if (patterns.length !== 0 || provider === "google-ai-ultra") continue;
     assert.equal(
@@ -292,7 +280,7 @@ test("providers with empty oracle ladders expose no chat models except intention
 
 test("Pi 0.99 TypeSafe classifier provider has no chat preference or selectable model", () => {
   for (const role of ["oracle", "contrarian"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     assert.deepEqual(
       preferences.typesafe,
       [],
@@ -309,7 +297,7 @@ test("Pi 0.99 TypeSafe classifier provider has no chat preference or selectable 
 
 test("Pi 1.10.0 google-ai-ultra is intentionally unranked", () => {
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     assert.deepEqual(preferences["google-ai-ultra"], [], `${role} must not rank google-ai-ultra`);
   }
 });
@@ -324,7 +312,7 @@ test("Pi 1.10.0 GPT-6.3 Astra, GLM-5.4, Kimi K3.1 Pro and MiniMax M4 sit above t
     );
   };
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
-    const prefs = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const prefs = providersByRole[role];
     for (const provider of ["openai", "openai-codex", "azure", "opencode"]) {
       above(prefs[provider], "gpt-6.3-astra ", "gpt-6.2-astra ");
     }
@@ -351,7 +339,7 @@ test("Pi 1.11.0 Opus/Sonnet 5.6 and GPT-6.3 Astra sit directly above their prede
     );
   };
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
-    const prefs = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const prefs = providersByRole[role];
     assert.equal(firstCatalogMatchId("anthropic", prefs.anthropic), "claude-opus-5-6");
     above(prefs.anthropic, "claude-opus-5-6 ", "claude-opus-5-5 ");
     above(prefs.opencode, "claude-opus-5-6 ", "claude-opus-5-5 ");
@@ -393,7 +381,7 @@ test("Pi 1.12.0 Opus/Sonnet 5.6 sit directly above their predecessors and set fi
     assert.deepEqual(list.slice(start, start + patterns.length), patterns, `${label} order`);
   };
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
-    const prefs = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const prefs = providersByRole[role];
     const bedrock = prefs["amazon-bedrock"];
     adjacent(
       bedrock,
@@ -440,11 +428,7 @@ test("Pi 1.12.0 Opus/Sonnet 5.6 sit directly above their predecessors and set fi
     assert.equal(firstCatalogMatchId("radius", prefs.radius), "gpt-6.3-astra");
   }
 
-  for (const [file, constName] of [
-    ["extensions/contrarian/index.ts", "CONTRARIAN_MODEL_PREFERENCES"],
-    ["extensions/code-reviewer/index.ts", "CODE_REVIEWER_MODEL_PREFERENCES"],
-  ]) {
-    const patterns = extractConst(file, constName);
+  for (const [file, patterns] of Object.entries(frontierByRole)) {
     for (const [family, version] of [
       ["opus", "5.6"],
       ["sonnet", "5.6"],
@@ -564,7 +548,7 @@ test("Pi 1.4.0 dead-entry cleanup preserves the approved survivor order", () => 
     ],
   };
   for (const role of ["oracle", "contrarian"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     for (const [provider, survivors] of Object.entries(expected)) {
       assert.deepEqual(
         preferences[provider],
@@ -585,9 +569,7 @@ test("Pi 1.8.0 GLM-5.4 sits directly above GLM-5.3 and Mistral uses zai-glm-5-4"
   };
   for (const [provider, [upper, lower, roles]] of Object.entries(placements)) {
     for (const role of roles) {
-      const ladder = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES")[
-        provider
-      ];
+      const ladder = providersByRole[role][provider];
       assert.ok(ladder.indexOf(upper) >= 0, `${role}/${provider}: ${upper} missing`);
       assert.equal(
         ladder.indexOf(upper) + 1,
@@ -597,7 +579,7 @@ test("Pi 1.8.0 GLM-5.4 sits directly above GLM-5.3 and Mistral uses zai-glm-5-4"
     }
   }
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
-    const { mistral } = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const { mistral } = providersByRole[role];
     assert.equal(mistral.at(-1), "zai-glm-5-4", `${role} mistral GLM slot`);
     assert.equal(mistral.includes("zai-glm-5-2"), false, `${role} mistral stale GLM`);
   }
@@ -612,7 +594,7 @@ test("Pi 1.4.0 Xiaomi preference ladders use the published 2.6 tiers in order", 
   };
 
   for (const role of ["oracle", "contrarian"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     for (const [provider, patterns] of Object.entries(expected)) {
       assert.deepEqual(
         preferences[provider],
@@ -760,10 +742,7 @@ for (const frontierCase of FRONTIER_CATALOG_CASES) {
       role === "code-reviewer" ? frontierCase.codeReviewerProviders : frontierCase.providers;
     for (const provider of providers) {
       test(`${role} resolves the ${frontierCase.kind} catalog tier on ${provider} regardless of catalog order`, async () => {
-        const preferences = extractConst(
-          `extensions/${role}/index.ts`,
-          "PROVIDER_MODEL_PREFERENCES",
-        );
+        const preferences = providersByRole[role];
         assert.ok(
           preferences[provider],
           `${role} is missing a provider preference ladder for ${provider}`,
@@ -933,7 +912,7 @@ for (const {
 } of GPT61_SOL_CATALOG_CASES) {
   for (const role of roles) {
     test(`${role} selects the published GPT-6.1 Sol slot on ${provider} before the older Sol and falls back without it`, async () => {
-      const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+      const preferences = providersByRole[role];
       assert.ok(
         preferences[provider],
         `${role} is missing a provider preference ladder for ${provider}`,
@@ -1191,7 +1170,7 @@ test("direct, Copilot, and Radius ladders keep Astra above Sol/Luna with GPT-5.6
   ];
 
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     for (const { provider, astra, sol, luna, fallbacks } of directCases) {
       const patterns = preferences[provider];
       assert.ok(patterns, `${role} is missing a provider preference ladder for ${provider}`);
@@ -1227,10 +1206,7 @@ test("specific frontier spellings precede ambiguous generations in every affecte
     "opencode-go",
   ];
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
-    const providerPreferences = extractConst(
-      `extensions/${role}/index.ts`,
-      "PROVIDER_MODEL_PREFERENCES",
-    );
+    const providerPreferences = providersByRole[role];
     for (const provider of affectedProviders) {
       const patterns = providerPreferences[provider];
       if (!patterns) continue;
@@ -1245,11 +1221,7 @@ test("specific frontier spellings precede ambiguous generations in every affecte
     }
   }
 
-  for (const [file, constName] of [
-    ["extensions/contrarian/index.ts", "CONTRARIAN_MODEL_PREFERENCES"],
-    ["extensions/code-reviewer/index.ts", "CODE_REVIEWER_MODEL_PREFERENCES"],
-  ]) {
-    const patterns = extractConst(file, constName);
+  for (const [file, patterns] of Object.entries(frontierByRole)) {
     const astra = patterns.indexOf("gpt-6-astra");
     const sol = patterns.indexOf("gpt-6-sol");
     const luna = patterns.indexOf("gpt-6-luna");
@@ -1330,7 +1302,7 @@ test("Pi 1.5.0 ranks exact GPT-6.1 Terra below every Sol and above GPT-5.6 Terra
     "openai.gpt-6.1-terra ",
   ];
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     // code-reviewer has no GPT-5.6 Terra sibling on Bedrock, so only oracle/contrarian carry it.
     const terraCases =
       role === "code-reviewer"
@@ -1411,7 +1383,7 @@ test("Pi 1.5.0 ranks Kimi K3.1 Pro above K3 on every provider that lists both", 
     "opencode-go": ["kimi-k3.1-pro ", "kimi-k3"],
   };
   for (const role of ["oracle", "contrarian"]) {
-    const preferences = extractConst(`extensions/${role}/index.ts`, "PROVIDER_MODEL_PREFERENCES");
+    const preferences = providersByRole[role];
     for (const [provider, patterns] of Object.entries(expected)) {
       const indexes = patterns.map((pattern) => preferences[provider].indexOf(pattern));
       assert.ok(

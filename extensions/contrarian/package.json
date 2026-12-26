@@ -17,6 +17,9 @@
   },
   "files": [
     "index.ts",
+    "model-ranking.ts",
+    "model-preferences.ts",
+    "model-scope.ts",
     "subagent-thinking.ts",
     "subagent-mcp.ts",
     "README.md",

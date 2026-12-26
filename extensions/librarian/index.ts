@@ -1,4 +1,11 @@
 import {
+  type ModelSelectionContext as SelectionContext,
+  hasModelScope,
+  getAutoSelectableModels,
+  isModelInScope,
+  findAvailableModel,
+} from "./model-scope.ts";
+import {
   type ThinkingLevel,
   type ThinkingLevelMap,
   THINKING_LEVELS,
@@ -67,30 +74,7 @@ type PiModel = {
   thinkingLevelMap?: ThinkingLevelMap;
 };
 
-type ModelSelectionContext = {
-  model?: any;
-  modelRegistry: { getAvailable(): any[] | Promise<any[]> };
-  scopedModels?: ReadonlyArray<{ model: any; thinkingLevel?: ThinkingLevel }>;
-};
-
-function modelKey(model: any): string {
-  return `${model.provider}/${model.id}`.toLowerCase();
-}
-
-function hasModelScope(ctx: ModelSelectionContext): boolean {
-  return Array.isArray(ctx.scopedModels) && ctx.scopedModels.length > 0;
-}
-
-function isModelInScope(ctx: ModelSelectionContext, model: any): boolean {
-  if (!hasModelScope(ctx)) return true;
-  const key = modelKey(model);
-  return ctx.scopedModels!.some((entry) => modelKey(entry.model) === key);
-}
-
-async function getAutoSelectableModels(ctx: ModelSelectionContext): Promise<any[]> {
-  const available = await ctx.modelRegistry.getAvailable();
-  return hasModelScope(ctx) ? available.filter((model) => isModelInScope(ctx, model)) : available;
-}
+type ModelSelectionContext = SelectionContext<PiModel>;
 
 type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
 
@@ -808,40 +792,6 @@ function rankPreferredFastLibrarianModel(model: any): number {
   const patternIndex = PREFERRED_FAST_MODEL_PATTERNS.findIndex((pattern) => pattern.test(text));
   if (patternIndex >= 0) score += patternIndex * 100;
   return score;
-}
-
-async function findAvailableModel(
-  ctx: ModelSelectionContext,
-  modelPreference: string,
-): Promise<any | undefined> {
-  const available = await ctx.modelRegistry.getAvailable();
-  const trimmed = modelPreference.trim();
-  const provider = trimmed.includes("/")
-    ? trimmed.split("/")[0].toLowerCase()
-    : ctx.model?.provider?.toLowerCase();
-  const id = trimmed.includes("/")
-    ? trimmed.split("/").slice(1).join("/").toLowerCase()
-    : trimmed.toLowerCase();
-
-  const exact = available.find(
-    (model) =>
-      model.id.toLowerCase() === id && (!provider || model.provider.toLowerCase() === provider),
-  );
-  if (exact) return exact;
-
-  const partial = available.find(
-    (model) =>
-      model.id.toLowerCase().includes(id) &&
-      (!provider || model.provider.toLowerCase() === provider),
-  );
-  if (partial) return partial;
-
-  if (!provider) {
-    const uniqueById = available.filter((model) => model.id.toLowerCase() === id);
-    if (uniqueById.length === 1) return uniqueById[0];
-  }
-
-  return undefined;
 }
 
 // A model the catalog advertises but the active provider/subscription cannot
