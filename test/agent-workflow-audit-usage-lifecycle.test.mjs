@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -176,6 +177,33 @@ test("lifecycle: early and deferred compactions use the child model across a par
     ],
   );
   assert.equal(session.disposed, 1);
+});
+
+test("lifecycle: cleanup uses the original abort signal after the parent expires", async () => {
+  for (const signal of [new AbortController().signal, undefined]) {
+    let expired = false;
+    const ctx = {
+      ...createCtx(),
+      get signal() {
+        if (expired) throw new Error("stale context");
+        return signal;
+      },
+    };
+    const session = fakeSession({
+      onPrompt: async (s) => {
+        if (signal) assert.equal(getEventListeners(signal, "abort").length, 1);
+        const message = assistant("report");
+        s.emit({ type: "message_end", message });
+        s.state.messages = [message];
+        expired = true;
+      },
+    });
+    const { calls, result } = await run(session, { ctx });
+    assert.equal(result.report, "report");
+    assert.equal(calls.length, 1);
+    assert.equal(session.disposed, 1);
+    if (signal) assert.equal(getEventListeners(signal, "abort").length, 0);
+  }
 });
 
 test("lifecycle: prompt failure still records incurred usage once", async () => {

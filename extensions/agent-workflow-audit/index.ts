@@ -1538,7 +1538,7 @@ async function runAudit(
   let session: AgentSession | undefined;
   let unsubscribe: (() => void) | undefined;
 
-  let abortListenerAdded = false;
+  let subscribedSignal: AbortSignal | undefined;
   let escArmedAt: number | undefined;
   let unsubscribeTerminalInput: (() => void) | undefined;
   // The parent can switch models or expire while this child is still running.
@@ -1620,10 +1620,11 @@ async function runAudit(
       }
     }
 
-    if (ctx.signal?.aborted) abortFromCaller();
-    if (ctx.signal && !ctx.signal.aborted) {
-      ctx.signal.addEventListener("abort", abortFromCaller);
-      abortListenerAdded = true;
+    const signal = ctx.signal;
+    if (signal?.aborted) abortFromCaller();
+    else if (signal) {
+      signal.addEventListener("abort", abortFromCaller);
+      subscribedSignal = signal;
     }
 
     emit();
@@ -1818,7 +1819,7 @@ async function runAudit(
     } catch {
       // Best-effort cleanup.
     }
-    if (ctx.signal && abortListenerAdded) ctx.signal.removeEventListener("abort", abortFromCaller);
+    subscribedSignal?.removeEventListener("abort", abortFromCaller);
     try {
       // Keep the recorder subscribed until the child settles: Pi emits the final
       // message_end (possibly with partial usage) only after the abort completes.
