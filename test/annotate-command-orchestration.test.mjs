@@ -925,8 +925,11 @@ test("diff badges count terminated lines without discarding real blank lines", a
       originalContent,
       modifiedContent,
     });
-    const badge = stats.style.display === "none" ? null : stats.innerHTML.replace(/<[^>]+>/g, "");
-    assert.equal(badge, expected);
+    assert.equal(stats.style.display === "none", expected === null);
+    if (expected !== null) {
+      const sign = expected.startsWith("+") ? "plus" : "minus";
+      assert.equal(stats.innerHTML, `<span class="gh-diff-stats-${sign}">${expected}</span>`);
+    }
   }
 });
 
