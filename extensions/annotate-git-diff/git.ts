@@ -305,7 +305,33 @@ async function getRevisionContent(
   revision: string,
   path: string,
 ): Promise<string> {
-  return runGitAllowFailure(pi, repoRoot, ["show", "--end-of-options", `${revision}:${path}`]);
+  return runRequiredCommand(pi, repoRoot, "git", [
+    "show",
+    "--end-of-options",
+    `${revision}:${path}`,
+  ]);
+}
+
+async function getHeadSnapshot(
+  pi: ExtensionAPI,
+  repoRoot: string,
+  path: string,
+): Promise<string | null> {
+  // A local deletion still has a HEAD blob. A committed deletion may have none.
+  const entry = await runRequiredCommand(pi, repoRoot, "git", [
+    "ls-tree",
+    "-z",
+    "HEAD",
+    "--",
+    `:(literal)${path}`,
+  ]);
+  if (!entry) return null;
+  const object = /^[0-7]+ (blob|commit|tree) ([0-9a-f]+)\t/.exec(entry);
+  if (!object) throw new Error(`Unexpected git ls-tree output for ${path}`);
+  const [, type, id] = object;
+  if (type === "commit") return `Subproject commit ${id}\n`;
+  if (type === "tree") return "[directory in HEAD]\n";
+  return runRequiredCommand(pi, repoRoot, "git", ["cat-file", "blob", id]);
 }
 
 const WORKING_TREE_SYMLINK_CONTENT = "[working tree symlink omitted for safety]\n";
@@ -328,12 +354,8 @@ function inspectWorkingTreePath(repoRoot: string, path: string): WorkingTreeEntr
   let currentPath = repoBase;
   for (let index = 0; index < parts.length; index += 1) {
     currentPath = resolve(currentPath, parts[index]);
-    let stat;
-    try {
-      stat = lstatSync(currentPath);
-    } catch {
-      return { kind: "missing" };
-    }
+    const stat = lstatSync(currentPath, { throwIfNoEntry: false });
+    if (!stat) return { kind: "missing" };
     const isFinal = index === parts.length - 1;
     if (stat.isSymbolicLink()) {
       return isFinal ? { kind: "symlink" } : { kind: "unsafe" };
@@ -352,12 +374,10 @@ function inspectWorkingTreePath(repoRoot: string, path: string): WorkingTreeEntr
 async function getWorkingTreeContent(repoRoot: string, path: string): Promise<string> {
   const entry = inspectWorkingTreePath(repoRoot, path);
   if (entry.kind === "symlink") return WORKING_TREE_SYMLINK_CONTENT;
-  if (entry.kind !== "file") return "";
-  try {
-    return await readFile(entry.absolutePath, "utf8");
-  } catch {
-    return "";
+  if (entry.kind !== "file") {
+    throw new Error(`Cannot read ${path} in the working tree. Refresh the review.`);
   }
+  return readFile(entry.absolutePath, "utf8");
 }
 
 async function getWorkingTreeBytes(repoRoot: string, path: string): Promise<Buffer | null> {
@@ -860,7 +880,7 @@ export async function loadReviewFileContents(
   commitSha: string | null = null,
   branchMergeBaseSha: string | null = null,
 ): Promise<ReviewFileContents> {
-  const emptyBinaryContents: ReviewFileContents = {
+  const emptyContents: ReviewFileContents = {
     originalContent: "",
     modifiedContent: "",
     kind: file.kind,
@@ -878,17 +898,17 @@ export async function loadReviewFileContents(
         ? await loadBinarySideFromWorkingTree(repoRoot, path, file.mimeType)
         : await loadBinarySideFromRevision(pi, repoRoot, "HEAD", path, file.mimeType);
       return {
-        ...emptyBinaryContents,
+        ...emptyContents,
         modifiedExists: modifiedSide.exists,
         modifiedPreviewUrl: modifiedSide.previewUrl,
       };
     }
 
     const comparison = file.gitDiff;
-    if (comparison == null) return emptyBinaryContents;
+    if (comparison == null) return emptyContents;
 
     if (scope === "commits") {
-      if (!commitSha) return emptyBinaryContents;
+      if (!commitSha) return emptyContents;
       if (isWorkingTreeCommitSha(commitSha)) {
         const repositoryHasHead = await hasHead(pi, repoRoot);
         const originalSide = repositoryHasHead
@@ -904,7 +924,7 @@ export async function loadReviewFileContents(
           ? await loadBinarySideFromWorkingTree(repoRoot, comparison.newPath, file.mimeType)
           : { exists: false, previewUrl: null };
         return {
-          ...emptyBinaryContents,
+          ...emptyContents,
           originalExists: originalSide.exists,
           modifiedExists: modifiedSide.exists,
           originalPreviewUrl: originalSide.previewUrl,
@@ -926,7 +946,7 @@ export async function loadReviewFileContents(
         file.mimeType,
       );
       return {
-        ...emptyBinaryContents,
+        ...emptyContents,
         originalExists: originalSide.exists,
         modifiedExists: modifiedSide.exists,
         originalPreviewUrl: originalSide.previewUrl,
@@ -940,7 +960,7 @@ export async function loadReviewFileContents(
         ? await loadBinarySideFromWorkingTree(repoRoot, comparison.newPath, file.mimeType)
         : { exists: false, previewUrl: null };
       return {
-        ...emptyBinaryContents,
+        ...emptyContents,
         originalExists: false,
         modifiedExists: modifiedSide.exists,
         originalPreviewUrl: null,
@@ -958,7 +978,7 @@ export async function loadReviewFileContents(
       ? await loadBinarySideFromWorkingTree(repoRoot, comparison.newPath, file.mimeType)
       : await loadBinarySideFromRevision(pi, repoRoot, "HEAD", comparison.newPath, file.mimeType);
     return {
-      ...emptyBinaryContents,
+      ...emptyContents,
       originalExists: originalSide.exists,
       modifiedExists: modifiedSide.exists,
       originalPreviewUrl: originalSide.previewUrl,
@@ -966,148 +986,51 @@ export async function loadReviewFileContents(
     };
   }
 
+  function textContents(original: string | null, modified: string | null): ReviewFileContents {
+    return {
+      ...emptyContents,
+      originalContent: original ?? "",
+      modifiedContent: modified ?? "",
+      originalExists: original !== null,
+      modifiedExists: modified !== null,
+    };
+  }
+
+  // Git can report a deletion when it cannot traverse a parent directory.
+  if (file.worktreeStatus === "deleted") inspectWorkingTreePath(repoRoot, file.path);
+
   if (scope === "all") {
-    const path = file.path;
-    const workingTreeExists = file.hasWorkingTreeFile ? hasWorkingTreeFile(repoRoot, path) : false;
-    const content = file.hasWorkingTreeFile
-      ? await getWorkingTreeContent(repoRoot, path)
-      : await getRevisionContent(pi, repoRoot, "HEAD", path);
-    const exists = file.hasWorkingTreeFile
-      ? workingTreeExists
-      : content.length > 0 || path.length > 0;
-    return {
-      originalContent: content,
-      modifiedContent: content,
-      kind: file.kind,
-      mimeType: file.mimeType,
-      originalExists: exists,
-      modifiedExists: exists,
-      originalPreviewUrl: null,
-      modifiedPreviewUrl: null,
-    };
+    if (file.hasWorkingTreeFile) {
+      const content = await getWorkingTreeContent(repoRoot, file.path);
+      return textContents(content, content);
+    }
+    if (!branchMergeBaseSha && !(await hasHead(pi, repoRoot))) return emptyContents;
+    const content = await getHeadSnapshot(pi, repoRoot, file.path);
+    return textContents(content, content);
   }
 
-  const comparison = file.gitDiff;
-  if (comparison == null) {
-    return {
-      originalContent: "",
-      modifiedContent: "",
-      kind: file.kind,
-      mimeType: file.mimeType,
-      originalExists: false,
-      modifiedExists: false,
-      originalPreviewUrl: null,
-      modifiedPreviewUrl: null,
-    };
-  }
-
+  if (!file.gitDiff) return emptyContents;
+  const { oldPath, newPath } = file.gitDiff;
+  let base = branchMergeBaseSha;
   if (scope === "commits") {
-    if (!commitSha) {
-      return {
-        originalContent: "",
-        modifiedContent: "",
-        kind: file.kind,
-        mimeType: file.mimeType,
-        originalExists: false,
-        modifiedExists: false,
-        originalPreviewUrl: null,
-        modifiedPreviewUrl: null,
-      };
+    if (!commitSha) return emptyContents;
+    if (!isWorkingTreeCommitSha(commitSha)) {
+      return textContents(
+        oldPath == null ? null : await getRevisionContent(pi, repoRoot, `${commitSha}^`, oldPath),
+        newPath == null ? null : await getRevisionContent(pi, repoRoot, commitSha, newPath),
+      );
     }
-    if (isWorkingTreeCommitSha(commitSha)) {
-      const repositoryHasHead = await hasHead(pi, repoRoot);
-      const originalContent =
-        repositoryHasHead && comparison.oldPath != null
-          ? await getRevisionContent(pi, repoRoot, "HEAD", comparison.oldPath)
-          : "";
-      const modifiedExists =
-        comparison.newPath != null && file.hasWorkingTreeFile
-          ? hasWorkingTreeFile(repoRoot, comparison.newPath)
-          : false;
-      const modifiedContent =
-        comparison.newPath == null
-          ? ""
-          : file.hasWorkingTreeFile
-            ? await getWorkingTreeContent(repoRoot, comparison.newPath)
-            : "";
-      return {
-        originalContent,
-        modifiedContent,
-        kind: file.kind,
-        mimeType: file.mimeType,
-        originalExists: repositoryHasHead && comparison.oldPath != null,
-        modifiedExists,
-        originalPreviewUrl: null,
-        modifiedPreviewUrl: null,
-      };
-    }
-    const originalContent =
-      comparison.oldPath == null
-        ? ""
-        : await getRevisionContent(pi, repoRoot, `${commitSha}^`, comparison.oldPath);
-    const modifiedContent =
-      comparison.newPath == null
-        ? ""
-        : await getRevisionContent(pi, repoRoot, commitSha, comparison.newPath);
-    return {
-      originalContent,
-      modifiedContent,
-      kind: file.kind,
-      mimeType: file.mimeType,
-      originalExists: comparison.oldPath != null,
-      modifiedExists: comparison.newPath != null,
-      originalPreviewUrl: null,
-      modifiedPreviewUrl: null,
-    };
+    base = (await hasHead(pi, repoRoot)) ? "HEAD" : null;
   }
 
-  if (!branchMergeBaseSha) {
-    const modifiedExists =
-      comparison.newPath != null && file.hasWorkingTreeFile
-        ? hasWorkingTreeFile(repoRoot, comparison.newPath)
-        : false;
-    const modifiedContent =
-      comparison.newPath == null
-        ? ""
-        : file.hasWorkingTreeFile
-          ? await getWorkingTreeContent(repoRoot, comparison.newPath)
-          : "";
-    return {
-      originalContent: "",
-      modifiedContent,
-      kind: file.kind,
-      mimeType: file.mimeType,
-      originalExists: false,
-      modifiedExists,
-      originalPreviewUrl: null,
-      modifiedPreviewUrl: null,
-    };
+  const original =
+    base && oldPath != null ? await getRevisionContent(pi, repoRoot, base, oldPath) : null;
+  let modified: string | null = null;
+  if (newPath != null) {
+    if (file.hasWorkingTreeFile) modified = await getWorkingTreeContent(repoRoot, newPath);
+    else if (scope === "branch" && base) modified = await getHeadSnapshot(pi, repoRoot, newPath);
   }
-
-  const originalContent =
-    comparison.oldPath == null
-      ? ""
-      : await getRevisionContent(pi, repoRoot, branchMergeBaseSha, comparison.oldPath);
-  const modifiedExists =
-    comparison.newPath != null && file.hasWorkingTreeFile
-      ? hasWorkingTreeFile(repoRoot, comparison.newPath)
-      : false;
-  const modifiedContent =
-    comparison.newPath == null
-      ? ""
-      : file.hasWorkingTreeFile
-        ? await getWorkingTreeContent(repoRoot, comparison.newPath)
-        : await getRevisionContent(pi, repoRoot, "HEAD", comparison.newPath);
-  return {
-    originalContent,
-    modifiedContent,
-    kind: file.kind,
-    mimeType: file.mimeType,
-    originalExists: comparison.oldPath != null,
-    modifiedExists,
-    originalPreviewUrl: null,
-    modifiedPreviewUrl: null,
-  };
+  return textContents(original, modified);
 }
 
 export const __testing = {
