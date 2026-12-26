@@ -924,6 +924,38 @@ function extractAssistantTextContent(content: unknown): string {
   return textParts.join("\n").trim();
 }
 
+function completedLoopTurn(
+  ctx: ExtensionContext,
+  baselineId: string | undefined,
+  pass: "review" | "fix pass",
+) {
+  const snapshot = getLastAssistantSnapshot(ctx);
+  if (!snapshot || snapshot.id === baselineId) {
+    ctx.ui.notify(`Loop fixing stopped: could not read the ${pass} result.`, "warning");
+    return;
+  }
+
+  if (snapshot.stopReason === "aborted") {
+    ctx.ui.notify(`Loop fixing stopped: ${pass} was aborted.`, "warning");
+    return;
+  }
+
+  if (snapshot.stopReason === "error") {
+    ctx.ui.notify(`Loop fixing stopped: ${pass} failed with an error.`, "error");
+    return;
+  }
+
+  if (snapshot.stopReason === "length") {
+    ctx.ui.notify(
+      `Loop fixing stopped: ${pass} output was truncated (stopReason=length).`,
+      "warning",
+    );
+    return;
+  }
+
+  return snapshot;
+}
+
 function getLastAssistantSnapshot(ctx: ExtensionContext): AssistantSnapshot | null {
   const entries = ctx.sessionManager.getBranch();
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -1104,7 +1136,7 @@ const REVIEW_PRESETS = [
   { value: "commit", label: "Review a commit", description: "" },
   { value: "pullRequest", label: "Review a pull request", description: "(GitHub PR)" },
   { value: "folder", label: "Review a folder (or more)", description: "(snapshot, not diff)" },
-] as const;
+] as const satisfies readonly { value: ReviewTarget["type"]; label: string; description: string }[];
 
 const TOGGLE_LOOP_FIXING_VALUE = "toggleLoopFixing" as const;
 const TOGGLE_CUSTOM_INSTRUCTIONS_VALUE = "toggleCustomInstructions" as const;
@@ -1225,11 +1257,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
   async function showReviewSelector(ctx: ExtensionContext): Promise<ReviewTarget | null> {
     // Determine smart default (but keep the list order stable)
     const smartDefault = await getSmartDefault(ctx);
-    const presetItems: SelectItem[] = REVIEW_PRESETS.map((preset) => ({
-      value: preset.value,
-      label: preset.label,
-      description: preset.description,
-    }));
+    const presetItems: SelectItem[] = [...REVIEW_PRESETS];
     const smartDefaultIndex = presetItems.findIndex((item) => item.value === smartDefault);
 
     while (true) {
@@ -1699,29 +1727,8 @@ export default function reviewExtension(pi: ExtensionAPI) {
 
         await ctx.waitForIdle();
 
-        const reviewSnapshot = getLastAssistantSnapshot(ctx);
-        if (!reviewSnapshot || reviewSnapshot.id === reviewBaselineAssistantId) {
-          ctx.ui.notify("Loop fixing stopped: could not read the review result.", "warning");
-          return;
-        }
-
-        if (reviewSnapshot.stopReason === "aborted") {
-          ctx.ui.notify("Loop fixing stopped: review was aborted.", "warning");
-          return;
-        }
-
-        if (reviewSnapshot.stopReason === "error") {
-          ctx.ui.notify("Loop fixing stopped: review failed with an error.", "error");
-          return;
-        }
-
-        if (reviewSnapshot.stopReason === "length") {
-          ctx.ui.notify(
-            "Loop fixing stopped: review output was truncated (stopReason=length).",
-            "warning",
-          );
-          return;
-        }
+        const reviewSnapshot = completedLoopTurn(ctx, reviewBaselineAssistantId, "review");
+        if (!reviewSnapshot) return;
 
         if (!reviewSnapshot.text) {
           ctx.ui.notify(
@@ -1773,26 +1780,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
 
         await ctx.waitForIdle();
 
-        const fixSnapshot = getLastAssistantSnapshot(ctx);
-        if (!fixSnapshot || fixSnapshot.id === fixBaselineAssistantId) {
-          ctx.ui.notify("Loop fixing stopped: could not read the fix pass result.", "warning");
-          return;
-        }
-        if (fixSnapshot.stopReason === "aborted") {
-          ctx.ui.notify("Loop fixing stopped: fix pass was aborted.", "warning");
-          return;
-        }
-        if (fixSnapshot.stopReason === "error") {
-          ctx.ui.notify("Loop fixing stopped: fix pass failed with an error.", "error");
-          return;
-        }
-        if (fixSnapshot.stopReason === "length") {
-          ctx.ui.notify(
-            "Loop fixing stopped: fix pass output was truncated (stopReason=length).",
-            "warning",
-          );
-          return;
-        }
+        if (!completedLoopTurn(ctx, fixBaselineAssistantId, "fix pass")) return;
       }
 
       ctx.ui.notify(
