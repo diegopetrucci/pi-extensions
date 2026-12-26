@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, relative, resolve, sep } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExecResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type {
   ChangeStatus,
   ReviewCommitInfo,
@@ -51,51 +51,34 @@ function createWorkingTreeCommitInfo(): ReviewCommitInfo {
   };
 }
 
+async function runReviewCommand(
+  pi: ExtensionAPI,
+  cwd: string,
+  command: "git" | "bash",
+  args: string[],
+  label = `${command} ${args.join(" ")}`,
+): Promise<ExecResult> {
+  const result = await pi.exec(command, args, { cwd, timeout: GIT_COMMAND_TIMEOUT_MS });
+  if (result.truncated) {
+    throw new Error(`${label} output was truncated`);
+  }
+  if (result.killed) {
+    throw new Error(`${label} timed out after ${GIT_COMMAND_TIMEOUT_MS / 1000}s`);
+  }
+  return result;
+}
+
 async function runGitAllowFailure(
   pi: ExtensionAPI,
   repoRoot: string,
   args: string[],
 ): Promise<string> {
-  const result = await pi.exec("git", args, { cwd: repoRoot, timeout: GIT_COMMAND_TIMEOUT_MS });
-  if (result.killed) {
-    throw new Error(`git ${args.join(" ")} timed out after ${GIT_COMMAND_TIMEOUT_MS / 1000}s`);
-  }
-  if (result.code !== 0) {
-    return "";
-  }
-  return result.stdout;
-}
-
-async function runBashAllowFailure(
-  pi: ExtensionAPI,
-  repoRoot: string,
-  script: string,
-): Promise<string> {
-  const result = await pi.exec("bash", ["-lc", script], {
-    cwd: repoRoot,
-    timeout: GIT_COMMAND_TIMEOUT_MS,
-  });
-  if (result.killed) {
-    throw new Error(
-      `bash (git working-tree snapshot) timed out after ${GIT_COMMAND_TIMEOUT_MS / 1000}s`,
-    );
-  }
-  if (result.code !== 0) {
-    return "";
-  }
-  return result.stdout;
+  const result = await runReviewCommand(pi, repoRoot, "git", args);
+  return result.code === 0 ? result.stdout : "";
 }
 
 async function getRepoRoot(pi: ExtensionAPI, cwd: string): Promise<string> {
-  const result = await pi.exec("git", ["rev-parse", "--show-toplevel"], {
-    cwd,
-    timeout: GIT_COMMAND_TIMEOUT_MS,
-  });
-  if (result.killed) {
-    throw new Error(
-      `git rev-parse --show-toplevel timed out after ${GIT_COMMAND_TIMEOUT_MS / 1000}s`,
-    );
-  }
+  const result = await runReviewCommand(pi, cwd, "git", ["rev-parse", "--show-toplevel"]);
   if (result.code !== 0) {
     throw new Error("Not inside a git repository.");
   }
@@ -103,19 +86,13 @@ async function getRepoRoot(pi: ExtensionAPI, cwd: string): Promise<string> {
 }
 
 async function hasHead(pi: ExtensionAPI, repoRoot: string): Promise<boolean> {
-  const result = await pi.exec("git", ["rev-parse", "--verify", "HEAD"], {
-    cwd: repoRoot,
-    timeout: GIT_COMMAND_TIMEOUT_MS,
-  });
-  return !result.killed && result.code === 0;
+  const result = await runReviewCommand(pi, repoRoot, "git", ["rev-parse", "--verify", "HEAD"]);
+  return result.code === 0;
 }
 
 async function currentBranch(pi: ExtensionAPI, repoRoot: string): Promise<string> {
-  const result = await pi.exec("git", ["branch", "--show-current"], {
-    cwd: repoRoot,
-    timeout: GIT_COMMAND_TIMEOUT_MS,
-  });
-  return !result.killed && result.code === 0 ? result.stdout.trim() || "HEAD" : "HEAD";
+  const output = await runGitAllowFailure(pi, repoRoot, ["branch", "--show-current"]);
+  return output.trim() || "HEAD";
 }
 
 async function getUpstreamRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
@@ -313,14 +290,7 @@ async function getRevisionContent(
   revision: string,
   path: string,
 ): Promise<string> {
-  const result = await pi.exec("git", ["show", "--end-of-options", `${revision}:${path}`], {
-    cwd: repoRoot,
-    timeout: GIT_COMMAND_TIMEOUT_MS,
-  });
-  if (result.killed || result.code !== 0) {
-    return "";
-  }
-  return result.stdout;
+  return runGitAllowFailure(pi, repoRoot, ["show", "--end-of-options", `${revision}:${path}`]);
 }
 
 const WORKING_TREE_SYMLINK_CONTENT = "[working tree symlink omitted for safety]\n";
@@ -396,12 +366,14 @@ async function getRevisionBytes(
   path: string,
 ): Promise<Buffer | null> {
   const spec = shellQuote(`${revision}:${path}`);
-  const result = await pi.exec(
+  const result = await runReviewCommand(
+    pi,
+    repoRoot,
     "bash",
     ["-lc", `git show --end-of-options ${spec} | base64 | tr -d '\\n'`],
-    { cwd: repoRoot, timeout: GIT_COMMAND_TIMEOUT_MS },
+    `git show ${revision}:${path} (image)`,
   );
-  if (result.killed || result.code !== 0) return null;
+  if (result.code !== 0) return null;
   const encoded = (result.stdout ?? "").trim();
   try {
     return Buffer.from(encoded, "base64");
@@ -514,15 +486,13 @@ async function loadBinarySideFromRevision(
 ): Promise<{ exists: boolean; previewUrl: string | null }> {
   if (path == null) return { exists: false, previewUrl: null };
   if (!mimeType) {
-    const result = await pi.exec(
-      "git",
-      ["cat-file", "-e", "--end-of-options", `${revision}:${path}`],
-      {
-        cwd: repoRoot,
-        timeout: GIT_COMMAND_TIMEOUT_MS,
-      },
-    );
-    return { exists: !result.killed && result.code === 0, previewUrl: null };
+    const result = await runReviewCommand(pi, repoRoot, "git", [
+      "cat-file",
+      "-e",
+      "--end-of-options",
+      `${revision}:${path}`,
+    ]);
+    return { exists: result.code === 0, previewUrl: null };
   }
   const bytes = await getRevisionBytes(pi, repoRoot, revision, path);
   if (bytes == null) return { exists: false, previewUrl: null };
@@ -597,8 +567,14 @@ async function getWorkingTreeSnapshotChanges(
       ? `git diff --cached --find-renames -M --name-status -z ${shellQuote(baseRevision)} --`
       : "git diff --cached --find-renames -M --name-status -z --root --",
   );
-  const output = await runBashAllowFailure(pi, repoRoot, scriptLines.join("\n"));
-  return parseNameStatusZ(output);
+  const result = await runReviewCommand(
+    pi,
+    repoRoot,
+    "bash",
+    ["-lc", scriptLines.join("\n")],
+    "bash (git working-tree snapshot)",
+  );
+  return result.code === 0 ? parseNameStatusZ(result.stdout) : [];
 }
 
 async function getBranchReviewChanges(
@@ -814,13 +790,13 @@ export async function getCommitFiles(
 
   // Compare commits with their first parent so merge commits expose the merge result.
   // Root commits retain the empty-tree comparison used by the previous behavior.
-  const firstParentResult = await pi.exec(
-    "git",
-    ["rev-parse", "--verify", "--end-of-options", `${sha}^1`],
-    { cwd: repoRoot, timeout: GIT_COMMAND_TIMEOUT_MS },
-  );
-  if (firstParentResult.killed) return [];
-  const hasFirstParent = !firstParentResult.killed && firstParentResult.code === 0;
+  const firstParentResult = await runReviewCommand(pi, repoRoot, "git", [
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    `${sha}^1`,
+  ]);
+  const hasFirstParent = firstParentResult.code === 0;
   const gitArgs = hasFirstParent
     ? [
         "diff-tree",
