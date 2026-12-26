@@ -33,3 +33,24 @@ test("each package ships its own exact fleet certification", () => {
     assert.match(read(path.join(pkg.relative, name)).trim(), /^\d+\.\d+\.\d+$/, pkg.name);
   }
 });
+
+test("the lock records current workspace identities, engines and dependency constraints", () => {
+  const lock = JSON.parse(read("package-lock.json"));
+  assert.equal(lock.name, root.name);
+  assert.equal(lock.version, root.version);
+  for (const { umbrella, relative, manifest } of packages) {
+    const entry = lock.packages[umbrella ? "" : relative];
+    assert.ok(entry, relative);
+    for (const key of [
+      "name",
+      "version",
+      "dependencies",
+      "devDependencies",
+      "optionalDependencies",
+      "peerDependencies",
+      "engines",
+    ]) {
+      assert.deepEqual(entry[key], manifest[key], relative + " " + key);
+    }
+  }
+});
