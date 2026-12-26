@@ -976,8 +976,10 @@ function tokenizeArgs(value: string): string[] {
     const char = value[i];
 
     if (quote) {
-      if (char === "\\" && i + 1 < value.length) {
-        current += value[i + 1];
+      // Preserve Windows separators, including the leading pair in UNC paths.
+      const next = value[i + 1];
+      if (char === "\\" && (next === quote || (next === "\\" && current.length > 0))) {
+        current += next;
         i += 1;
         continue;
       }

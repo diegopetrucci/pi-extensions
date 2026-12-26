@@ -405,6 +405,17 @@ test(
   },
 );
 
+test("review preserves quoted Windows paths in folder arguments and the folder picker", () => {
+  const paths = [String.raw`C:\My Project\src`, String.raw`\\server\team docs\notes`];
+  const input = `"${paths[0]}" '${paths[1]}'`;
+  assert.deepEqual(reviewTestApi.parseReviewPaths(input), paths);
+  assert.deepEqual(reviewTestApi.parseArgs(`folder ${input} --extra "check \\"x\\""`), {
+    target: { type: "folder", paths },
+    extraInstruction: 'check "x"',
+  });
+  assert.deepEqual(reviewTestApi.parseReviewPaths(String.raw`"C:\\My Project\\src"`), [paths[0]]);
+});
+
 test(
   "review state and settings helpers keep the latest entries and normalize stored values",
   { concurrency: false },
