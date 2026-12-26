@@ -1,11 +1,11 @@
+import { MAX_NODE_TIMER_DELAY_MS } from "./timer-limits.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const PROVIDER_ID = "openai-codex";
 const JWT_CLAIM_PATH = "https://api.openai.com/auth";
-// Node replaces delays above the signed 32-bit limit with 1 ms.
-export const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
+export { MAX_NODE_TIMER_DELAY_MS };
 
 /**
  * Usage status is deliberately separate from a snapshot. A direct OpenAI

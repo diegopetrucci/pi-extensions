@@ -215,6 +215,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/git-read-policy.ts`,
     }),
   ),
+  ...["permission-gate", "minimal-footer"].map((role) =>
+    Object.freeze({
+      source: "shared/timer-limits/timer-limits.ts",
+      destination: `extensions/${role}/timer-limits.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/is-inside/is-inside.ts",
     destination: "extensions/agent-workflow-audit/is-inside.ts",
