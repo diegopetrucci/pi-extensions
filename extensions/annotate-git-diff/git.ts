@@ -325,9 +325,13 @@ async function getHeadSnapshot(
     "--",
     `:(literal)${path}`,
   ]);
-  const blob = /^[0-7]+ blob ([0-9a-f]+)\t/.exec(entry);
-  if (!blob) return null;
-  return runRequiredCommand(pi, repoRoot, "git", ["cat-file", "blob", blob[1]]);
+  if (!entry) return null;
+  const object = /^[0-7]+ (blob|commit|tree) ([0-9a-f]+)\t/.exec(entry);
+  if (!object) throw new Error(`Unexpected git ls-tree output for ${path}`);
+  const [, type, id] = object;
+  if (type === "commit") return `Subproject commit ${id}\n`;
+  if (type === "tree") return "[directory in HEAD]\n";
+  return runRequiredCommand(pi, repoRoot, "git", ["cat-file", "blob", id]);
 }
 
 const WORKING_TREE_SYMLINK_CONTENT = "[working tree symlink omitted for safety]\n";

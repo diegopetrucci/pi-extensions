@@ -466,6 +466,22 @@ test("All Files distinguishes committed deletions from empty files and local del
   assert.equal(diff.modifiedExists, false);
 });
 
+test("All Files displays a tracked submodule's recorded commit without opening its directory", async (t) => {
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-gitlink-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  git(repoDir, "commit", "--allow-empty", "-m", "base");
+  const sha = git(repoDir, "rev-parse", "HEAD");
+  await mkdir(path.join(repoDir, "vendor"));
+  git(repoDir, "update-index", "--add", "--cacheinfo", `160000,${sha},vendor`);
+  git(repoDir, "commit", "-m", "track submodule");
+
+  const { files } = await getReviewWindowData(pi, repoDir);
+  const snapshot = await loadReviewFileContents(pi, repoDir, files[0], "all");
+  assert.equal(snapshot.modifiedExists, true);
+  assert.equal(snapshot.modifiedContent, `Subproject commit ${sha}\n`);
+});
+
 function denyFileAccess(t, module, method) {
   const mocked = t.mock.method(module, method, () => {
     throw Object.assign(new Error("permission denied"), { code: "EACCES" });
