@@ -931,10 +931,17 @@ function renderReport(data) {
   for (const [, tag, id] of html.matchAll(/<(\w+)[^>]*\sid="([^"]+)"/g))
     elements.set(id, createElement(tag));
   const getElementById = (id) => elements.get(id);
-  getElementById("report-data").textContent = html.match(
-    /<script id="report-data"[^>]*>([\s\S]*?)<\/script>/,
-  )[1];
-  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
+  function scriptBody(openingTag) {
+    const start = html.indexOf(openingTag);
+    assert.notEqual(start, -1, openingTag);
+    const end = html.indexOf("</script>", start);
+    assert.ok(end > start);
+    return html.slice(start + openingTag.length, end);
+  }
+  getElementById("report-data").textContent = scriptBody(
+    '<script id="report-data" type="application/json">',
+  );
+  vm.runInNewContext(scriptBody("<script>"), {
     document: { createElement, getElementById },
   });
   return getElementById;
