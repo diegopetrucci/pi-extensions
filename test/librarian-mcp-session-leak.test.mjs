@@ -346,3 +346,38 @@ test("librarian defers retirement of a workspace still in use at parent shutdown
   assert.equal(existsSync(result.details.workspace), false);
   assert.ok(existsSync(cacheRoot));
 });
+
+for (const cacheEnabled of [false, true]) {
+  test(
+    "librarian streams tree paths without workspace-root files, cache enabled=" + cacheEnabled,
+    async (t) => {
+      const { run, cacheRoot } = await createRunFixture(t, cacheEnabled);
+      let example;
+      const result = await run({
+        prompt({ resourceLoader }) {
+          example = resourceLoader
+            .getSystemPrompt()
+            .split("\n")
+            .find((line) => line.startsWith("- gh api ") && line.includes("/git/trees/"))
+            ?.slice(2);
+        },
+      });
+      assert.equal(result.details.status, "done", result.content[0].text);
+      assert.equal(result.details.cache.mode, cacheEnabled ? "enabled" : "disabled");
+      assert.ok(example, "expected a rendered tree example");
+      assert.doesNotMatch(example, /\s>/);
+      assert.match(example, /--jq '\.tree\[\]\.path'/);
+
+      const { pi, handlers } = createExtensionHarness();
+      const { __test__ } = await import("../extensions/librarian/index.ts");
+      __test__.createLibrarianRuntimeGuardExtension({
+        maxTurns: 5,
+        workspace: result.details.workspace,
+        cacheRoot,
+        cacheEnabled,
+      })(pi);
+      const check = handlers.get("tool_call");
+      assert.equal(await check({ toolName: "bash", input: { command: example } }), undefined);
+    },
+  );
+}
