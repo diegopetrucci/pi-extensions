@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 
 export type GitStatusSnapshot = {
   branch?: string;
+  detached?: boolean;
   staged: number;
   unstaged: number;
   untracked: number;
@@ -99,11 +100,6 @@ function parseBranchAheadBehind(line: string, status: GitStatusSnapshot): void {
   status.behind = Number.parseInt(match[2]!, 10);
 }
 
-function normalizeBranchHead(value: string): string {
-  const branch = value.trim();
-  return branch === "(detached)" ? "detached" : branch;
-}
-
 export function parseGitStatusPorcelainV2(output: string): GitStatusSnapshot {
   const status = createEmptyGitStatus();
 
@@ -112,7 +108,7 @@ export function parseGitStatusPorcelainV2(output: string): GitStatusSnapshot {
     if (!line) continue;
 
     if (line.startsWith(BRANCH_HEAD_PREFIX)) {
-      status.branch = normalizeBranchHead(line.slice(BRANCH_HEAD_PREFIX.length)) || undefined;
+      status.branch = line.slice(BRANCH_HEAD_PREFIX.length).trim() || undefined;
       continue;
     }
 
@@ -134,6 +130,10 @@ export function parseGitStatusPorcelainV2(output: string): GitStatusSnapshot {
     if (line.startsWith("? ")) status.untracked += 1;
   }
 
+  if (status.branch === "(detached)") {
+    status.detached = true;
+    status.branch = "detached";
+  }
   return status;
 }
 
@@ -207,6 +207,7 @@ function gitStatusSnapshotsEqual(
 ): boolean {
   return (
     left?.branch === right?.branch &&
+    left?.detached === right?.detached &&
     left?.staged === right?.staged &&
     left?.unstaged === right?.unstaged &&
     left?.untracked === right?.untracked &&
@@ -395,14 +396,13 @@ export class GitFooterCache {
     const status = result.status;
     this.statusSnapshot = status;
 
-    const branch = typeof status.branch === "string" ? status.branch : undefined;
-    const isValidBranch = !!branch && branch !== "detached";
+    const branch = status.detached ? undefined : status.branch;
     const branchChanged = branch !== this.lastSeenBranch;
 
     if (branchChanged) this.pullRequestSnapshot = undefined;
     this.lastSeenBranch = branch;
 
-    if (!isValidBranch) {
+    if (!branch) {
       this.pullRequestSnapshot = undefined;
       this.emitChangeIfSnapshotsChanged(previousStatusSnapshot, previousPullRequestSnapshot);
       return;

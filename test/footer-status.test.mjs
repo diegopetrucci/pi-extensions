@@ -360,6 +360,7 @@ test("footer status helpers parse porcelain v2 output for git-footer and minimal
 
       assert.deepEqual(testing.parseGitStatusPorcelainV2("# branch.head (detached)\n"), {
         branch: "detached",
+        detached: true,
         staged: 0,
         unstaged: 0,
         untracked: 0,
@@ -543,6 +544,7 @@ test("footer status caches use fake runners and clocks without invoking real git
 
       assert.deepEqual(cache.getStatusSnapshot(), {
         branch: "detached",
+        detached: true,
         staged: 0,
         unstaged: 0,
         untracked: 0,
@@ -559,6 +561,41 @@ test("footer status caches use fake runners and clocks without invoking real git
 
       cache.dispose();
       assert.equal(fakeClock.handles[0].cleared, true);
+    });
+  }
+});
+
+test("footer caches look up a branch named detached and skip Git's detached HEAD marker", async (t) => {
+  for (const { name, testing } of suites) {
+    await t.test(name, async (t) => {
+      const { calls, runner } = createScriptedRunner([
+        {
+          command: "git",
+          result: { stdout: createStatusOutput({ branch: "detached" }), stderr: "", exitCode: 0 },
+        },
+        { command: "gh", result: { stdout: '{"number":17}', stderr: "", exitCode: 0 } },
+        {
+          command: "git",
+          result: { stdout: createStatusOutput({ branch: "(detached)" }), stderr: "", exitCode: 0 },
+        },
+      ]);
+      const cache = new testing.GitFooterCache({
+        cwd: () => "/tmp/footer-status",
+        clock: createFakeClock().clock,
+        runner,
+      });
+      t.after(() => cache.dispose());
+
+      await cache.refresh();
+      assert.equal(cache.getStatusSnapshot().branch, "detached");
+      assert.deepEqual(cache.getPullRequestSnapshot(), { number: 17 });
+      await cache.refresh();
+      assert.equal(cache.getStatusSnapshot().branch, "detached");
+      assert.equal(cache.getPullRequestSnapshot(), undefined);
+      assert.deepEqual(
+        calls.map(({ command }) => command),
+        ["git", "gh", "git"],
+      );
     });
   }
 });
