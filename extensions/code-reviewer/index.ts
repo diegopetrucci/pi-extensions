@@ -310,6 +310,7 @@ for (const [provider, patterns] of Object.entries(PROVIDER_MODEL_PREFERENCES)) {
 const modelPreferences: ModelPreferences = {
   providers: reviewerProviders,
   frontier: FRONTIER_PREFERENCES,
+  rankAllPreferences: true,
   versionSeparators: "dots-dashes-underscores",
 };
 

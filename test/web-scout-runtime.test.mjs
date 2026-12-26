@@ -95,7 +95,7 @@ test("web_search calls Exa statelessly without a key and parses SSE", async () =
   const fetchImpl = mockFetch(() => okResponse("result text"));
   const [search] = createWebScoutCustomTools({ fetchImpl, env: {} });
   const result = await search.execute("id", { query: "q", numResults: 99 });
-  assert.equal(result.content[0].text, "result text");
+  assert.match(result.content[0].text, /^Retrieved at [^\n]+Z\n\nresult text$/);
   const call = fetchImpl.calls[0];
   assert.equal(call.url, "https://mcp.exa.ai/mcp");
   assert.equal(call.init.method, "POST");
@@ -234,4 +234,121 @@ test("package metadata registers web-scout in the collection", async () => {
   assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
   const changelog = await readFile("extensions/web-scout/CHANGELOG.md", "utf8");
   assert.equal(changelog.match(/^## \[(\d+\.\d+\.\d+)\]/m)?.[1], pkg.version);
+});
+
+test("Exa body failures distinguish disconnects, caller aborts, and deadlines from empty responses", async () => {
+  const { callExaTool } = (await loadRuntime()).__test__;
+  const request = (text, opts = {}) =>
+    callExaTool(
+      "web_search_exa",
+      {},
+      {
+        fetchImpl: async (_url, { signal }) => ({
+          status: 200,
+          ok: true,
+          text: () => text(signal),
+        }),
+        apiKey: "test/key",
+        ...opts,
+      },
+    );
+  await assert.rejects(
+    request(async () => {
+      throw new Error("disconnect test/key test%2Fkey");
+    }),
+    /network request failed: disconnect \[redacted\] \[redacted\]/,
+  );
+  const cancel = new AbortController();
+  await assert.rejects(
+    request(
+      async (signal) => {
+        cancel.abort();
+        signal.throwIfAborted();
+      },
+      { signal: cancel.signal },
+    ),
+    { name: "AbortError" },
+  );
+  await assert.rejects(
+    request(
+      async (signal) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        signal.throwIfAborted();
+      },
+      { timeoutMs: 1 },
+    ),
+    /timed out/,
+  );
+  await assert.rejects(
+    request(async () => ""),
+    /empty response/,
+  );
+});
+
+test("Exa selects the matching JSON-RPC response and rejects missing or invalid replies", async () => {
+  const { callExaTool } = (await loadRuntime()).__test__;
+  const request = (body) =>
+    callExaTool("web_search_exa", {}, { fetchImpl: async () => new Response(body) });
+  const reply = { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "answer" }] } };
+  const progress = { jsonrpc: "2.0", method: "notifications/progress" };
+  const other = { ...reply, id: 2 };
+  assert.equal(await request(sse(progress) + sse(reply) + sse(other) + sse(progress)), "answer");
+  assert.equal(await request(JSON.stringify(reply)), "answer");
+  assert.equal(await request(sse({ ...reply, result: { content: [] } })), "(no results)");
+  await assert.rejects(
+    request(
+      sse({ jsonrpc: "2.0", id: 1, error: { message: "unavailable", code: -32100 } }) +
+        sse(progress),
+    ),
+    /Exa error: unavailable/,
+  );
+  for (const malformed of [
+    progress,
+    other,
+    {},
+    null,
+    { ...reply, id: "1" },
+    { ...reply, result: {} },
+    { ...reply, result: { content: [{}] } },
+    { ...reply, error: {} },
+    { ...reply, result: { content: [{ type: "text", text: 5 }] } },
+  ]) {
+    await assert.rejects(request(sse(malformed)), /Exa.*response/);
+  }
+});
+
+test("Exa limits floor and clamp explicit numbers and default only when absent", async () => {
+  const { createWebScoutCustomTools } = (await loadRuntime()).__test__;
+  const fetchImpl = mockFetch(() => okResponse("ok"));
+  const [search, fetchUrl] = createWebScoutCustomTools({ fetchImpl, env: {} });
+  for (const [requested, results, chars] of [
+    [undefined, 5, 6000],
+    [-1, 1, 1],
+    [0, 1, 1],
+    [0.9, 1, 1],
+    [2.5, 2, 2],
+    [99999, 10, 12000],
+  ]) {
+    await search.execute("id", { query: "q", numResults: requested });
+    assert.equal(fetchImpl.calls.at(-1).body.params.arguments.numResults, results);
+    await fetchUrl.execute("id", { url: "https://example.test", maxCharacters: requested });
+    assert.equal(fetchImpl.calls.at(-1).body.params.arguments.maxCharacters, chars);
+  }
+});
+
+test("each web tool includes a host UTC timestamp from completed retrieval", async (t) => {
+  const { createWebScoutCustomTools, buildSystemPrompt } = (await loadRuntime()).__test__;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-03-16T23:59:58Z") });
+  const fetchImpl = mockFetch(() => {
+    t.mock.timers.tick(1000);
+    return okResponse("content");
+  });
+  const [search, fetchUrl] = createWebScoutCustomTools({ fetchImpl, env: {} });
+  const first = await search.execute("1", { query: "q" });
+  const second = await fetchUrl.execute("2", { url: "https://example.test" });
+  assert.equal(first.content[0].text, "Retrieved at 2026-03-16T23:59:59.000Z\n\ncontent");
+  assert.equal(second.content[0].text, "Retrieved at 2026-03-17T00:00:00.000Z\n\ncontent");
+  const prompt = buildSystemPrompt({ cwd: "/x", maxTurns: 8, maxRunSeconds: 480 });
+  assert.match(prompt, /URL, UTC retrieval timestamp,/);
+  assert.match(prompt, /Retrieved at/);
 });

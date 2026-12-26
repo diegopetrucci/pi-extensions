@@ -45,12 +45,33 @@ if (!lock.lockfileVersion || lock.lockfileVersion < 2 || !lock.packages) {
 const packages = lock.packages;
 const mismatches = [];
 const missing = [];
+const invalidLinks = [];
 let checkedInstalled = 0;
 let checkedLocalPackages = 0;
+let checkedLinks = 0;
 let skippedOptionalMissing = 0;
 
 for (const [lockPackagePath, packageInfo] of Object.entries(packages)) {
-  if (packageInfo.link) continue;
+  if (packageInfo.link) {
+    const installed = path.join(root, lockPackagePath);
+    const link = fs.lstatSync(installed, { throwIfNoEntry: false });
+    if (!link && isOptionalPackage(packageInfo)) {
+      skippedOptionalMissing += 1;
+      continue;
+    }
+    const target = packageInfo.resolved;
+    if (
+      !link?.isSymbolicLink() ||
+      typeof target !== "string" ||
+      !target ||
+      !fs.existsSync(installed) ||
+      !fs.existsSync(path.resolve(root, target)) ||
+      fs.realpathSync(installed) !== fs.realpathSync(path.resolve(root, target))
+    ) {
+      invalidLinks.push({ name: packageNameFromLockPath(lockPackagePath), target });
+    } else checkedLinks += 1;
+    continue;
+  }
   if (!packageInfo.version) continue;
 
   const packageJsonPath = packageJsonPathFromLockPath(lockPackagePath);
@@ -76,12 +97,15 @@ for (const [lockPackagePath, packageInfo] of Object.entries(packages)) {
   }
 }
 
-if (missing.length || mismatches.length) {
+if (missing.length || mismatches.length || invalidLinks.length) {
   console.error(
     "Package state does not match package-lock.json. Run `npm ci` or refresh package-lock.json, then rerun this check.\n",
   );
   for (const item of missing) {
     console.error(`missing: ${item.name} expected ${item.expected}`);
+  }
+  for (const item of invalidLinks) {
+    console.error(`missing or invalid workspace link: ${item.name} expected ${item.target}`);
   }
   for (const item of mismatches) {
     console.error(`mismatch: ${item.name} package.json ${item.actual}, lockfile ${item.expected}`);
@@ -90,7 +114,7 @@ if (missing.length || mismatches.length) {
 }
 
 console.log(
-  `Package state matches package-lock.json (${checkedInstalled} installed packages and ${checkedLocalPackages} local package entries checked${
+  `Package state matches package-lock.json (${checkedInstalled} installed packages, ${checkedLinks} workspace links and ${checkedLocalPackages} local package entries checked${
     skippedOptionalMissing ? `, ${skippedOptionalMissing} optional packages not installed` : ""
   }).`,
 );
