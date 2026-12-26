@@ -38,7 +38,7 @@ import {
   getMarkdownTheme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 const MAX_COMMENTS = 50;
 const MAX_TURNS = 8;
@@ -103,21 +103,7 @@ type TriageDetails = {
   error?: string;
 };
 
-type NormalizedComment = {
-  index: number;
-  id?: string;
-  body: string;
-  path?: string;
-  line?: number;
-  startLine?: number;
-  side?: string;
-  diffHunk?: string;
-  author?: string;
-  url?: string;
-  createdAt?: string;
-  context?: string;
-  metadata?: Record<string, unknown>;
-};
+type NormalizedComment = Static<typeof CommentSchema> & { index: number };
 
 type NormalizedInput = {
   comments: NormalizedComment[];
