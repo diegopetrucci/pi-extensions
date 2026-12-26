@@ -128,17 +128,28 @@ test("contrarian commands report status, offer completions, persist preferences 
     "clear",
   ]);
   assert.deepEqual(completionValues(contrarianCommand.getArgumentCompletions("thi")), ["thinking"]);
+  const levels = contrarianCommand.getArgumentCompletions("thinking ");
+  assert.ok(levels.some(({ label, value }) => label === "medium" && value === "thinking medium"));
   assert.deepEqual(completionValues(contrarianCommand.getArgumentCompletions("thinking m")), [
-    "minimal",
-    "medium",
-    "max",
+    "thinking minimal",
+    "thinking medium",
+    "thinking max",
   ]);
   assert.deepEqual(completionValues(contrarianCommand.getArgumentCompletions("thinking max")), [
-    "max",
+    "thinking max",
   ]);
-  assert.deepEqual(completionValues(contrarianCommand.getArgumentCompletions("clear t")), [
-    "thinking",
+  assert.deepEqual(completionValues(contrarianCommand.getArgumentCompletions("clear ")), [
+    "clear all",
+    "clear model",
+    "clear thinking",
   ]);
+  assert.deepEqual(completionValues(contrarianCommand.getArgumentCompletions("  CLEAR  t")), [
+    "clear thinking",
+  ]);
+  assert.deepEqual(completionValues(contrarianCommand.getArgumentCompletions("model ")), [
+    "model auto",
+  ]);
+  assert.deepEqual(completionValues(contrarianCommand.getArgumentCompletions("thinking low ")), []);
 
   await contrarianCommand.handler("status", ctx);
   assert.match(

@@ -903,26 +903,23 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
     description:
       "Configure Contrarian default model and thinking level for future contrarian tool calls",
     getArgumentCompletions: (prefix) => {
-      const parts = prefix.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const first = parts[0] ?? "";
-      if (parts.length <= 1) {
-        const commands = ["status", "model", "thinking", "clear"];
-        const matches = commands.filter((command) => command.startsWith(first));
-        return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
-      }
-      if (parts[0] === "thinking") {
-        const query = parts[1] ?? "";
-        const values = ["auto", ...THINKING_LEVELS];
-        const matches = values.filter((value) => value.startsWith(query));
-        return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
-      }
-      if (parts[0] === "clear") {
-        const query = parts[1] ?? "";
-        const values = ["all", "model", "thinking"];
-        const matches = values.filter((value) => value.startsWith(query));
-        return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
-      }
-      return null;
+      // Pi replaces the entire argument prefix, including the action and trailing space.
+      const [action, query, extra] = prefix.trimStart().toLowerCase().split(/\s+/);
+      if (extra !== undefined) return null;
+      let values: readonly string[];
+      if (query === undefined) values = ["status", "model", "thinking", "clear"];
+      else if (action === "thinking") values = ["auto", ...THINKING_LEVELS];
+      else if (action === "clear") values = ["all", "model", "thinking"];
+      else if (action === "model") values = ["auto"];
+      else return null;
+
+      const matches = values.filter((value) => value.startsWith(query ?? action));
+      return matches.length > 0
+        ? matches.map((label) => ({
+            label,
+            value: query === undefined ? label : `${action} ${label}`,
+          }))
+        : null;
     },
     handler: async (args, ctx) => {
       if (preferenceError) return notifyCommand(ctx, preferenceError, "error");

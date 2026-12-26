@@ -1403,21 +1403,23 @@ export default function librarianExtension(pi: ExtensionAPI) {
   pi.registerCommand("librarian-config", {
     description: "Configure Librarian subagent model and thinking defaults",
     getArgumentCompletions: (prefix) => {
-      const parts = prefix.trim().split(/\s+/).filter(Boolean);
-      if (parts.length <= 1) {
-        const commands = ["status", "model", "thinking", "clear"];
-        const query = parts[0]?.toLowerCase() ?? "";
-        return commands
-          .filter((command) => command.startsWith(query))
-          .map((value) => ({ value, label: value }));
-      }
-      if (parts[0]?.toLowerCase() === "thinking") {
-        const query = parts[1]?.toLowerCase() ?? "";
-        return [...THINKING_LEVELS, "auto"]
-          .filter((level) => level.startsWith(query))
-          .map((value) => ({ value, label: value }));
-      }
-      return null;
+      // Pi replaces the entire argument prefix, including the action and trailing space.
+      const [action, query, extra] = prefix.trimStart().toLowerCase().split(/\s+/);
+      if (extra !== undefined) return null;
+      let values: readonly string[];
+      if (query === undefined) values = ["status", "model", "thinking", "clear"];
+      else if (action === "thinking") values = [...THINKING_LEVELS, "auto"];
+      else if (action === "clear") values = ["all", "model", "thinking"];
+      else if (action === "model") values = ["auto"];
+      else return null;
+
+      const matches = values.filter((value) => value.startsWith(query ?? action));
+      return matches.length > 0
+        ? matches.map((label) => ({
+            label,
+            value: query === undefined ? label : `${action} ${label}`,
+          }))
+        : null;
     },
     handler: async (args, ctx) => {
       const tokens = args.trim().split(/\s+/).filter(Boolean);
