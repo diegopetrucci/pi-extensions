@@ -170,6 +170,7 @@ export default function (pi: ExtensionAPI) {
         case "add": {
           if (!params.text) {
             return {
+              isError: true,
               content: [{ type: "text", text: "Error: text required for add" }],
               details: {
                 action: "add",
@@ -190,6 +191,7 @@ export default function (pi: ExtensionAPI) {
         case "toggle": {
           if (params.id === undefined) {
             return {
+              isError: true,
               content: [{ type: "text", text: "Error: id required for toggle" }],
               details: {
                 action: "toggle",
@@ -203,6 +205,7 @@ export default function (pi: ExtensionAPI) {
           const todo = todos.find((t) => t.id === targetId);
           if (!todo) {
             return {
+              isError: true,
               content: [{ type: "text", text: `Todo #${targetId} not found` }],
               details: {
                 action: "toggle",
@@ -237,6 +240,7 @@ export default function (pi: ExtensionAPI) {
 
         default:
           return {
+            isError: true,
             content: [{ type: "text", text: `Unknown action: ${params.action}` }],
             details: {
               action: "list",
