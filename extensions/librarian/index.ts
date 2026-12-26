@@ -44,7 +44,7 @@ import {
   createMcpSubagentFactories,
   isMcpCompatibleVersion,
 } from "./subagent-mcp.ts";
-import { createEmptyUsage, addUsage } from "./child-usage.ts";
+import { createEmptyUsage, addSessionEventUsage } from "./child-usage.ts";
 
 import type {
   ExtensionAPI,
@@ -1083,21 +1083,6 @@ function buildUserPrompt(
   cache: CacheDetails,
 ): string {
   return `Task: locate and cite exact GitHub code locations that answer the query.\n\nQuery: ${query}\nRepository filters: ${repos.length ? repos.join(", ") : "(none)"}\nOwner filters: ${owners.length ? owners.join(", ") : "(none)"}\nMax search results per gh search call: ${maxSearchResults}\nLocal checkout cache: ${cache.mode === "enabled" ? `enabled at ${cache.root}` : "disabled"}\nCache decision: ${cache.decisionReason}\n\nRespond directly with concise, citation-heavy findings. Always pass --limit ${maxSearchResults} to gh search code unless a narrower command is clearly better.`;
-}
-
-function addAssistantMessageUsage(total: Usage, message: unknown): void {
-  const assistant = message as AssistantLikeMessage;
-  if (assistant?.role !== "assistant" || !assistant.usage || typeof assistant.usage !== "object")
-    return;
-  addUsage(total, assistant.usage as Usage);
-}
-
-function addSessionEventUsage(total: Usage, event: unknown): void {
-  const sessionEvent = event as { type?: string; message?: unknown; result?: { usage?: Usage } };
-  if (sessionEvent?.type === "message_end")
-    return void addAssistantMessageUsage(total, sessionEvent.message);
-  if (sessionEvent?.type === "compaction_end" && sessionEvent.result?.usage)
-    addUsage(total, sessionEvent.result.usage);
 }
 
 function inspectFinalAssistant(messages: unknown[]):

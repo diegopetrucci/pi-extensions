@@ -50,3 +50,19 @@ export function addUsage(total: Usage, usage: Usage): void {
   if (allProviderBilled) total.cost.totalFromProvider = true;
   else delete total.cost.totalFromProvider;
 }
+
+// Only assistant completions and compactions are parent tool spend.
+// The workflow audit records cache warm events separately via appendUsage.
+export function addAssistantMessageUsage(total: Usage, message: unknown): void {
+  const assistant = message as { role?: unknown; usage?: unknown };
+  if (assistant?.role !== "assistant" || !assistant.usage || typeof assistant.usage !== "object")
+    return;
+  addUsage(total, assistant.usage as Usage);
+}
+export function addSessionEventUsage(total: Usage, event: unknown): void {
+  const sessionEvent = event as { type?: string; message?: unknown; result?: { usage?: Usage } };
+  if (sessionEvent?.type === "message_end")
+    return void addAssistantMessageUsage(total, sessionEvent.message);
+  if (sessionEvent?.type === "compaction_end" && sessionEvent.result?.usage)
+    addUsage(total, sessionEvent.result.usage);
+}
