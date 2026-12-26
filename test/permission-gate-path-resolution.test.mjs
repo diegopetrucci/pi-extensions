@@ -480,7 +480,7 @@ test("permission-gate SDK integration: allowed edit reaches file via SDK tool", 
 // Union of as-written (Pi 1.11) and legacy (Pi <=1.10) resolutions
 // ---------------------------------------------------------------------------
 
-async function decide(toolName, p, cwd) {
+async function decide(toolName, p, cwd, select) {
   const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
   const { pi, handlers } = createPi();
   permissionGate(pi);
@@ -488,10 +488,54 @@ async function decide(toolName, p, cwd) {
     toolName === "write"
       ? { path: p, content: "x" }
       : { path: p, edits: [{ oldText: "a", newText: "b" }] };
-  return handlers.get("tool_call")({ toolName, input }, { hasUI: false, cwd });
+  return handlers.get("tool_call")(
+    { toolName, input },
+    { hasUI: !!select, cwd, ui: select && { select } },
+  );
 }
 
 for (const toolName of ["write", "edit"]) {
+  test(`permission-gate: ${toolName} shows the literal request and protected legacy spelling`, async () => {
+    const cwd = path.resolve("project");
+    for (const raw of ["@.env", "@.git/config", "@folder/.env"]) {
+      let prompt;
+      const decision = await decide(toolName, raw, cwd, async (text) => {
+        prompt = text;
+        return "No";
+      });
+      assert.equal(decision?.block, true);
+      assert.ok(prompt.includes(`  ${raw} `), prompt);
+      const legacy = path.resolve(cwd, raw.slice(1));
+      assert.match(prompt, /legacy Pi resolves to/);
+      assert.ok(prompt.includes(legacy) || prompt.includes(JSON.stringify(legacy)), prompt);
+      const blocked = await decide(toolName, raw, cwd);
+      assert.ok(blocked.reason.includes(raw));
+    }
+
+    let ordinary;
+    assert.equal(
+      await decide(toolName, ".env", cwd, async (text) => {
+        ordinary = text;
+        return "Yes";
+      }),
+      undefined,
+    );
+    assert.match(ordinary, /  \.env\n/);
+    assert.doesNotMatch(ordinary, /legacy/);
+  });
+
+  test(`permission-gate: ${toolName} escapes controls in requested and resolved paths`, async () => {
+    const raw = "@dir\n\x1b[0m/.env";
+    let prompt;
+    await decide(toolName, raw, path.resolve("project"), async (text) => {
+      prompt = text;
+      return "No";
+    });
+    assert.ok(prompt.includes(JSON.stringify(raw)), prompt);
+    assert.doesNotMatch(prompt, /dir\n|\x1b/);
+    assert.doesNotMatch((await decide(toolName, raw, path.resolve("project"))).reason, /[\n\x1b]/);
+  });
+
   for (const p of [
     "@.env",
     "@.git/config",
