@@ -818,6 +818,27 @@ for (const [name, busy] of [
   );
 }
 
+const TRUNCATED_RESULT = {
+  stdout: "partial",
+  stderr: "",
+  code: 143,
+  killed: true,
+  truncated: true,
+};
+
+test("review reports a truncated repository check and stops before PR lookup", async () => {
+  reviewTestApi.resetReviewRuntimeState();
+  const harness = createReviewHarness({ execImpl: async () => TRUNCATED_RESULT });
+  const context = createReviewCommandContext();
+  await harness.reviewHandler("pr 123", context.ctx);
+
+  assert.deepEqual(context.notifications, [
+    { message: "git rev-parse exceeded its output limit", level: "error" },
+  ]);
+  assert.equal(harness.execCalls.length, 1);
+  assert.deepEqual(harness.sentUserMessages, []);
+});
+
 test("review reports a timed-out repository check", { concurrency: false }, async () => {
   reviewTestApi.resetReviewRuntimeState();
   const harness = createReviewHarness({
@@ -838,6 +859,28 @@ test("review reports a timed-out repository check", { concurrency: false }, asyn
 });
 
 for (const { name, command, args, result, message } of [
+  {
+    name: "truncated status check",
+    command: "git",
+    args: ["status", "--porcelain"],
+    result: { ...TRUNCATED_RESULT, stdout: "?? file" },
+    message:
+      "Cannot checkout PR: uncommitted-changes check failed (git status exceeded its output limit).",
+  },
+  {
+    name: "truncated PR lookup",
+    command: "gh",
+    args: ["pr", "view", "123", "--json", "baseRefName,title,headRefName"],
+    result: TRUNCATED_RESULT,
+    message: "gh pr view exceeded its output limit while fetching PR #123.",
+  },
+  {
+    name: "truncated PR checkout",
+    command: "gh",
+    args: ["pr", "checkout", "123"],
+    result: TRUNCATED_RESULT,
+    message: "gh pr checkout exceeded its output limit. Check the working tree before retrying.",
+  },
   {
     name: "timed-out status check",
     command: "git",
@@ -991,6 +1034,11 @@ for (const [name, result, error] of [
   ["another host", { code: 0, stdout: "https://git.example.com/acme/tools" }, /git\.example\.com/],
   ["an empty lookup", { code: 0, stdout: "\n" }, /could not verify/i],
   ["a failed lookup", { code: 1, stdout: "https://github.com/acme/tools" }, /could not verify/i],
+  [
+    "a truncated lookup",
+    { ...TRUNCATED_RESULT, stdout: "https://github.com/acme/tools" },
+    /gh repo view exceeded its output limit/i,
+  ],
   [
     "a timed-out lookup",
     { code: 0, killed: true, stdout: "https://github.com/acme/tools" },
@@ -1835,6 +1883,7 @@ const isBranchList = (args) => args[0] === "branch" && args[1] === "--format=%(r
 const isLog = (args) => args[0] === "log";
 
 for (const [label, result, phrase] of [
+  ["was truncated", TRUNCATED_RESULT, "exceeded its output limit"],
   ["timed out", { stdout: "", stderr: "", code: 0, killed: true }, "timed out"],
   ["failed", { stdout: "", stderr: "boom", code: 128 }, "failed"],
 ]) {

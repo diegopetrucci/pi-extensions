@@ -9,6 +9,7 @@
  */
 
 import type {
+  ExecResult,
   ExtensionAPI,
   ExtensionContext,
   ExtensionCommandContext,
@@ -567,15 +568,23 @@ async function getMergeBase(pi: ExtensionAPI, branch: string): Promise<string | 
   }
 }
 
-type GitListFailure = "timedOut" | "failed";
+type CommandInterruption = "exceeded its output limit" | "timed out";
+type GitReadFailure = CommandInterruption | "failed";
 
-async function listLocalBranches(pi: ExtensionAPI): Promise<string[] | GitListFailure> {
-  const { stdout, code, killed } = await pi.exec("git", ["branch", "--format=%(refname:short)"], {
+function commandInterruption(result: ExecResult): CommandInterruption | undefined {
+  // Pi sets killed for both output limits and timeouts.
+  if (result.truncated) return "exceeded its output limit";
+  if (result.killed) return "timed out";
+}
+
+async function listLocalBranches(pi: ExtensionAPI): Promise<string[] | GitReadFailure> {
+  const result = await pi.exec("git", ["branch", "--format=%(refname:short)"], {
     timeout: GIT_GH_COMMAND_TIMEOUT_MS,
   });
-  if (killed) return "timedOut";
-  if (code !== 0) return "failed";
-  return stdout
+  const interruption = commandInterruption(result);
+  if (interruption) return interruption;
+  if (result.code !== 0) return "failed";
+  return result.stdout
     .trim()
     .split("\n")
     .filter((b) => b.trim());
@@ -589,13 +598,13 @@ async function getLocalBranches(pi: ExtensionAPI): Promise<string[]> {
 async function getRecentCommits(
   pi: ExtensionAPI,
   limit: number = 10,
-): Promise<Array<{ sha: string; title: string }> | GitListFailure> {
-  const { stdout, stderr, code, killed } = await pi.exec(
-    "git",
-    ["log", `--oneline`, `-n`, `${limit}`],
-    { timeout: GIT_GH_COMMAND_TIMEOUT_MS },
-  );
-  if (killed) return "timedOut";
+): Promise<Array<{ sha: string; title: string }> | GitReadFailure> {
+  const result = await pi.exec("git", ["log", `--oneline`, `-n`, `${limit}`], {
+    timeout: GIT_GH_COMMAND_TIMEOUT_MS,
+  });
+  const interruption = commandInterruption(result);
+  if (interruption) return interruption;
+  const { stdout, stderr, code } = result;
   // A repository with no commits yet exits non-zero; that is an empty list, not a failure.
   if (code !== 0 && /does not have any commits yet/i.test(stderr ?? "")) return [];
   if (code !== 0) return "failed";
@@ -610,33 +619,29 @@ async function getRecentCommits(
     });
 }
 
-async function hasUncommittedChanges(
+async function readGitStatus(
   pi: ExtensionAPI,
-): Promise<"dirty" | "clean" | "timedOut" | "failed"> {
-  const { stdout, code, killed } = await pi.exec("git", ["status", "--porcelain"], {
+): Promise<{ stdout: string } | { error: GitReadFailure }> {
+  const result = await pi.exec("git", ["status", "--porcelain"], {
     timeout: GIT_GH_COMMAND_TIMEOUT_MS,
   });
-  if (killed) return "timedOut";
-  if (code !== 0) return "failed";
-  return stdout.trim().length > 0 ? "dirty" : "clean";
+  const interruption = commandInterruption(result);
+  if (interruption || result.code !== 0) return { error: interruption ?? "failed" };
+  return { stdout: result.stdout };
 }
 
 // Tracked staged/unstaged changes block branch switches. Untracked files (??) do not.
 async function hasPendingChanges(pi: ExtensionAPI, ctx: ExtensionContext): Promise<boolean | null> {
-  const { stdout, code, killed } = await pi.exec("git", ["status", "--porcelain"], {
-    timeout: GIT_GH_COMMAND_TIMEOUT_MS,
-  });
-  if (killed || code !== 0) {
+  const status = await readGitStatus(pi);
+  if ("error" in status) {
     ctx.ui.notify(
-      killed
-        ? "Cannot checkout PR: uncommitted-changes check failed (git status timed out)."
-        : "Cannot checkout PR: uncommitted-changes check failed (git status failed).",
+      `Cannot checkout PR: uncommitted-changes check failed (git status ${status.error}).`,
       "error",
     );
     return null;
   }
 
-  const lines = stdout
+  const lines = status.stdout
     .trim()
     .split("\n")
     .filter((line) => line.trim());
@@ -659,18 +664,19 @@ function parsePrReference(ref: string): { prNumber: number; repoUrl?: string } |
 async function getPrInfo(
   pi: ExtensionAPI,
   prRef: string,
-): Promise<{ baseBranch: string; title: string; headBranch: string } | null | "timedOut"> {
-  const { stdout, code, killed } = await pi.exec(
+): Promise<{ baseBranch: string; title: string; headBranch: string } | null | CommandInterruption> {
+  const result = await pi.exec(
     "gh",
     ["pr", "view", prRef, "--json", "baseRefName,title,headRefName"],
     { timeout: GIT_GH_COMMAND_TIMEOUT_MS },
   );
 
-  if (killed) return "timedOut";
-  if (code !== 0) return null;
+  const interruption = commandInterruption(result);
+  if (interruption) return interruption;
+  if (result.code !== 0) return null;
 
   try {
-    const data = JSON.parse(stdout);
+    const data = JSON.parse(result.stdout);
     return {
       baseBranch: data.baseRefName,
       title: data.title,
@@ -695,15 +701,16 @@ async function checkoutPullRequest(
   const { prNumber, repoUrl } = parsed;
   let prRef = String(prNumber);
   if (repoUrl) {
-    const { stdout, code, killed } = await pi.exec(
-      "gh",
-      ["repo", "view", "--json", "url", "--jq", ".url"],
-      { timeout: GIT_GH_COMMAND_TIMEOUT_MS },
-    );
-    const currentRepo = stdout.trim();
-    if (killed || code !== 0 || !currentRepo) {
+    const result = await pi.exec("gh", ["repo", "view", "--json", "url", "--jq", ".url"], {
+      timeout: GIT_GH_COMMAND_TIMEOUT_MS,
+    });
+    const interruption = commandInterruption(result);
+    const currentRepo = result.stdout.trim();
+    if (interruption || result.code !== 0 || !currentRepo) {
       ctx.ui.notify(
-        killed ? "gh repo view timed out." : "Could not verify the current repository with gh.",
+        interruption
+          ? `gh repo view ${interruption}.`
+          : "Could not verify the current repository with gh.",
         "error",
       );
       return null;
@@ -720,8 +727,8 @@ async function checkoutPullRequest(
 
   ctx.ui.notify(`Fetching PR #${prNumber} info...`, "info");
   const prInfo = await getPrInfo(pi, prRef);
-  if (prInfo === "timedOut") {
-    ctx.ui.notify(`gh pr view timed out while fetching PR #${prNumber}.`, "error");
+  if (typeof prInfo === "string") {
+    ctx.ui.notify(`gh pr view ${prInfo} while fetching PR #${prNumber}.`, "error");
     return null;
   }
   if (!prInfo) {
@@ -743,9 +750,20 @@ async function checkoutPullRequest(
   }
 
   ctx.ui.notify(`Checking out PR #${prNumber}...`, "info");
-  const { stdout, stderr, code, killed } = await pi.exec("gh", ["pr", "checkout", prRef], {
-    timeout: PR_CHECKOUT_TIMEOUT_MS,
-  });
+  const { stdout, stderr, code, killed, truncated } = await pi.exec(
+    "gh",
+    ["pr", "checkout", prRef],
+    {
+      timeout: PR_CHECKOUT_TIMEOUT_MS,
+    },
+  );
+  if (truncated) {
+    ctx.ui.notify(
+      "gh pr checkout exceeded its output limit. Check the working tree before retrying.",
+      "error",
+    );
+    return null;
+  }
   if (killed) {
     ctx.ui.notify("gh pr checkout timed out; check the working tree before retrying.", "error");
     return null;
@@ -1192,15 +1210,15 @@ export default function reviewExtension(pi: ExtensionAPI) {
   async function getSmartDefault(
     ctx: ExtensionContext,
   ): Promise<"uncommitted" | "baseBranch" | "commit"> {
-    const status = await hasUncommittedChanges(pi);
-    if (status === "timedOut" || status === "failed") {
+    const status = await readGitStatus(pi);
+    if ("error" in status) {
       ctx.ui.notify(
-        `Could not check for uncommitted changes (git status ${status === "timedOut" ? "timed out" : "failed"}); defaulting to uncommitted review.`,
+        `Could not check for uncommitted changes (git status ${status.error}); defaulting to uncommitted review.`,
         "warning",
       );
       return "uncommitted";
     }
-    if (status === "dirty") {
+    if (status.stdout.trim()) {
       return "uncommitted";
     }
 
@@ -1462,7 +1480,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
   async function showBranchSelector(ctx: ExtensionContext): Promise<ReviewTarget | null> {
     const branches = await listLocalBranches(pi);
     if (typeof branches === "string") {
-      ctx.ui.notify(`git branch ${branches === "timedOut" ? "timed out" : "failed"}`, "error");
+      ctx.ui.notify(`git branch ${branches}`, "error");
       return null;
     }
     const currentBranch = await getCurrentBranch(pi);
@@ -1509,7 +1527,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
   async function showCommitSelector(ctx: ExtensionContext): Promise<ReviewTarget | null> {
     const commits = await getRecentCommits(pi, 20);
     if (typeof commits === "string") {
-      ctx.ui.notify(`git log ${commits === "timedOut" ? "timed out" : "failed"}`, "error");
+      ctx.ui.notify(`git log ${commits}`, "error");
       return null;
     }
 
@@ -1822,11 +1840,15 @@ export default function reviewExtension(pi: ExtensionAPI) {
         return;
       }
 
-      const { code, killed } = await pi.exec("git", ["rev-parse", "--git-dir"], {
+      const repoCheck = await pi.exec("git", ["rev-parse", "--git-dir"], {
         timeout: GIT_GH_COMMAND_TIMEOUT_MS,
       });
-      if (killed || code !== 0) {
-        ctx.ui.notify(killed ? "git rev-parse timed out" : "Not a git repository", "error");
+      const interruption = commandInterruption(repoCheck);
+      if (interruption || repoCheck.code !== 0) {
+        ctx.ui.notify(
+          interruption ? `git rev-parse ${interruption}` : "Not a git repository",
+          "error",
+        );
         return;
       }
 
