@@ -190,7 +190,8 @@ function tokenizeShellWords(command: string): ShellToken[] {
   let escaping = false;
 
   const flushCurrent = () => {
-    if (!current) return;
+    // An empty quoted word still occupies an argument and closes the quote.
+    if (!current && !currentQuote) return;
     tokens.push({ text: current, quote: currentQuote });
     current = "";
     currentQuote = undefined;

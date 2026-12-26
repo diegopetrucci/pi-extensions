@@ -1265,6 +1265,41 @@ test("permission-gate preserves benign quoted display text while still catching 
   });
 });
 
+test("permission-gate preserves empty quoted arguments and following command boundaries", async () => {
+  const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
+  const { pi, handlers } = createPi();
+  permissionGate(pi);
+  const decide = handlers.get("tool_call");
+  const prompts = [];
+  const ui = {
+    async select(prompt) {
+      prompts.push(prompt);
+      return "No";
+    },
+  };
+
+  for (const command of [
+    "printf ''; rm -rf",
+    'printf "" && rm -rf',
+    "printf ''\nrm -rf",
+    "xargs -E '' rm -rf",
+  ]) {
+    const event = { toolName: "bash", input: { command } };
+    assert.equal((await decide(event, { hasUI: false }))?.block, true, command);
+    assert.deepEqual(await decide(event, { hasUI: true, ui }), {
+      block: true,
+      reason: "Blocked by user",
+    });
+    assert.ok(prompts.pop()?.includes(command));
+  }
+
+  for (const command of ["printf ''; printf ok", 'printf "" && echo "rm -rf"']) {
+    const event = { toolName: "bash", input: { command } };
+    assert.equal(await decide(event, { hasUI: true, ui }), undefined, command);
+  }
+  assert.equal(prompts.length, 0);
+});
+
 test("permission-gate distinguishes safe and dangerous command boundaries", async () => {
   const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
   let prompted = false;
