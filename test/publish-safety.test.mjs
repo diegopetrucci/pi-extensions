@@ -6,7 +6,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import ts from "typescript";
-import { CHANGELOG_FILE_NAME } from "../scripts/changelog.mjs";
+import { CHANGELOG_FILE_NAME, changelogEnabled } from "../scripts/changelog.mjs";
 import { getWorkspacePackageDefs, repoRoot } from "./workspace-package-helpers.mjs";
 
 let packagePackCache;
@@ -405,11 +405,7 @@ test("npm pack output includes CHANGELOG.md for each enabled package", () => {
   for (const packageDef of publishablePackages) {
     const manifest = readManifest(packageDef);
     const { files } = getPackSummary(manifest.name);
-    assert.equal(
-      files.has(CHANGELOG_FILE_NAME),
-      manifest.files?.includes(CHANGELOG_FILE_NAME) ?? false,
-      manifest.name,
-    );
+    assert.equal(files.has(CHANGELOG_FILE_NAME), changelogEnabled(manifest), manifest.name);
   }
 });
 

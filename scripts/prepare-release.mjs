@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   CHANGELOG_FILE_NAME,
+  changelogEnabled,
   CHANGELOG_PLACEHOLDER_BULLET,
   formatChangelogHeading,
   parseChangelogEntries,
@@ -267,10 +268,6 @@ async function restoreSnapshots(snapshots) {
   }
 }
 
-function changelogEnabled(pkg) {
-  return Array.isArray(pkg.manifest.files) && pkg.manifest.files.includes(CHANGELOG_FILE_NAME);
-}
-
 /** Returns the new changelog content, or null when the target heading already exists. */
 function scaffoldChangelog(content, filePath, version, date) {
   const core = version;
@@ -390,7 +387,7 @@ export async function prepareRelease({
   const date = new Date(now).toISOString().slice(0, 10);
   const changelogPlans = new Map();
   for (const pkg of selected) {
-    if (!changelogEnabled(pkg)) {
+    if (!changelogEnabled(pkg.manifest)) {
       changelogPlans.set(pkg.name, {
         action: "skip",
         filePath: null,

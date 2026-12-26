@@ -38,3 +38,7 @@ export function formatChangelogHeading(version, date) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`Invalid date (YYYY-MM-DD): ${date}`);
   return `## [${version}] - ${date}`;
 }
+
+export function changelogEnabled(manifest) {
+  return Array.isArray(manifest.files) && manifest.files.includes(CHANGELOG_FILE_NAME);
+}
