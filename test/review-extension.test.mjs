@@ -276,7 +276,7 @@ test(
       "## Findings",
       "- [P3] docs/readme.md:12 Tweak copy",
       "",
-      "Verdict: correct",
+      "**Verdict:** needs attention",
     ].join("\n");
 
     const messageUsingVerdictFallback = [
@@ -316,6 +316,30 @@ test(
     assert.equal(reviewTestApi.hasBlockingReviewFindings(priorityLegendText), false);
   },
 );
+
+test("review verdicts respect Markdown labels and matching code fences", () => {
+  const { hasNeedsAttentionVerdict } = reviewTestApi;
+  assert.equal(hasNeedsAttentionVerdict("- **Overall verdict**: needs attention"), true);
+  assert.equal(hasNeedsAttentionVerdict("## **Verdict:** correct or needs attention"), false);
+  assert.equal(hasNeedsAttentionVerdict("**Verdict:**\n- needs attention"), true);
+  assert.equal(hasNeedsAttentionVerdict("```inline```\n## Verdict: needs attention"), true);
+  assert.equal(hasNeedsAttentionVerdict("~~~text\nVerdict: needs attention\n~~~"), false);
+  assert.equal(hasNeedsAttentionVerdict("1. ~~~md\n   Verdict: needs attention\n   ~~~"), false);
+  assert.equal(
+    hasNeedsAttentionVerdict("````md\n```\nVerdict: needs attention\n````\nVerdict: correct"),
+    false,
+  );
+});
+
+test("review keeps star bullets as findings even when the title starts with Verdict", () => {
+  const text = "## Findings\n* Verdict handling is broken [P1]\n**Verdict:** correct";
+  assert.equal(reviewTestApi.hasBlockingReviewFindings(text), true);
+});
+
+test("a tagged heading starting with Findings is itself a finding", () => {
+  const text = "### Findings parser drops blockers [P1]\nVerdict: correct";
+  assert.equal(reviewTestApi.hasBlockingReviewFindings(text), true);
+});
 
 test(
   "review parses PR references strictly from numbers and GitHub pull request URLs",
@@ -1575,6 +1599,48 @@ const ORIGIN_BRANCH = [
     message: { role: "assistant", content: [], text: "old" },
   },
 ];
+
+for (const [name, text, shouldFix] of [
+  ["recognizes an inline heading verdict", "## Verdict: needs attention", true],
+  ["recognizes a bold verdict label", "**Verdict:** needs attention", true],
+  ["ignores a fenced verdict", "```md\nVerdict: needs attention\n```\nVerdict: correct", false],
+  [
+    "ignores a fenced findings section",
+    "```md\n## Findings\n- [P1] Example only\n```\n## Findings\n- None\nVerdict: correct",
+    false,
+  ],
+  [
+    "finds a real blocker after fenced section headings",
+    "```md\n## Findings\nNone\n## Verdict\ncorrect\n```\n## Findings\n- [P1] a.ts:1 Bug\nVerdict: correct",
+    true,
+  ],
+  [
+    "keeps findings after a fence inside a list item",
+    "- ```md\n  example\n  ```\n## Findings\n- [P1] a.ts:1 Bug\nVerdict: correct",
+    true,
+  ],
+  [
+    "keeps findings after bold prose beginning with a section name",
+    "## Findings\n- [P3] Wording\n  **Constraints are described incorrectly.**\n- [P1] Crash\nVerdict: needs attention",
+    true,
+  ],
+  [
+    "treats a tagged Verdict heading as a finding",
+    "## Findings\n### Verdict handling [P1]\nVerdict: correct",
+    true,
+  ],
+]) {
+  test(`loop fixing ${name}`, { concurrency: false }, async () => {
+    const session = await runLoopScenario({
+      initialBranch: ORIGIN_BRANCH,
+      replies: [{ text }, { text: "fixed" }, { text: CLEAN_REVIEW_TEXT }],
+    });
+
+    assert.equal(session.sent.length, shouldFix ? 3 : 1);
+    if (shouldFix) assert.match(session.sent[1], /implement the review findings/i);
+    assert.match(session.notifications.at(-1).message, /Loop fixing complete/);
+  });
+}
 
 for (const [name, initialBranch] of [
   ["a pending prompt preflight", ORIGIN_BRANCH],
