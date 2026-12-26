@@ -196,6 +196,19 @@ test("a fully HTML-commented Contributors section does not count; visible one do
   assert.deepEqual(checkContributors(map, doc(SECTION)), []);
 });
 
+test("fenced examples cannot supply contributor headings, bullets or section boundaries", () => {
+  const map = new Map([["alice", ["PR #1"]]]);
+  for (const fence of ["```", "~~~~"]) {
+    const example = `  ${fence}md\n${SECTION}## Packages\n<!--\n  ${fence}${fence[0]}\n`;
+    assert.match(checkContributors(map, doc(example))[0], /Missing/);
+    assert.deepEqual(checkContributors(new Map(), doc(example)), []);
+    assert.match(checkContributors(map, doc(`## Contributors\n\n${example}`))[0], /@alice/);
+    const visible = SECTION.replace("## Contributors\n", `## Contributors\n${example}`);
+    assert.deepEqual(checkContributors(map, doc(visible)), []);
+    assert.match(checkContributors(map, doc(`${fence}md\n${SECTION}`))[0], /Missing/);
+  }
+});
+
 test("literal comment markers in code do not hide a visible Contributors section", () => {
   const map = new Map([["alice", []]]);
   const inline = `Fixed handling of \`<!--\`.\n\n${SECTION}## Packages\n`;
