@@ -199,8 +199,6 @@ type CacheMissAnalysisState = {
   previous?: CacheMissPrev;
   assistantTurnIndex: number;
   events: CacheMissEvent[];
-  totalMissedTokens: number;
-  totalMissedCost: number;
 };
 
 type CacheMissAnalyzer = {
@@ -665,8 +663,6 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
   const state: CacheMissAnalysisState = {
     assistantTurnIndex: 0,
     events: [],
-    totalMissedTokens: 0,
-    totalMissedCost: 0,
   };
 
   function requestSnapshot(message: CacheMissMessage, timestamp: string, usage: UsageTotals) {
@@ -679,7 +675,7 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
       model: requestedModel,
       modelKey: JSON.stringify([provider, requestedModel]),
       timestamp: Number.isFinite(ms) ? ms : 0,
-      promptTokens: usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens,
+      promptTokens: usage.inputTokens + cacheTokenCount(usage),
     };
   }
 
@@ -742,8 +738,6 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
             missedTokens,
             missedCost,
           });
-          state.totalMissedTokens += missedTokens;
-          state.totalMissedCost += missedCost;
         }
       }
 
@@ -762,8 +756,8 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
         .sort((a, b) => b.missedTokens - a.missedTokens)
         .slice(0, 10);
       return {
-        missedTokens: state.totalMissedTokens,
-        missedCost: state.totalMissedCost,
+        missedTokens: state.events.reduce((sum, event) => sum + event.missedTokens, 0),
+        missedCost: state.events.reduce((sum, event) => sum + event.missedCost, 0),
         missCount: state.events.length,
         worst: worstMisses,
       };
@@ -1070,3 +1064,7 @@ export { addUsage };
  * Exported for use by sibling modules.
  */
 export { normalizeUsage };
+
+export function cacheTokenCount(usage: UsageTotals): number {
+  return usage.cacheReadTokens + usage.cacheWriteTokens;
+}
