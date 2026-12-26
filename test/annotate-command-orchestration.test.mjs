@@ -647,9 +647,10 @@ async function loadClipboardReview(t) {
     path.join(repoRoot, "extensions/annotate-git-diff/web/index.html"),
     "utf8",
   );
-  const bridge = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find((match) =>
-    match[1].includes("clipboard-write"),
-  )[1];
+  const bridge = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)].find(([, source]) =>
+    source.includes("clipboard-write"),
+  );
+  assert.ok(bridge, "Missing clipboard script in the review template");
   class Textarea extends EventTarget {
     value = "keep this review";
     selectionStart = 5;
@@ -670,7 +671,7 @@ async function loadClipboardReview(t) {
     Event,
     navigator: {},
   });
-  vm.runInContext(bridge, ui.context);
+  vm.runInContext(bridge[1], ui.context);
   function press(key = "x") {
     const index = ui.sentPayloads.length;
     const event = new Event("keydown", { cancelable: true });
