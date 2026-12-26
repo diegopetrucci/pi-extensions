@@ -312,6 +312,15 @@ test("gnosis includes install guidance when the CLI reports the binary is missin
   const installHintPattern = new RegExp(INSTALL_HINT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const cases = [
     {
+      name: "Pi returned spawn failure",
+      execImpl() {
+        return { stdout: "", stderr: "spawn gn ENOENT", code: 1 };
+      },
+      assertError(error) {
+        assert.match(error.message, installHintPattern);
+      },
+    },
+    {
       name: "command not found",
       execImpl() {
         return {
@@ -440,4 +449,35 @@ test("gnosis reports truncation metadata for long output", async () => {
     args: ["topics"],
     truncated: true,
   });
+});
+
+test("gnosis lookup failures can quote error phrases without implying a missing CLI", async () => {
+  const gnosisExtension = await loadExtension("extensions/gnosis/index.ts");
+  for (const target of [
+    "ENOENT",
+    "command not found",
+    "not recognized as an internal or external command",
+    "gn: not found",
+    "spawn gn ENOENT",
+  ]) {
+    const { pi, tools } = createExtensionHarness({
+      async execImpl() {
+        return { stdout: "", stderr: "no such topic: " + target, code: 1 };
+      },
+    });
+    gnosisExtension(pi);
+    await assert.rejects(
+      () =>
+        tools
+          .get("gnosis")
+          .execute("show", { action: "show", target }, undefined, undefined, { cwd: "/repo" }),
+      (error) => {
+        assert.equal(
+          error.message,
+          "gnosis show failed with exit code 1.\n\nno such topic: " + target,
+        );
+        return true;
+      },
+    );
+  }
 });
