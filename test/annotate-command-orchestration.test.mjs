@@ -975,6 +975,89 @@ for (const stage of ["frame", "timer"]) {
   });
 }
 
+test("added files restore both scroll axes independently of the diff and All Files panes", async (t) => {
+  const { diff, single, ready, elements, context, state } = await loadMonacoReview(t);
+  const files = vm.runInContext("reviewData.files", context);
+  const [base] = files;
+  const added = {
+    ...base,
+    id: "added",
+    path: "new.txt",
+    gitDiff: { status: "added", displayPath: "new.txt" },
+  };
+  files.push(added);
+  for (const scope of ["branch", "all"]) {
+    for (const file of files)
+      state.fileContents[scope + ":" + file.id] = {
+        kind: "text",
+        originalContent: "old",
+        modifiedContent: "new",
+      };
+  }
+  function scrollable(pane) {
+    return Object.assign(pane, {
+      top: 0,
+      left: 0,
+      getScrollTop() {
+        return this.top;
+      },
+      getScrollLeft() {
+        return this.left;
+      },
+      setScrollTop(value) {
+        this.top = value;
+      },
+      setScrollLeft(value) {
+        this.left = value;
+      },
+      setModel() {
+        this.top = 0;
+        this.left = 0;
+      },
+    });
+  }
+  const modified = scrollable(diff.getModifiedEditor());
+  scrollable(single);
+  let onSizeChange;
+  single.onDidContentSizeChange = (listener) => {
+    onSizeChange = listener;
+    return {
+      dispose() {
+        onSizeChange = undefined;
+      },
+    };
+  };
+  single.setScrollLeft = (value) => {
+    single.left = single.measured ? value : 0;
+  };
+  state.wrapLines = false;
+  diff.setModel = () => modified.setModel();
+  const pick = (index) =>
+    elements
+      .get("file-tree")
+      .children.filter((row) => row.dataset.selected != null)
+      [index].click();
+  vm.runInContext("renderTree()", context);
+  ready();
+  modified.top = 406;
+  modified.left = 81;
+  pick(1);
+  assert.equal(state.activeFileId, "added");
+  single.top = 712;
+  single.left = 104;
+  pick(0);
+  assert.deepEqual([modified.top, modified.left], [406, 81]);
+  pick(1);
+  t.mock.timers.tick(100);
+  single.measured = true;
+  onSizeChange?.({ contentWidthChanged: true });
+  assert.deepEqual([single.top, single.left], [712, 104]);
+  assert.equal(onSizeChange, undefined);
+  elements.get("scope-all-button").click();
+  pick(1);
+  assert.deepEqual([modified.top, modified.left], [0, 0]);
+});
+
 async function loadClipboardReview(t) {
   const ui = await loadMonacoReview(t);
   ui.ready();

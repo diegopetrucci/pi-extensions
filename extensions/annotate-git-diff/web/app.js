@@ -100,6 +100,7 @@ let originalModel = null;
 let modifiedModel = null;
 let singleModel = null;
 let mountVersion = 0;
+let pendingSingleScroll = null;
 let pendingDiffReveal = null;
 let originalDecorations = [];
 let modifiedDecorations = [];
@@ -676,10 +677,18 @@ function scrollKey(scope, fileId, commitSha = null) {
 }
 
 function saveCurrentScrollPosition() {
-  if (!diffEditor || !state.activeFileId) return;
+  if (!diffEditor || !state.activeFileId || activeFileUsesBinaryPreview()) return;
+  const key = scrollKey(state.currentScope, state.activeFileId);
+  if (activeFileUsesSingleEditor()) {
+    state.scrollPositions[key] = {
+      singleTop: singleEditor.getScrollTop(),
+      singleLeft: singleEditor.getScrollLeft(),
+    };
+    return;
+  }
   const originalEditor = diffEditor.getOriginalEditor();
   const modifiedEditor = diffEditor.getModifiedEditor();
-  state.scrollPositions[scrollKey(state.currentScope, state.activeFileId)] = {
+  state.scrollPositions[key] = {
     originalTop: originalEditor.getScrollTop(),
     originalLeft: originalEditor.getScrollLeft(),
     modifiedTop: modifiedEditor.getScrollTop(),
@@ -687,10 +696,31 @@ function saveCurrentScrollPosition() {
   };
 }
 
+function cancelSingleScroll() {
+  pendingSingleScroll?.dispose();
+  pendingSingleScroll = null;
+}
+
 function restoreFileScrollPosition() {
   if (!diffEditor || !state.activeFileId) return;
   const scrollState = state.scrollPositions[scrollKey(state.currentScope, state.activeFileId)];
   if (!scrollState) return;
+  if (activeFileUsesSingleEditor()) {
+    if (scrollState.singleTop != null) {
+      singleEditor.setScrollTop(scrollState.singleTop);
+      singleEditor.setScrollLeft(scrollState.singleLeft);
+      // Monaco measures long lines asynchronously and clamps early horizontal scrolls.
+      if (!state.wrapLines && singleEditor.getScrollLeft() < scrollState.singleLeft) {
+        pendingSingleScroll = singleEditor.onDidContentSizeChange(({ contentWidthChanged }) => {
+          if (!contentWidthChanged) return;
+          cancelSingleScroll();
+          singleEditor.setScrollLeft(scrollState.singleLeft);
+        });
+      }
+    }
+    return;
+  }
+  if (scrollState.singleTop != null) return;
   const originalEditor = diffEditor.getOriginalEditor();
   const modifiedEditor = diffEditor.getModifiedEditor();
   originalEditor.setScrollTop(scrollState.originalTop);
@@ -1783,6 +1813,7 @@ function revealEditorNow() {
 function mountFile(options = {}) {
   if (!diffEditor || !singleEditor || !monacoApi) return;
   const version = ++mountVersion;
+  cancelSingleScroll();
   cancelPendingReveal();
   const file = activeFile();
   if (!file) {
@@ -1860,6 +1891,7 @@ function mountFile(options = {}) {
       requestAnimationFrame(() => {
         if (version !== mountVersion) return;
         layoutEditor();
+        if (options.restoreFileScroll) restoreFileScrollPosition();
         revealEditorNow();
       });
     });
@@ -2224,6 +2256,7 @@ function resolveMonacoWorkerPath(vsBaseUrl, label) {
 
 function disposeFailedMonacoSetup() {
   mountVersion++;
+  cancelSingleScroll();
   cancelPendingReveal();
   editorResizeObserver?.disconnect();
   editorResizeObserver = null;
@@ -2503,6 +2536,7 @@ toggleUnchangedButton.addEventListener("click", () => {
 });
 
 toggleWrapButton.addEventListener("click", () => {
+  cancelSingleScroll();
   state.wrapLines = !state.wrapLines;
   applyEditorOptions();
   updateToggleButtons();
