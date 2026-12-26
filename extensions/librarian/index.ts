@@ -359,6 +359,14 @@ function isCleanupLockLeaseExpired(owner: CleanupLockOwner | undefined, now = Da
   return Math.max(0, now - acquiredAt) > CLEANUP_LOCK_MAX_LEASE_MS;
 }
 
+// A fresh heartbeat protects a partially written lock. For a known owner the
+// absolute lease bounds both process liveness and heartbeat freshness.
+function canReclaimCleanupLock(owner: CleanupLockOwner | undefined, mtimeMs: number, now: number) {
+  const stale = now - mtimeMs > CLEANUP_LOCK_STALE_MS;
+  if (!owner) return stale;
+  return isCleanupLockLeaseExpired(owner, now) || (stale && !isRecordedOwnerAlive(owner));
+}
+
 function isRecordedOwnerAlive(owner: CleanupLockOwner | undefined): boolean {
   if (!owner || owner.hostname !== os.hostname()) return false;
   try {
@@ -399,6 +407,8 @@ async function cleanupLockOwnershipError(
   lock: CleanupLock,
   stage: string,
 ): Promise<string | undefined> {
+  if (isCleanupLockLeaseExpired(lock.owner))
+    return `cleanup lock lease expired before ${stage}; stopping cleanup.`;
   const currentIdentity = await getCleanupLockPathIdentity(lock.path);
   if (currentIdentity && sameFileIdentity(lock.identity, currentIdentity)) return undefined;
   return `cleanup lock ownership lost before ${stage}; stopping cleanup.`;
@@ -449,14 +459,7 @@ async function tryAcquireCleanupLock(root: string): Promise<CleanupLock | undefi
       const stat = await existing.stat();
       const recordedOwner = parseCleanupLockOwner(await existing.readFile("utf8"));
       const now = Date.now();
-      const ageMs = Math.max(0, now - stat.mtimeMs);
-      if (!recordedOwner) {
-        if (ageMs <= CLEANUP_LOCK_STALE_MS) return undefined;
-      } else {
-        const leaseExpired = isCleanupLockLeaseExpired(recordedOwner, now);
-        if (isRecordedOwnerAlive(recordedOwner) && !leaseExpired) return undefined;
-        if (!leaseExpired && ageMs <= CLEANUP_LOCK_STALE_MS) return undefined;
-      }
+      if (!canReclaimCleanupLock(recordedOwner, stat.mtimeMs, now)) return undefined;
 
       // Only one contender may move this inode. Otherwise an older contender
       // can move a newly acquired lock and briefly admit a third cache user.
