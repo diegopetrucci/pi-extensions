@@ -198,6 +198,10 @@ export default function gnosisExtension(pi: ExtensionAPI) {
       }
 
       const output = formatOutput(result.stdout ?? "", result.stderr ?? "");
+      if (result.truncated)
+        throw new Error(
+          `gnosis ${params.action} exceeded the process output limit.\n\n${output.text}`,
+        );
       if (result.killed)
         throw new Error(`gnosis ${params.action} timed out or was cancelled.\n\n${output.text}`);
       if (result.code !== 0) {

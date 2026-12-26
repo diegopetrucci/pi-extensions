@@ -481,3 +481,24 @@ test("gnosis lookup failures can quote error phrases without implying a missing 
     );
   }
 });
+
+test("gnosis identifies Pi's process output cap before the resulting kill", async () => {
+  const { pi, tools } = createExtensionHarness({
+    async execImpl() {
+      return { stdout: "partial data", stderr: "", truncated: true, killed: true, code: 143 };
+    },
+  });
+  (await loadExtension("extensions/gnosis/index.ts"))(pi);
+  await assert.rejects(
+    () =>
+      tools
+        .get("gnosis")
+        .execute("limit", { action: "topics" }, undefined, undefined, { cwd: "/repo" }),
+    (error) => {
+      assert.match(error.message, /output limit/);
+      assert.match(error.message, /partial data/);
+      assert.doesNotMatch(error.message, /timed out|cancelled/);
+      return true;
+    },
+  );
+});
