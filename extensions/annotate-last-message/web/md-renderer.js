@@ -188,18 +188,11 @@
     return { codeText: null, end: contentStart };
   }
 
-  /**
-   * Find the closing position of an emphasis/strikethrough marker.
-   * Skips over backslash escapes and inline code spans.
-   * For single-char markers (star or underscore) the closer must be an
-   * isolated run of exactly 1; for 2- or 3-char markers the run must be
-   * exactly that length. Returns -1 if not found.
-   *
-   * When checkIntraword is true (used for underscore-based delimiters),
-   * a candidate closing run that is flanked by alphanumerics on both sides
-   * is skipped — CommonMark's intraword-underscore rule.
-   */
-  function findEmphasisCloser(text, marker, from, checkIntraword = false) {
+  function isIntraword(text, start, end) {
+    return /[a-zA-Z0-9]/.test(text[start - 1] ?? "") && /[a-zA-Z0-9]/.test(text[end] ?? "");
+  }
+
+  function findEmphasisCloser(text, marker, from) {
     const mLen = marker.length;
     const mChar = marker[0];
     let j = from;
@@ -225,20 +218,9 @@
         let runLen = 0;
         while (j + runLen < text.length && text[j + runLen] === mChar) runLen++;
 
-        if (runLen === mLen) {
-          if (checkIntraword) {
-            // Underscore-based closing delimiter flanked by alphanumerics
-            // on both sides is intraword and cannot close emphasis.
-            const charBefore = j > 0 ? text[j - 1] : "";
-            const charAfter = j + mLen < text.length ? text[j + mLen] : "";
-            if (/[a-zA-Z0-9]/.test(charBefore) && /[a-zA-Z0-9]/.test(charAfter)) {
-              j += runLen;
-              continue;
-            }
-          }
+        if (runLen === mLen && !(mChar === "_" && isIntraword(text, j, j + runLen))) {
           return j;
         }
-        // Wrong run length — skip the whole run and keep scanning.
         j += runLen;
         continue;
       }
@@ -277,6 +259,18 @@
     let i = 0;
     let buf = "";
     let bracketMatches = null;
+    const closers = new Map();
+
+    // Openers advance monotonically. Reuse each search until we pass its
+    // result, including when a marker has no possible closer left.
+    function nextCloser(marker, from) {
+      let close = closers.get(marker);
+      if (close === undefined || (close !== -1 && close < from)) {
+        close = findEmphasisCloser(text, marker, from);
+        closers.set(marker, close);
+      }
+      return close;
+    }
 
     // Match raw brackets once per parse call; suffix rescans make runs quadratic.
     function getBracketMatches() {
@@ -344,62 +338,29 @@
         continue;
       }
 
-      // Bold+italic: ***text*** or ___text___
-      if (
-        (ch === "*" && text[i + 1] === "*" && text[i + 2] === "*") ||
-        (ch === "_" && text[i + 1] === "_" && text[i + 2] === "_")
-      ) {
-        // Underscore-based opening: skip if flanked by alphanumerics
-        // on both sides (CommonMark intraword-underscore rule).
-        if (ch === "_") {
-          const charBefore = i > 0 ? text[i - 1] : "";
-          const charAfter = i + 3 < text.length ? text[i + 3] : "";
-          if (/[a-zA-Z0-9]/.test(charBefore) && /[a-zA-Z0-9]/.test(charAfter)) {
-            buf += ch.repeat(3);
-            i += 3;
-            continue;
-          }
-        }
-        const marker = ch.repeat(3);
-        const closeIdx = findEmphasisCloser(text, marker, i + 3, ch === "_");
-        if (closeIdx !== -1) {
-          const inner = text.slice(i + 3, closeIdx);
-          if (inner.length > 0 && inner[0] !== " " && inner[inner.length - 1] !== " ") {
-            flush();
-            tokens.push({ type: "boldItalic", children: parseInlineSpans(inner) });
-            i = closeIdx + 3;
-            continue;
-          }
-        }
-      }
+      if (ch === "*" || ch === "_") {
+        let end = i + 1;
+        while (text[end] === ch) end++;
+        // Only a suffix of up to three markers can open emphasis.
+        for (let width = Math.min(3, end - i); width > 0; width--) {
+          const start = end - width;
+          if (ch === "_" && isIntraword(text, start, end)) break;
+          const marker = ch.repeat(width);
+          const close = nextCloser(marker, end);
+          if (close <= end || text[end] === " " || text[close - 1] === " ") continue;
 
-      // Bold: **text** or __text__
-      if (
-        (ch === "*" && text[i + 1] === "*" && text[i + 2] !== "*") ||
-        (ch === "_" && text[i + 1] === "_" && text[i + 2] !== "_")
-      ) {
-        // Underscore-based opening: skip if flanked by alphanumerics
-        // on both sides (CommonMark intraword-underscore rule).
-        if (ch === "_") {
-          const charBefore = i > 0 ? text[i - 1] : "";
-          const charAfter = i + 2 < text.length ? text[i + 2] : "";
-          if (/[a-zA-Z0-9]/.test(charBefore) && /[a-zA-Z0-9]/.test(charAfter)) {
-            buf += ch.repeat(2);
-            i += 2;
-            continue;
-          }
+          buf += text.slice(i, start);
+          flush();
+          const type = width === 3 ? "boldItalic" : width === 2 ? "bold" : "italic";
+          tokens.push({ type, children: parseInlineSpans(text.slice(end, close)) });
+          i = close + width;
+          break;
         }
-        const marker = ch.repeat(2);
-        const closeIdx = findEmphasisCloser(text, marker, i + 2, ch === "_");
-        if (closeIdx !== -1) {
-          const inner = text.slice(i + 2, closeIdx);
-          if (inner.length > 0 && inner[0] !== " " && inner[inner.length - 1] !== " ") {
-            flush();
-            tokens.push({ type: "bold", children: parseInlineSpans(inner) });
-            i = closeIdx + 2;
-            continue;
-          }
+        if (i < end) {
+          buf += text.slice(i, end);
+          i = end;
         }
+        continue;
       }
 
       // Strikethrough: ~~text~~
@@ -411,31 +372,6 @@
             flush();
             tokens.push({ type: "strikethrough", children: parseInlineSpans(inner) });
             i = closeIdx + 2;
-            continue;
-          }
-        }
-      }
-
-      // Italic: *text* or _text_  (single marker, not start of ** or ***)
-      if ((ch === "*" && text[i + 1] !== "*") || (ch === "_" && text[i + 1] !== "_")) {
-        // Underscore-based opening: skip if flanked by alphanumerics
-        // on both sides (CommonMark intraword-underscore rule).
-        if (ch === "_") {
-          const charBefore = i > 0 ? text[i - 1] : "";
-          const charAfter = i + 1 < text.length ? text[i + 1] : "";
-          if (/[a-zA-Z0-9]/.test(charBefore) && /[a-zA-Z0-9]/.test(charAfter)) {
-            buf += ch;
-            i += 1;
-            continue;
-          }
-        }
-        const closeIdx = findEmphasisCloser(text, ch, i + 1, ch === "_");
-        if (closeIdx !== -1) {
-          const inner = text.slice(i + 1, closeIdx);
-          if (inner.length > 0 && inner[0] !== " " && inner[inner.length - 1] !== " ") {
-            flush();
-            tokens.push({ type: "italic", children: parseInlineSpans(inner) });
-            i = closeIdx + 1;
             continue;
           }
         }

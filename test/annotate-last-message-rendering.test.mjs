@@ -166,9 +166,29 @@ test("unmatched backtick runs stay literal and later independent code spans stil
   ]);
 });
 
+test("emphasis after literal markers keeps valid suffixes and respects word boundaries", () => {
+  const { tokenizeLine } = loadRenderer();
+  for (const mark of ["*", "_"]) {
+    assert.deepEqual(jsonValue(tokenizeLine("x " + mark.repeat(4) + "bold" + mark.repeat(2))), [
+      { type: "text", text: "x " + mark.repeat(2) },
+      { type: "bold", children: [{ type: "text", text: "bold" }] },
+    ]);
+  }
+  assert.deepEqual(jsonValue(tokenizeLine("foo_bar_baz ___a___ *b* *c*")), [
+    { type: "text", text: "foo_bar_baz " },
+    { type: "boldItalic", children: [{ type: "text", text: "a" }] },
+    { type: "text", text: " " },
+    { type: "italic", children: [{ type: "text", text: "b" }] },
+    { type: "text", text: " " },
+    { type: "italic", children: [{ type: "text", text: "c" }] },
+  ]);
+});
+
 test("large delimiter runs preserve literal tokens within a generous bound", () => {
   const { tokenizeLine } = loadRenderer();
   const cases = [
+    { name: "unmatched asterisks", text: "x " + "*".repeat(80_000) },
+    { name: "unmatched underscores", text: "x " + "_".repeat(80_000) },
     { name: "unmatched backticks", text: "x " + "`".repeat(80_000) },
     { name: "unmatched brackets", text: "[".repeat(80_000) },
     {
