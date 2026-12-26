@@ -1515,7 +1515,8 @@ async function runAudit(
   ctx: ExtensionCommandContext,
   options: { focus?: string; planOnly: boolean; initialGitStatus?: string },
 ): Promise<{ report: string; details: AuditDetails }> {
-  if (!ctx.model)
+  const model = ctx.model;
+  if (!model)
     throw new Error("/agent-workflow-audit needs an active model, but ctx.model is unavailable.");
 
   const cwd = path.resolve(ctx.cwd);
@@ -1540,10 +1541,9 @@ async function runAudit(
   let abortListenerAdded = false;
   let escArmedAt: number | undefined;
   let unsubscribeTerminalInput: (() => void) | undefined;
-  const usageRecorder = createUsageRecorder({
-    provider: ctx.model?.provider,
-    model: ctx.model?.id,
-  });
+  // The parent can switch models or expire while this child is still running.
+  const usageFallback = { provider: model.provider, model: model.id };
+  const usageRecorder = createUsageRecorder(usageFallback);
 
   const emit = () => updateAuditUi(ctx, details, lastContent);
   // Once the outcome is set, late child events only feed the usage recorder.
@@ -1682,7 +1682,7 @@ async function runAudit(
           resourceLoader,
           settingsManager: isolatedSettingsManager,
           sessionManager: SessionManager.inMemory(cwd),
-          model: ctx.model,
+          model,
           thinkingLevel: pi.getThinkingLevel(),
           tools,
         }),
@@ -1845,16 +1845,7 @@ async function runAudit(
     if (deferDispose) {
       const deferredSession = session;
       const deferredUnsubscribe = unsubscribe;
-      // Snapshot before any await: ctx getters throw once the parent session is replaced.
-      let fallbackProvider: string | undefined;
-      let fallbackModel: string | undefined;
-      try {
-        fallbackProvider = ctx.model?.provider;
-        fallbackModel = ctx.model?.id;
-      } catch {
-        // Stale ctx: fall back to unknown model identity.
-      }
-      const late = createUsageRecorder({ provider: fallbackProvider, model: fallbackModel });
+      const late = createUsageRecorder(usageFallback);
       lateRecorder = late;
       usageRecorder.flush(pi);
       let teardown: Promise<void> | undefined;

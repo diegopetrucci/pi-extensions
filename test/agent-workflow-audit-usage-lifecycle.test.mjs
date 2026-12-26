@@ -81,18 +81,22 @@ function fakeSession({ onPrompt, onAbort }) {
   return session;
 }
 
-async function run(session, { maxRunMs } = {}) {
+async function run(session, { maxRunMs, ctx = createCtx(), settleWaitMs = 500 } = {}) {
   const utils = await loadUtils();
   const calls = [];
   const pi = { getThinkingLevel: () => "off", appendUsage: (r) => calls.push(r) };
   const { runtimeOverrides } = utils;
   const saved = { ...runtimeOverrides };
-  runtimeOverrides.createAgentSession = async () => ({ session });
+  let childModel;
+  runtimeOverrides.createAgentSession = async (options) => {
+    childModel = options.model;
+    return { session };
+  };
   if (maxRunMs) runtimeOverrides.maxRunMs = maxRunMs;
-  runtimeOverrides.settleWaitMs = 500;
+  runtimeOverrides.settleWaitMs = settleWaitMs;
   try {
-    const result = await utils.runAudit(pi, createCtx(), { planOnly: true });
-    return { calls, result };
+    const result = await utils.runAudit(pi, ctx, { planOnly: true });
+    return { calls, result, childModel };
   } finally {
     Object.assign(runtimeOverrides, saved);
   }
@@ -141,6 +145,37 @@ test("lifecycle: compaction usage falls back to the selected model bucket", asyn
     [calls[0].provider, calls[0].model, calls[0].usage.input],
     ["prov", "requested", 7],
   );
+});
+
+test("lifecycle: early and deferred compactions use the child model across a parent switch", async () => {
+  const ctx = createCtx();
+  const selected = ctx.model;
+  const controller = new AbortController();
+  ctx.signal = controller.signal;
+  let finish;
+  const session = fakeSession({
+    onPrompt: async (s) => {
+      s.emit({ type: "compaction_end", result: { usage: usage(3) } });
+      ctx.model = { provider: "other", id: "switched" };
+      controller.abort();
+      await new Promise((resolve) => (finish = resolve));
+      s.emit({ type: "compaction_end", result: { usage: usage(7) } });
+    },
+  });
+  const { calls, childModel, result } = await run(session, { ctx, settleWaitMs: 1 });
+  assert.equal(result.details.status, "aborted");
+  assert.equal(childModel, selected);
+  assert.equal(calls.length, 1);
+  finish();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    calls.map(({ provider, model, usage }) => [provider, model, usage.input]),
+    [
+      ["prov", "requested", 3],
+      ["prov", "requested", 7],
+    ],
+  );
+  assert.equal(session.disposed, 1);
 });
 
 test("lifecycle: prompt failure still records incurred usage once", async () => {
