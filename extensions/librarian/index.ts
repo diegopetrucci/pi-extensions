@@ -1,5 +1,10 @@
 import { isModelAvailabilityError } from "./model-errors.ts";
-import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import {
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
 import {
   type ModelSelectionContext as SelectionContext,
   hasModelScope,
@@ -80,17 +85,6 @@ type PiModel = {
 };
 
 type ModelSelectionContext = SelectionContext<PiModel>;
-
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-
-function getModelRuntimeOption(ctx: {
-  modelRegistry?: unknown;
-}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
-  const modelRuntime = (
-    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
-  )?.runtime;
-  return modelRuntime ? { modelRuntime } : {};
-}
 
 const DEFAULT_CACHE_MODE: CacheMode = "disabled";
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "low";
@@ -1729,14 +1723,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
-          cwd: workspace,
-          agentDir: getAgentDir(),
-          settingsManager: isolatedSettingsManager,
-          noExtensions: true,
-          noSkills: true,
-          noPromptTemplates: true,
-          noThemes: true,
-          noContextFiles: true,
+          ...isolatedLoaderOptions(workspace, getAgentDir(), isolatedSettingsManager),
           extensionFactories: [
             createLibrarianRuntimeGuardExtension({
               turnsUsed: turns.used,

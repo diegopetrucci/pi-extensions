@@ -1,4 +1,9 @@
-import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import {
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
 import {
   type ThinkingLevel,
   type ThinkingLevelMap,
@@ -112,15 +117,6 @@ type PiModel = {
 
 type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
 type CreateAgentSessionModel = CreateAgentSessionOptions["model"];
-
-function getModelRuntimeOption(ctx: {
-  modelRegistry?: unknown;
-}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
-  const modelRuntime = (
-    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
-  )?.runtime;
-  return modelRuntime ? { modelRuntime } : {};
-}
 
 function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
   return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
@@ -450,14 +446,7 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
-          cwd,
-          agentDir: getAgentDir(),
-          settingsManager: isolatedSettingsManager,
-          noExtensions: true,
-          noSkills: true,
-          noPromptTemplates: true,
-          noThemes: true,
-          noContextFiles: true,
+          ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
           extensionFactories: [
             createDiffSummarizerRuntimeGuardExtension({
               cwd,

@@ -270,3 +270,33 @@ export function createSubagentTurnBudget(maxTurns: number) {
       exhausted() && !detail.includes(reason) ? `${reason}. ${detail}` : detail,
   };
 }
+
+type CreateAgentSessionOptions = NonNullable<
+  Parameters<typeof import("@earendil-works/pi-coding-agent").createAgentSession>[0]
+>;
+export function getModelRuntimeOption(ctx: {
+  modelRegistry?: unknown;
+}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
+  const modelRuntime = (
+    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
+  )?.runtime;
+  return modelRuntime ? { modelRuntime } : {};
+}
+
+// Explicit factories and prompts are supplied by the role. Never load ambient resources.
+export function isolatedLoaderOptions(
+  cwd: string,
+  agentDir: string,
+  settingsManager: NonNullable<CreateAgentSessionOptions["settingsManager"]>,
+) {
+  return {
+    cwd,
+    agentDir,
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+  };
+}

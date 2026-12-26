@@ -1,4 +1,9 @@
-import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import {
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { readFinalAssistant } from "./subagent-answer.ts";
@@ -91,17 +96,6 @@ type ParsedArgs = {
   focus?: string;
   error?: string;
 };
-
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-
-function getModelRuntimeOption(ctx: {
-  modelRegistry?: unknown;
-}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
-  const modelRuntime = (
-    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
-  )?.runtime;
-  return modelRuntime ? { modelRuntime } : {};
-}
 
 function parseArgs(args: string): ParsedArgs {
   const parts = args.trim().split(/\s+/).filter(Boolean);
@@ -1651,14 +1645,7 @@ async function runAudit(
     );
     const turns = createSubagentTurnBudget(MAX_TURNS);
     const resourceLoader = new DefaultResourceLoader({
-      cwd,
-      agentDir: getAgentDir(),
-      settingsManager: isolatedSettingsManager,
-      noExtensions: true,
-      noSkills: true,
-      noPromptTemplates: true,
-      noThemes: true,
-      noContextFiles: true,
+      ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
       extensionFactories: [
         createAuditRuntimeGuardExtension({
           cwd,
