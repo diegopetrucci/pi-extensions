@@ -64,8 +64,7 @@ const DEFAULT_CONFIG: FastConfig = {
   enabled: false,
   showStatus: true,
 };
-
-type FastOverride = "auto" | "on" | "off";
+	ype FastOverride = "auto" | "on" | "off";
 type FastProvider = "anthropic" | "openai";
 
 type FastConfig = {
