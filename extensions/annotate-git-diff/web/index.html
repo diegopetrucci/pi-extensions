@@ -751,16 +751,6 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
     return el.value.slice(start, end);
   }
 
-  function replaceTextControlSelection(el, text) {
-    const start = el.selectionStart ?? el.value.length;
-    const end = el.selectionEnd ?? el.value.length;
-    el.value = el.value.slice(0, start) + text + el.value.slice(end);
-    const cursor = start + text.length;
-    el.selectionStart = el.selectionEnd = cursor;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    return true;
-  }
-
   function getDomSelectionText() {
     return window.getSelection?.().toString() ?? "";
   }
@@ -775,59 +765,48 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
     return getDomSelectionText();
   }
 
-  function captureCut(text) {
+  function captureClipboardTarget(cutText) {
     const active = document.activeElement;
     if (!active || isMonacoInput(active)) return null;
     const stillFocused = () =>
       document.activeElement === active && active.isConnected && !isMonacoInput(active);
     if (isEditableTextControl(active)) {
-      const { value, selectionStart, selectionEnd } = active;
-      return () => {
+      const { value, selectionStart: start, selectionEnd: end } = active;
+      if (start == null || end == null) return null;
+      return (replacement) => {
         if (!stillFocused() || !isEditableTextControl(active) || active.value !== value) return;
-        if (active.selectionStart !== selectionStart || active.selectionEnd !== selectionEnd) return;
-        replaceTextControlSelection(active, "");
+        if (active.selectionStart !== start || active.selectionEnd !== end) return;
+        active.value = value.slice(0, start) + replacement + value.slice(end);
+        active.selectionStart = active.selectionEnd = start + replacement.length;
+        active.dispatchEvent(new Event("input", { bubbles: true }));
       };
     }
     if (!active.isContentEditable) return null;
     const selection = window.getSelection();
-    if (!selection || selection.rangeCount !== 1 || selection.toString() !== text) return null;
+    if (!selection || selection.rangeCount !== 1) return null;
+    const text = selection.toString();
+    if (cutText !== undefined && text !== cutText) return null;
     const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
     if (!active.contains(anchorNode) || !active.contains(focusNode)) return null;
     const original = active.textContent;
-    return () => {
+    return (replacement) => {
       if (!stillFocused() || !active.isContentEditable || active.textContent !== original) return;
       if (!active.contains(anchorNode) || !active.contains(focusNode)) return;
       const current = window.getSelection();
       if (current?.rangeCount !== 1 || current.toString() !== text) return;
       if (current.anchorNode !== anchorNode || current.anchorOffset !== anchorOffset) return;
       if (current.focusNode !== focusNode || current.focusOffset !== focusOffset) return;
-      document.execCommand("delete");
+      if (replacement === "") document.execCommand("delete");
+      else document.execCommand("insertText", false, replacement);
     };
-  }
-
-  function canReceivePaste() {
-    const active = document.activeElement;
-    if (!active || isMonacoInput(active)) return false;
-    return isEditableTextControl(active) || active.isContentEditable;
-  }
-
-  function insertAtActiveTarget(text) {
-    const active = document.activeElement;
-    if (active && isEditableTextControl(active) && !isMonacoInput(active)) {
-      return replaceTextControlSelection(active, text);
-    }
-    if (active?.isContentEditable) {
-      return document.execCommand("insertText", false, text);
-    }
-    return false;
   }
 
   function finishCut(requestId, success) {
     if (!pendingCut || pendingCut.requestId !== requestId) return;
-    const { remove, timeoutId } = pendingCut;
+    const { replace, timeoutId } = pendingCut;
     pendingCut = null;
     clearTimeout(timeoutId);
-    if (success === true) remove();
+    if (success === true) replace("");
   }
 
   window.__reviewReceiveClipboardWrite = (message) => finishCut(message.requestId, message.success);
@@ -861,17 +840,17 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
     if (!text) return;
     e.preventDefault();
     if (pendingCut) finishCut(pendingCut.requestId, false);
-    const remove = cut ? captureCut(text) : null;
-    const requestId = remove ? `cut:${Date.now()}:${++clipboardRequestSeq}` : undefined;
-    if (remove) {
+    const replace = cut ? captureClipboardTarget(text) : null;
+    const requestId = replace ? `cut:${Date.now()}:${++clipboardRequestSeq}` : undefined;
+    if (replace) {
       // Linux may try three clipboard commands with a five-second timeout each.
       const timeoutId = setTimeout(() => finishCut(requestId, false), 16_000);
-      pendingCut = { requestId, remove, timeoutId };
+      pendingCut = { requestId, replace, timeoutId };
     }
     try {
       if (window.glimpse?.send) {
         const message = { type: "clipboard-write", text };
-        if (remove) message.requestId = requestId;
+        if (replace) message.requestId = requestId;
         window.glimpse.send(message);
         return;
       }
@@ -885,10 +864,11 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
   }
 
   async function handlePaste(e) {
-    if (!canReceivePaste()) return;
+    const replace = captureClipboardTarget();
+    if (!replace) return;
     e.preventDefault();
     const text = await requestClipboardText();
-    if (text) insertAtActiveTarget(text);
+    if (text) replace(text);
   }
 
   function handleSelectAll(e) {
