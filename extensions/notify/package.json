@@ -17,6 +17,7 @@
   "files": [
     "index.ts",
     "project-trust.ts",
+    "config-layers.ts",
     "README.md",
     "CHANGELOG.md",
     "notify.example.json",

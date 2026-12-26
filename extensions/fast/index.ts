@@ -1,12 +1,7 @@
-import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
+import { loadConfigLayers } from "./config-layers.ts";
+import type { ProjectConfigContext } from "./project-trust.ts";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import {
-  CONFIG_DIR_NAME,
-  getAgentDir,
-  type ExtensionAPI,
-  type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const EXTENSION_ID = "fast";
 const ANTHROPIC_PROVIDER_ID = "anthropic";
@@ -123,22 +118,15 @@ function mergeConfig(base: FastConfig, overrides: RecursivePartial<FastConfig>):
   };
 }
 
-function findProjectConfigPath(cwd: string): string {
-  let current = cwd;
-  while (true) {
-    const candidate = join(current, CONFIG_DIR_NAME, "fast.json");
-    if (existsSync(candidate)) return candidate;
-
-    const parent = dirname(current);
-    if (parent === current) return join(cwd, CONFIG_DIR_NAME, "fast.json");
-    current = parent;
-  }
-}
-
 function loadConfig(ctx: ProjectConfigContext): FastConfig {
-  const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "fast.json"));
-  const projectConfig = isTrustedProject(ctx) ? readConfigFile(findProjectConfigPath(ctx.cwd)) : {};
-  return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);
+  return loadConfigLayers(
+    ctx,
+    "fast.json",
+    "ancestors",
+    DEFAULT_CONFIG,
+    readConfigFile,
+    mergeConfig,
+  );
 }
 
 function isPayloadRecord(payload: unknown): payload is PayloadRecord {

@@ -9,14 +9,13 @@
  * - <cwd>/<pi-config-dir>/brrr.json, when the project is trusted
  */
 
-import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
+import { loadConfigLayers } from "./config-layers.ts";
+import type { ProjectConfigContext } from "./project-trust.ts";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { promisify } from "node:util";
 import {
-  CONFIG_DIR_NAME,
-  getAgentDir,
   type ExtensionAPI,
   type ExtensionCommandContext,
   type SessionEntry,
@@ -94,11 +93,7 @@ function mergeConfig(base: BrrrConfig, overrides: Partial<BrrrConfig>): BrrrConf
 }
 
 function loadConfig(ctx: ProjectConfigContext): BrrrConfig {
-  const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "brrr.json"));
-  const projectConfig = isTrustedProject(ctx)
-    ? readConfigFile(join(ctx.cwd, CONFIG_DIR_NAME, "brrr.json"))
-    : {};
-  return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);
+  return loadConfigLayers(ctx, "brrr.json", "cwd", DEFAULT_CONFIG, readConfigFile, mergeConfig);
 }
 
 function resolveWebhook(raw: string): string | undefined {

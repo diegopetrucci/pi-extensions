@@ -17,6 +17,7 @@
   },
   "files": [
     "project-trust.ts",
+    "config-layers.ts",
     "index.ts",
     "README.md",
     "CHANGELOG.md",

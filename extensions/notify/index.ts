@@ -13,13 +13,12 @@
  * - <cwd>/<pi-config-dir>/notify.json, when the project is trusted
  */
 
-import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
+import { loadConfigLayers } from "./config-layers.ts";
+import type { ProjectConfigContext } from "./project-trust.ts";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 
 type TerminalBackend = "auto" | "osc777" | "osc99" | "none";
 type TmuxPassthrough = "auto" | "always" | "never";
@@ -160,11 +159,7 @@ function mergeConfig(base: NotifyConfig, overrides: Partial<NotifyConfig>): Noti
 }
 
 function loadConfig(ctx: ProjectConfigContext): NotifyConfig {
-  const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "notify.json"));
-  const projectConfig = isTrustedProject(ctx)
-    ? readConfigFile(join(ctx.cwd, CONFIG_DIR_NAME, "notify.json"))
-    : {};
-  return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);
+  return loadConfigLayers(ctx, "notify.json", "cwd", DEFAULT_CONFIG, readConfigFile, mergeConfig);
 }
 
 function powershellString(value: string): string {

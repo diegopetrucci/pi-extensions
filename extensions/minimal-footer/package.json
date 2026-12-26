@@ -15,11 +15,12 @@
     "directory": "extensions/minimal-footer"
   },
   "files": [
+    "project-trust.ts",
+    "config-layers.ts",
     "index.ts",
     "git-status.ts",
     "openai-usage.ts",
     "minimal-footer.example.json",
-    "project-trust.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

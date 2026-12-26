@@ -1,12 +1,8 @@
+import { loadConfigLayers } from "./config-layers.ts";
 import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
 import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import {
-  CONFIG_DIR_NAME,
-  getAgentDir,
-  type ExtensionAPI,
-  type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import { basename } from "node:path";
+import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
   fetchOpenAICodexUsage,
@@ -246,22 +242,15 @@ function normalizeDumbZoneColor(value: unknown, fallback: DumbZoneColor): DumbZo
   return DUMB_ZONE_COLORS.has(value as DumbZoneColor) ? (value as DumbZoneColor) : fallback;
 }
 
-function findProjectConfigPath(cwd: string): string {
-  let current = cwd;
-  while (true) {
-    const candidate = join(current, CONFIG_DIR_NAME, "minimal-footer.json");
-    if (existsSync(candidate)) return candidate;
-
-    const parent = dirname(current);
-    if (parent === current) return join(cwd, CONFIG_DIR_NAME, "minimal-footer.json");
-    current = parent;
-  }
-}
-
 function loadConfig(ctx: ProjectConfigContext): MinimalFooterConfig {
-  const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "minimal-footer.json"));
-  const projectConfig = isTrustedProject(ctx) ? readConfigFile(findProjectConfigPath(ctx.cwd)) : {};
-  return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);
+  return loadConfigLayers(
+    ctx,
+    "minimal-footer.json",
+    "ancestors",
+    DEFAULT_CONFIG,
+    readConfigFile,
+    mergeConfig,
+  );
 }
 
 function shouldShowCodexUsage(config: MinimalFooterConfig): boolean {
