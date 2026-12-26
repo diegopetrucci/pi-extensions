@@ -71,13 +71,14 @@ function createResponseQueue(values, fallback = undefined) {
   };
 }
 
-function createReviewHarness({ execImpl } = {}) {
+function createReviewHarness({ execImpl, branchEntries } = {}) {
   const harness = createExtensionHarness({ execImpl });
   const appendEntries = [];
   const sentUserMessages = [];
 
   harness.pi.appendEntry = (customType, data) => {
     appendEntries.push({ customType, data });
+    branchEntries?.push({ type: "custom", customType, data });
   };
   harness.pi.sendUserMessage = (message, options) => {
     sentUserMessages.push({ message, options });
@@ -1413,15 +1414,12 @@ test(
     ]);
 
     reviewTestApi.resetReviewRuntimeState();
-    const staleHarness = createReviewHarness();
+    const branchEntries = [
+      { type: "custom", customType: "review-session", data: { active: true } },
+    ];
+    const staleHarness = createReviewHarness({ branchEntries });
     const staleContext = createReviewCommandContext({
-      branchEntries: [
-        {
-          type: "custom",
-          customType: "review-session",
-          data: { active: true },
-        },
-      ],
+      branchEntries,
     });
     await staleHarness.endReviewHandler("", staleContext.ctx);
     assert.equal(staleContext.selectCalls.length, 0);
@@ -1459,6 +1457,37 @@ test(
     assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, "origin-cancelled-return");
   },
 );
+
+test("end-review clears a missing origin once if state changes during selection", async () => {
+  reviewTestApi.resetReviewRuntimeState();
+  const branchEntries = [
+    { type: "custom", customType: "review-session", data: { active: true, originId: "origin" } },
+  ];
+  const harness = createReviewHarness({ branchEntries });
+  const context = createReviewCommandContext({
+    branchEntries,
+    selectResponses: [
+      async () => {
+        branchEntries.push({
+          type: "custom",
+          customType: "review-session",
+          data: { active: true },
+        });
+        await harness.handlers.get("session_tree")({}, context.ctx);
+        return "Return only";
+      },
+    ],
+  });
+  await harness.endReviewHandler("", context.ctx);
+
+  assert.deepEqual(context.navigateCalls, []);
+  assert.deepEqual(context.notifications, [
+    { message: "Review state was missing origin info; cleared review status.", level: "warning" },
+  ]);
+  assert.deepEqual(harness.appendEntries, [
+    { customType: "review-session", data: { active: false } },
+  ]);
+});
 
 const pageKeybindings = {
   matches(data, id) {

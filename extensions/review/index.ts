@@ -1930,7 +1930,7 @@ Instructions:
     onBeforeSend?: () => void;
   };
 
-  function getActiveReviewOrigin(ctx: ExtensionContext): string | undefined {
+  function requireActiveReviewOrigin(ctx: ExtensionContext): string | undefined {
     if (reviewOriginId) {
       return reviewOriginId;
     }
@@ -1942,9 +1942,13 @@ Instructions:
     }
 
     if (state?.active) {
-      setReviewWidget(ctx, false);
-      pi.appendEntry(REVIEW_STATE_TYPE, { active: false });
+      clearReviewState(ctx);
       ctx.ui.notify("Review state was missing origin info; cleared review status.", "warning");
+    } else {
+      ctx.ui.notify(
+        "Not in a review branch (use /review first, or review was started in current session mode)",
+        "info",
+      );
     }
 
     return undefined;
@@ -2029,14 +2033,8 @@ Instructions:
     action: EndReviewAction,
     options: EndReviewActionOptions = {},
   ): Promise<EndReviewActionResult> {
-    const originId = getActiveReviewOrigin(ctx);
+    const originId = requireActiveReviewOrigin(ctx);
     if (!originId) {
-      if (!getReviewState(ctx)?.active) {
-        ctx.ui.notify(
-          "Not in a review branch (use /review first, or review was started in current session mode)",
-          "info",
-        );
-      }
       return "error";
     }
 
@@ -2117,13 +2115,7 @@ Instructions:
       return;
     }
 
-    if (!getActiveReviewOrigin(ctx)) {
-      if (!getReviewState(ctx)?.active) {
-        ctx.ui.notify(
-          "Not in a review branch (use /review first, or review was started in current session mode)",
-          "info",
-        );
-      }
+    if (!requireActiveReviewOrigin(ctx)) {
       return;
     }
 
