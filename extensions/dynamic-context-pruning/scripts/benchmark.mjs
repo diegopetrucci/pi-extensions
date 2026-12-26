@@ -1095,29 +1095,38 @@ export async function runBenchmark({
   const sessionResults = [];
   const allSimulatedRanges = [];
   for (const sessionFile of sessionFiles) {
-    let messages;
     try {
-      messages = await loadSessionMessages(sessionFile);
+      const messages = await loadSessionMessages(sessionFile);
+      // Check the final assistant too. It is counted as a call but will never
+      // appear in a later prefix where the pipeline could detect bad content.
+      for (const message of messages) {
+        if (message.role !== "assistant") continue;
+        if (
+          !Array.isArray(message.content) ||
+          message.content.some((block) => typeof block?.type !== "string")
+        )
+          throw new Error("malformed assistant content");
+      }
+      const sessionResult = replaySession(sessionFile, messages, { ratios });
+      if (!sessionResult.assistantCallCount) {
+        console.error(`warning: ${sessionFile}: no assistant calls on active branch, skipping`);
+        continue;
+      }
+      if (simulateCompression) {
+        const ranges = identifySimulatedRanges(sessionFile, messages, {
+          config: simConfig,
+          minRangeTokens: resolvedMinRangeTokens,
+        });
+        sessionResult.simulatedRanges = ranges;
+        allSimulatedRanges.push(...ranges);
+      }
+      sessionResults.push(sessionResult);
     } catch (error) {
-      console.error(`warning: ${sessionFile}: failed to read/parse, skipping (${error.message})`);
-      continue;
+      console.error(`warning: ${sessionFile}: failed to replay, skipping (${error.message})`);
     }
-    if (messages.length === 0) {
-      console.error(`warning: ${sessionFile}: no messages found on active branch, skipping`);
-      continue;
-    }
-    const sessionResult = replaySession(sessionFile, messages, { ratios });
-    if (simulateCompression) {
-      const ranges = identifySimulatedRanges(sessionFile, messages, {
-        config: simConfig,
-        minRangeTokens: resolvedMinRangeTokens,
-      });
-      sessionResult.simulatedRanges = ranges;
-      allSimulatedRanges.push(...ranges);
-    }
-    sessionResults.push(sessionResult);
   }
 
+  if (sessionResults.length === 0) return { sessionFiles, sessionResults, ratios };
   const aggregate = computeAggregate(sessionResults, ratios, { sweepMax });
   const result = { sessionFiles, sessionResults, aggregate, ratios };
 
@@ -1157,8 +1166,12 @@ async function main() {
 
   const { sessionFiles, sessionResults, aggregate, ratios, simulated } = await runBenchmark(args);
 
-  if (sessionFiles.length === 0) {
-    console.error("No session files found to benchmark.");
+  if (sessionResults.length === 0) {
+    console.error(
+      sessionFiles.length
+        ? "No usable sessions to benchmark."
+        : "No session files found to benchmark.",
+    );
     process.exitCode = 1;
     return;
   }

@@ -336,6 +336,10 @@ behavior.
 node extensions/dynamic-context-pruning/scripts/benchmark.mjs [paths...] [options]
 ```
 
+The harness warns and skips files that fail replay or contain no assistant
+calls on the active branch. If no usable sessions remain, it exits with
+status 1 without printing recommendations, including in JSON mode.
+
 Options:
 
 - `--limit N`: only process the first N session files found.

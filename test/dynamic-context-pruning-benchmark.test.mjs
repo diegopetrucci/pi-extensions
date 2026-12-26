@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -449,6 +452,51 @@ test("computeAggregate threads an explicit sweepMax down into every ratio/turn-s
 // ---------------------------------------------------------------------------
 // runBenchmark (full harness entry point) + JSON shape
 // ---------------------------------------------------------------------------
+
+async function writeSession(t, entries, header = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "dcp-benchmark-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "test.jsonl");
+  const lines = [{ type: "session", version: 3, ...header }, ...entries];
+  await writeFile(file, lines.map((entry) => JSON.stringify(entry)).join("\n"));
+  return file;
+}
+
+test("the CLI fails without recommendations when all session files lack calls", async (t) => {
+  const headerOnly = await writeSession(t, []);
+  const result = spawnSync(process.execPath, [modulePath, headerOnly, "--json"], {
+    encoding: "utf8",
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /no usable sessions/i);
+  assert.equal(result.stdout, "");
+
+  const userOnly = await writeSession(t, [{ type: "message", message: userMsg("go") }]);
+  const skipped = await runBenchmark({ paths: [userOnly], ratios: [0.1] });
+  assert.equal(skipped.sessionResults.length, 0);
+  assert.equal(skipped.aggregate, undefined);
+});
+
+test("a malformed assistant cannot abort later session replay or compression", async (t) => {
+  const invalid = await writeSession(t, [
+    { type: "message", message: { role: "assistant", content: [null] } },
+    { type: "message", message: assistantTextMsg("next") },
+  ]);
+  const valid = fixture("range-compression.jsonl");
+  const result = await runBenchmark({
+    paths: [invalid, valid],
+    ratios: [0.1],
+    simulateCompression: true,
+    simMinRangeTokens: 500,
+  });
+  assert.deepEqual(result.sessionFiles, [invalid, valid]);
+  assert.deepEqual(
+    result.sessionResults.map((s) => s.sessionFile),
+    [valid],
+  );
+  assert.ok(result.simulated.rangeCount > 0);
+});
 
 test("runBenchmark processes all fixture sessions and produces the documented JSON shape", async () => {
   const { sessionFiles, sessionResults, aggregate, ratios } = await runBenchmark({
