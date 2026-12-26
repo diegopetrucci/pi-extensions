@@ -25,6 +25,7 @@ const state = {
   reviewDataRequestId: null,
   reviewDataRequestStartedAt: null,
   comments: [],
+  previousComments: [],
   overallComment: "",
   hideUnchanged: true,
   wrapLines: true,
@@ -851,11 +852,34 @@ function clearRefreshableFileState() {
   clearFileRequestStateByPrefixes(prefixes);
 }
 
-function clearWorkingTreeReviewArtifacts(sha) {
-  state.comments = state.comments.filter(
-    (comment) => !(comment.scope === "commits" && comment.commitSha === sha),
+// A working-tree ID only identifies paths. The same lines may now hold unrelated text.
+function preservePreviousComment(comment, file) {
+  const panel = document.getElementById("previous-notes");
+  const list = document.getElementById("previous-notes-list");
+  comment.beforeRefresh = true;
+  state.previousComments.push(comment);
+  const card = renderCommentDOM(
+    comment,
+    () => {
+      state.previousComments = state.previousComments.filter((item) => item !== comment);
+      card.remove();
+      panel.hidden = state.previousComments.length === 0;
+      renderTree();
+    },
+    getScopeDisplayPath(file, "commits"),
   );
+  list.appendChild(card);
+  panel.hidden = false;
+}
+
+function clearWorkingTreeReviewArtifacts(sha) {
   const previousFiles = state.commitFilesBySha[sha] ?? [];
+  const files = new Map(previousFiles.map((file) => [file.id, file]));
+  state.comments = state.comments.filter((comment) => {
+    if (comment.scope !== "commits" || comment.commitSha !== sha) return true;
+    if (comment.body.trim()) preservePreviousComment(comment, files.get(comment.fileId));
+    return false;
+  });
   for (const file of previousFiles) {
     delete state.reviewedFiles[file.id];
     delete state.scrollPositions[scrollKey("commits", file.id, sha)];
@@ -1257,7 +1281,7 @@ function renderTree() {
   }
 
   sidebarTitleEl.textContent = scopeLabel(state.currentScope);
-  const comments = state.comments.length;
+  const comments = state.comments.length + state.previousComments.length;
   const filteredSuffix =
     !commitError && state.fileFilter.trim() ? ` • ${visibleFiles.length} shown` : "";
   const liveSuffix = isSelectedWorkingTreeCommit() ? " • live working tree" : "";
@@ -1415,7 +1439,7 @@ function clearViewZones() {
   activeViewZones = [];
 }
 
-function renderCommentDOM(comment, onDelete) {
+function renderCommentDOM(comment, onDelete, previousPath = "") {
   const container = document.createElement("div");
   container.className = "view-zone-container";
   const title =
@@ -1425,7 +1449,7 @@ function renderCommentDOM(comment, onDelete) {
 
   container.innerHTML = `
     <div class="mb-2 flex items-center justify-between gap-3">
-      <div class="text-xs font-semibold text-review-text">${escapeHtml(title)}</div>
+      <div class="text-xs font-semibold text-review-text">${previousPath ? escapeHtml(previousPath) + " • " : ""}${escapeHtml(title)}</div>
       <button data-action="delete" class="cursor-pointer rounded-md border border-transparent bg-transparent px-2 py-1 text-xs font-medium text-review-muted hover:bg-red-500/10 hover:text-red-400">Delete</button>
     </div>
     <textarea data-comment-id="${escapeHtml(comment.id)}" class="scrollbar-thin min-h-[76px] w-full resize-y rounded-md border border-review-border bg-[#010409] px-3 py-2 text-sm text-review-text outline-none focus:border-review-accent focus:ring-1 focus:ring-review-accent" placeholder="Leave a comment"></textarea>
@@ -1862,7 +1886,9 @@ function syncCommentBodiesFromDOM() {
   const textareas = document.querySelectorAll("textarea[data-comment-id]");
   textareas.forEach((textarea) => {
     const commentId = textarea.getAttribute("data-comment-id");
-    const comment = state.comments.find((item) => item.id === commentId);
+    const comment =
+      state.comments.find((item) => item.id === commentId) ??
+      state.previousComments.find((item) => item.id === commentId);
     if (comment) comment.body = textarea.value;
   });
 }
@@ -1872,7 +1898,7 @@ function buildSubmitPayload() {
   return {
     type: "submit",
     overallComment: state.overallComment.trim(),
-    comments: state.comments
+    comments: [...state.comments, ...state.previousComments]
       .map((comment) => ({ ...comment, body: comment.body.trim() }))
       .filter((comment) => comment.body.length > 0),
   };

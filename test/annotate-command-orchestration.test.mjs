@@ -407,6 +407,7 @@ async function loadAnnotateGitDiffExtension(state) {
 
 function createReviewUiElement(id) {
   const listeners = new Map();
+  const controls = new Map();
   return {
     id,
     textContent: "",
@@ -429,15 +430,21 @@ function createReviewUiElement(id) {
     click() {
       this.dispatchEvent({ type: "click" });
     },
+    remove() {
+      this.parent.children = this.parent.children.filter((child) => child !== this);
+    },
     appendChild(child) {
+      child.parent = this;
       this.children.push(child);
       return child;
     },
     setAttribute(name, value) {
       this[name] = value;
     },
-    querySelector() {
-      return null;
+    querySelector(selector) {
+      if (selector !== "textarea" && selector !== "[data-action='delete']") return null;
+      if (!controls.has(selector)) controls.set(selector, createReviewUiElement(selector));
+      return controls.get(selector);
     },
     getBoundingClientRect() {
       return { top: 0, left: 0, width: 0, height: 0 };
@@ -467,6 +474,8 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData, windowOverrides =
     "summary",
     "current-file-label",
     "mode-hint",
+    "previous-notes",
+    "previous-notes-list",
     "file-comments-container",
     "editor-container",
     "diff-editor-host",
@@ -541,14 +550,21 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData, windowOverrides =
     window,
     document,
     elements,
+    unload() {
+      for (const type of ["beforeunload", "pagehide"]) {
+        for (const listener of windowListeners.get(type) ?? []) listener();
+      }
+    },
     sentPayloads,
     state: vm.runInContext("state", context),
   };
 }
 
-async function loadMonacoReview(t) {
+async function loadMonacoReview(
+  t,
+  data = createAnnotateGitDiffState().getReviewWindowDataResults[0],
+) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
   let ready;
   let fail;
   function loader(_modules, onReady, onError) {
@@ -641,6 +657,81 @@ test("Monaco mounts the review once and ignores late loader callbacks", async (t
   assert.equal(elements.get("submit-button").disabled, false);
   assert.match(elements.get("current-file-label").innerHTML, /app\.ts/);
 });
+
+for (const removed of [false, true]) {
+  test(`working-tree feedback survives refresh when changes ${removed ? "vanish" : "remain"}`, async (t) => {
+    const { composeReviewPrompt } = await import("../extensions/annotate-git-diff/prompt.ts");
+    const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+    const [file] = data.files;
+    const working = {
+      sha: "__tlh_working_tree__",
+      shortSha: "WT",
+      kind: "working-tree",
+      subject: "Uncommitted changes",
+    };
+    const snapshot = { ...data, files: [], commits: [working] };
+    const ui = await loadMonacoReview(t, snapshot);
+    ui.ready();
+    const { state, elements, window, sentPayloads } = ui;
+    assert.equal(elements.get("submit-button").disabled, false);
+    window.__reviewReceive({
+      type: "commit-data",
+      sha: working.sha,
+      requestId: state.commitRequestIds[working.sha],
+      files: [file],
+    });
+    assert.equal(state.activeFileId, file.id);
+    const note = {
+      scope: "commits",
+      fileId: file.id,
+      commitSha: working.sha,
+      commitKind: working.kind,
+      commitShort: "WT",
+    };
+    state.comments = [
+      { ...note, id: "file", side: "file", startLine: null, endLine: null, body: "Keep file" },
+      { ...note, id: "line", side: "modified", startLine: 2, endLine: 2, body: "Keep line" },
+    ];
+    elements.get("refresh-review-button").click();
+    const response = {
+      ...snapshot,
+      type: "review-data",
+      requestId: state.reviewDataRequestId,
+      commits: removed ? [] : [working],
+    };
+    window.__reviewReceive({ ...response, requestId: "stale" });
+    assert.equal(state.comments.length, 2);
+    window.__reviewReceive(response);
+    if (!removed) {
+      window.__reviewReceive({
+        type: "commit-data",
+        sha: working.sha,
+        requestId: state.commitRequestIds[working.sha],
+        files: [file],
+      });
+      assert.equal(elements.get("file-comments-container").children.length, 0);
+    }
+    const list = elements.get("previous-notes-list");
+    assert.equal(list.children.length, 2);
+    assert.match(list.children[1].innerHTML, /src\/app\.ts/);
+    const field = list.children[1].querySelector("textarea");
+    field.value = "Revised line";
+    field.dispatchEvent({ type: "input" });
+    if (removed) list.children[0].querySelector("[data-action='delete']").click();
+    else elements.get("submit-button").click();
+    ui.unload();
+    const submissions = sentPayloads.filter((p) => p.type === "submit");
+    assert.equal(submissions.length, 1);
+    const [payload] = submissions;
+    assert.equal(payload.draft, removed);
+    assert.deepEqual(
+      Array.from(payload.comments, (c) => c.body),
+      removed ? ["Revised line"] : ["Keep file", "Revised line"],
+    );
+    const prompt = composeReviewPrompt([file], payload);
+    assert.match(prompt, /working tree changes.*before refresh.*src\/app\.ts:2 \(new\)/i);
+  });
+}
 
 async function loadClipboardReview(t) {
   const ui = await loadMonacoReview(t);
