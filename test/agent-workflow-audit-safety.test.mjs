@@ -55,6 +55,8 @@ test("agent-workflow-audit bash guard keeps execution to documented read-only or
   for (const command of [
     "git status --short --branch",
     "gh pr view 12",
+    "gh api -i repos/o/r",
+    "gh --jq .name api repos/o/r",
     "npm test",
     "cargo check",
   ]) {
@@ -64,6 +66,12 @@ test("agent-workflow-audit bash guard keeps execution to documented read-only or
   const blockedCases = [
     ["git checkout main", /blocks git checkout/],
     ["gh pr review 12", /blocks gh pr review/],
+    ["gh api -iXDELETE repos/o/r", /grouped gh api flags/],
+    ["gh api -iX DELETE repos/o/r", /grouped gh api flags/],
+    ["gh api -if a=b repos/o/r", /grouped gh api flags/],
+    ["gh api -iF a=b repos/o/r", /grouped gh api flags/],
+    ["gh -XDELETE api repos/o/r", /mutating methods are blocked/],
+    ["gh -t search api -XDELETE repos/o/r", /mutating methods are blocked/],
     ["npm publish", /blocks package registry\/account\/config mutation commands/],
     ['python -c "print(1)"', /blocks path-changing flags/],
     ["cd src", /blocks shell cd/],

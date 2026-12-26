@@ -426,23 +426,23 @@ test("injects safe git flags for allowed read-only commands", async () => {
   assert.equal(getBlockedBashReason("git diff HEAD~1 -- README.md"), undefined);
   assert.equal(
     buildSafeGitCommand(["git", "diff", "HEAD~1", "--", "README.md"]),
-    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' 'diff' '--no-ext-diff' '--no-textconv' 'HEAD~1' '--' 'README.md'",
+    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' '-c' 'diff.submodule=short' '-c' 'status.submoduleSummary=false' 'diff' '--no-ext-diff' '--no-textconv' '--ignore-submodules=dirty' 'HEAD~1' '--' 'README.md'",
   );
   assert.equal(
     buildSafeGitCommand(["git", "show", "--stat", "foo bar.ts"]),
-    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' 'show' '--no-ext-diff' '--no-textconv' '--stat' 'foo bar.ts'",
+    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' '-c' 'diff.submodule=short' '-c' 'status.submoduleSummary=false' 'show' '--no-ext-diff' '--no-textconv' '--ignore-submodules=dirty' '--stat' 'foo bar.ts'",
   );
   assert.equal(
     buildSafeGitCommand(["git", "status", "x>review.out"]),
-    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' 'status' 'x>review.out'",
+    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' '-c' 'diff.submodule=short' '-c' 'status.submoduleSummary=false' 'status' '--ignore-submodules=dirty' 'x>review.out'",
   );
   assert.equal(
     buildSafeGitCommand(["git", "status", "a'b"]),
-    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' 'status' 'a'\"'\"'b'",
+    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' '-c' 'diff.submodule=short' '-c' 'status.submoduleSummary=false' 'status' '--ignore-submodules=dirty' 'a'\"'\"'b'",
   );
   assert.equal(
     buildSafeGitCommand(["git", "show", "HEAD"]),
-    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' 'show' '--no-ext-diff' '--no-textconv' 'HEAD'",
+    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' '-c' 'diff.submodule=short' '-c' 'status.submoduleSummary=false' 'show' '--no-ext-diff' '--no-textconv' '--ignore-submodules=dirty' 'HEAD'",
   );
 });
 
@@ -501,9 +501,10 @@ test("runtime guard blocks unsafe calls, rewrites git bash commands, and enforce
   const bashInput = { command: "git diff HEAD~1 -- README.md" };
   assert.equal(await toolCall({ toolName: "bash", input: bashInput }), undefined);
   assert.equal(bashInput.timeout, 30);
+  assert.match(bashInput.command, /^GIT_NO_LAZY_FETCH='1' .*GIT_CONFIG_KEY_\d+='gpg.program' /);
   assert.equal(
-    bashInput.command,
-    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' 'diff' '--no-ext-diff' '--no-textconv' 'HEAD~1' '--' 'README.md'",
+    bashInput.command.slice(bashInput.command.indexOf("'git' ")),
+    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' '-c' 'diff.submodule=short' '-c' 'status.submoduleSummary=false' 'diff' '--no-ext-diff' '--no-textconv' '--ignore-submodules=dirty' 'HEAD~1' '--' 'README.md'",
   );
 
   assert.deepEqual(await toolResult({ content: [{ type: "text", text: "ok" }] }), {

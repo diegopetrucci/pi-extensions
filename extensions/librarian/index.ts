@@ -984,9 +984,19 @@ function getBlockedBashReason(
     return "Librarian bash blocks credential/environment inspection.";
   }
 
+  // `gh api`, also behind flags that may each take a value, up to the end of its command.
+  const apiCalls = scan.match(
+    /\bgh(?:\s+-\S+(?:\s+(?!api(?=\s|$))[^\s\-;&|()]\S*)?)*\s+api(?=\s|$)[^\n;&|]*/g,
+  );
   if (
-    /\bgh\s+api\b(?=.*(?:(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE)\b|(?:-f|--field|-F|--raw-field|--input)\b))/i.test(
-      scan,
+    apiCalls?.some(
+      (call) =>
+        /\s(?:(?:-i?X|--method)[\s=]*(?:POST|PUT|PATCH|DELETE)\b|(?:-f|--field|-F|--raw-field|--input)\b)/i.test(
+          call,
+        ) ||
+        // A field in one word with its flag or after a grouped `-i`, told by its `=` or by what may hide one (a quoted
+        // value, an escape, a variable).
+        /\s-i?[fF]\s*(?:Q(?!\w)|\S*[=\\$])/.test(call),
     )
   ) {
     return "Librarian bash allows read-only GitHub API calls only.";
