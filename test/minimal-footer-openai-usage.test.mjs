@@ -350,9 +350,36 @@ test("minimal-footer openai usage fails closed for a non-oauth token without a C
   assert.equal(fetchCalls, 0);
 });
 
+test("minimal-footer binds usage to UTF-8 accounts in base64url token payloads", async (t) => {
+  for (const [label, accountId, payload] of [
+    ["URL-safe alphabet", "acct-A", { note: "xy?" }],
+    ["UTF-8 account", "acct-é", {}],
+  ]) {
+    await t.test(label, async () => {
+      const token = fakeCodexToken(accountId, payload);
+      if (payload.note) assert.match(token.split(".")[1], /_/);
+      const auth = { getApiKey: async () => token };
+      await withPatchedFetch(
+        async (_url, init) => {
+          assert.equal(init.headers["ChatGPT-Account-Id"], accountId);
+          assert.equal(init.headers.Authorization, `Bearer ${token}`);
+          return { ok: true, json: async () => ({}) };
+        },
+        async () => assert.ok(await fetchOpenAICodexUsage(auth, { accountId })),
+      );
+    });
+  }
+});
+
 test("minimal-footer openai usage rejects malformed, missing, and mismatched token identities before fetch", async () => {
+  const [header, payload, signature] = fakeCodexToken("acct-a", { note: "X" }).split(".");
+  const malformed = Buffer.from(payload, "base64url");
+  malformed[malformed.indexOf("X")] = 0xff;
   const cases = [
     ["malformed token", "not-a-jwt"],
+    ["invalid payload character", `${header}.!${payload}.${signature}`],
+    ["whitespace in payload", `${header}. ${payload}.${signature}`],
+    ["invalid UTF-8", `${header}.${malformed.toString("base64url")}.${signature}`],
     ["missing account claim", fakeCodexToken(undefined, { "https://api.openai.com/auth": {} })],
     ["mismatched lifecycle account", fakeCodexToken("acct-b")],
   ];
