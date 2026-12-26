@@ -1,3 +1,4 @@
+import { createSubagentTurnBudget } from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { readFinalAssistant } from "./subagent-answer.ts";
@@ -1173,6 +1174,7 @@ function getBlockedBashReason(command: string, options: { planOnly: boolean }): 
 
 function createAuditRuntimeGuardExtension(options: {
   cwd: string;
+  turnsUsed?: () => number;
   maxTurns: number;
   planOnly: boolean;
 }): ExtensionFactory {
@@ -1180,7 +1182,7 @@ function createAuditRuntimeGuardExtension(options: {
     let currentTurn = 0;
 
     pi.on("turn_start", async (event) => {
-      currentTurn = event.turnIndex;
+      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
     });
 
     pi.on("tool_call", async (event) => {
@@ -1627,6 +1629,7 @@ async function runAudit(
       { cacheWarming: "streaming" },
       { projectTrusted },
     );
+    const turns = createSubagentTurnBudget(MAX_TURNS);
     const resourceLoader = new DefaultResourceLoader({
       cwd,
       agentDir: getAgentDir(),
@@ -1637,7 +1640,12 @@ async function runAudit(
       noThemes: true,
       noContextFiles: true,
       extensionFactories: [
-        createAuditRuntimeGuardExtension({ cwd, maxTurns: MAX_TURNS, planOnly: options.planOnly }),
+        createAuditRuntimeGuardExtension({
+          cwd,
+          turnsUsed: turns.used,
+          maxTurns: MAX_TURNS,
+          planOnly: options.planOnly,
+        }),
         ...createMcpSubagentFactories(),
       ],
       systemPromptOverride: () =>
@@ -1679,6 +1687,7 @@ async function runAudit(
     // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
     await (created.session as any).bindExtensions?.({ mode: "json" });
     checkCancelled();
+    turns.bind(created.session);
     unsubscribe = session.subscribe((event) => {
       (lateRecorder ?? usageRecorder).handleEvent(event);
       // Pi may await auth/preflight before the run is active, so an earlier abort() had
@@ -1710,7 +1719,7 @@ async function runAudit(
           }
           break;
         case "turn_end":
-          details.turns += 1;
+          details.turns = turns.used();
           emit();
           break;
         case "tool_execution_start":
@@ -1781,7 +1790,7 @@ async function runAudit(
       lastContent = outcome.answer;
       details.status = "done";
     } else {
-      throw new Error(outcome.reason);
+      throw new Error(turns.failure(outcome.reason));
     }
     details.endedAt = Date.now();
     outcomeSet = true;

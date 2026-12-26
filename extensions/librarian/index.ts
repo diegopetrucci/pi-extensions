@@ -1,4 +1,4 @@
-import { createPromptGuard } from "./subagent-runtime.ts";
+import { createPromptGuard, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import { randomUUID } from "node:crypto";
 import type { Dirent, Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -1105,6 +1105,7 @@ function getBlockedBashReason(
 }
 
 function createLibrarianRuntimeGuardExtension(options: {
+  turnsUsed?: () => number;
   maxTurns: number;
   workspace: string;
   cacheRoot: string;
@@ -1114,7 +1115,7 @@ function createLibrarianRuntimeGuardExtension(options: {
     let currentTurn = 0;
 
     pi.on("turn_start", async (event) => {
-      currentTurn = event.turnIndex;
+      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
     });
 
     pi.on("tool_call", async (event) => {
@@ -1813,6 +1814,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         // so projectTrusted is always false here (project .pi/mcp.json is never loaded).
         const projectTrusted = resolveSubagentProjectTrusted(ctx, workspace);
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
+        const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
           cwd: workspace,
           agentDir: getAgentDir(),
@@ -1824,6 +1826,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
           noContextFiles: true,
           extensionFactories: [
             createLibrarianRuntimeGuardExtension({
+              turnsUsed: turns.used,
               maxTurns: MAX_TURNS,
               workspace,
               cacheRoot,
@@ -1843,7 +1846,6 @@ export default function librarianExtension(pi: ExtensionAPI) {
           candidate: LibrarianCandidate,
         ): Promise<ReturnType<typeof inspectFinalAssistant>> => {
           details.model = candidate.details;
-          details.turns = 0;
           emit();
           signal?.throwIfAborted();
 
@@ -1867,6 +1869,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
             // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
             await (created.session as any).bindExtensions?.({ mode: "json" });
             signal?.throwIfAborted();
+            turns.bind(created.session);
 
             unsubscribe = (created.session as any).subscribe((event: any) => {
               guard.onEvent(created.session, event.type);
@@ -1874,7 +1877,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
               if (details.status !== "running") return;
               switch (event.type) {
                 case "turn_end":
-                  details.turns += 1;
+                  details.turns = turns.used();
                   emit();
                   break;
                 case "tool_execution_start":
@@ -1960,6 +1963,8 @@ export default function librarianExtension(pi: ExtensionAPI) {
             // message) when a model is unavailable; treat that like a
             // message-carried availability error and fall back to the next model.
             const message = error instanceof Error ? error.message : String(error);
+            if (turns.exhausted() && isModelAvailabilityError(message))
+              throw new Error(turns.failure(message));
             if (index < candidates.length - 1 && isModelAvailabilityError(message)) {
               lastOutcome = undefined;
               attemptErrorReason = `the internal subagent stopped with an error: ${message}`;
@@ -1971,6 +1976,10 @@ export default function librarianExtension(pi: ExtensionAPI) {
           lastOutcome = attempt;
           if (abortController.callerAborted || attempt.ok) break;
 
+          if (turns.exhausted()) {
+            attemptErrorReason = turns.failure(attempt.reason);
+            break;
+          }
           attemptErrorReason = attempt.stopReason
             ? attempt.reason
             : describeNoAnswerReason(attempt.message, details.turns);

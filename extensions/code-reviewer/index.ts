@@ -1,4 +1,4 @@
-import { createPromptGuard } from "./subagent-runtime.ts";
+import { createPromptGuard, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
@@ -1008,13 +1008,14 @@ function classifyRunFailure(
 
 function createCodeReviewerRuntimeGuardExtension(options: {
   cwd: string;
+  turnsUsed?: () => number;
   maxTurns: number;
 }): ExtensionFactory {
   return (pi) => {
     let currentTurn = 0;
 
     pi.on("turn_start", async (event) => {
-      currentTurn = event.turnIndex;
+      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
     });
 
     pi.on("tool_call", async (event) => {
@@ -1265,6 +1266,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
 
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
+        const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
           cwd,
           agentDir: getAgentDir(),
@@ -1275,7 +1277,11 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
           noThemes: true,
           noContextFiles: true,
           extensionFactories: [
-            createCodeReviewerRuntimeGuardExtension({ cwd, maxTurns: MAX_TURNS }),
+            createCodeReviewerRuntimeGuardExtension({
+              cwd,
+              turnsUsed: turns.used,
+              maxTurns: MAX_TURNS,
+            }),
             ...createMcpSubagentFactories(),
           ],
           systemPromptOverride: () =>
@@ -1331,13 +1337,14 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
             await (created.session as any).bindExtensions?.({ mode: "json" });
             signal?.throwIfAborted();
+            turns.bind(created.session);
             attemptUnsubscribe = attemptSession.subscribe((event) => {
               guard.onEvent(created.session, event.type);
               addSessionEventUsage(usage, event);
               if (details.status !== "running") return;
               switch (event.type) {
                 case "turn_end":
-                  details.turns += 1;
+                  details.turns = turns.used();
                   emit();
                   break;
                 case "tool_execution_start":
@@ -1389,9 +1396,10 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
               succeeded = true;
               break;
             }
-            lastAttemptError = outcome.reason;
+            lastAttemptError = turns.failure(outcome.reason);
             const canFallBack =
               !callerAborted &&
+              !turns.exhausted() &&
               index < modelSelection.ordered.length - 1 &&
               outcome.stopReason === "error" &&
               isModelAvailabilityError(outcome.errorMessage || outcome.reason);
@@ -1399,8 +1407,11 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             lastAttemptError = message;
+            if (turns.exhausted() && isModelAvailabilityError(message))
+              throw new Error(turns.failure(message));
             const canFallBack =
               !callerAborted &&
+              !turns.exhausted() &&
               index < modelSelection.ordered.length - 1 &&
               isModelAvailabilityError(message);
             if (!canFallBack) throw error;

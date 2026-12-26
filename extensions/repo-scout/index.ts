@@ -1,4 +1,4 @@
-import { createPromptGuard } from "./subagent-runtime.ts";
+import { createPromptGuard, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
@@ -263,13 +263,14 @@ function classifyRunFailure(
 
 function createRepoScoutRuntimeGuardExtension(options: {
   cwd: string;
+  turnsUsed?: () => number;
   maxTurns: number;
 }): ExtensionFactory {
   return (pi) => {
     let currentTurn = 0;
 
     pi.on("turn_start", async (event) => {
-      currentTurn = event.turnIndex;
+      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
     });
 
     pi.on("tool_call", async (event) => {
@@ -518,6 +519,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
 
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
+        const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
           cwd,
           agentDir: getAgentDir(),
@@ -530,6 +532,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
           extensionFactories: [
             createRepoScoutRuntimeGuardExtension({
               cwd,
+              turnsUsed: turns.used,
               maxTurns: MAX_TURNS,
             }),
             ...createMcpSubagentFactories(),
@@ -568,13 +571,14 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
         await (created.session as any).bindExtensions?.({ mode: "json" });
         signal?.throwIfAborted();
+        turns.bind(created.session);
         unsubscribe = session.subscribe((event) => {
           guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
           if (details.status !== "running") return;
           switch (event.type) {
             case "turn_end":
-              details.turns += 1;
+              details.turns = turns.used();
               emit();
               break;
             case "tool_execution_start":
@@ -624,7 +628,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
           lastContent = outcome.answer;
           details.status = "done";
         } else {
-          throw new Error(outcome.reason);
+          throw new Error(turns.failure(outcome.reason));
         }
         details.endedAt = Date.now();
         const report = appendRunDetails(lastContent, details);
