@@ -1041,3 +1041,11 @@ test("adapter: settings.approveTools false, [] or absent does not skip", () => {
     assert.deepEqual(warnings, []);
   }
 });
+
+test("adapter drops millisecond values that cannot represent a positive timeout in seconds", () => {
+  const { servers, warnings } = parseMcpJson(
+    json({ s: { command: "x", requestTimeoutMs: Number.MIN_VALUE } }),
+  );
+  assert.equal(servers[0].config.timeout, undefined);
+  assert.match(warnings[0], /requestTimeoutMs/);
+});

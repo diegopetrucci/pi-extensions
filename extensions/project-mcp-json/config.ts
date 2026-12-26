@@ -391,19 +391,12 @@ export function parseMcpJson(text: string, env: Record<string, string> = {}): Pa
     if (parsed === null) continue;
 
     const dropped = DROPPED_FIELDS.filter((f) => f in rawEntry);
-    const rawRequestTimeout = rawEntry["requestTimeoutMs"];
     let config = parsed;
     if ("requestTimeoutMs" in rawEntry) {
-      if (
-        !("timeout" in rawEntry) &&
-        typeof rawRequestTimeout === "number" &&
-        Number.isFinite(rawRequestTimeout) &&
-        rawRequestTimeout > 0
-      ) {
-        config = { ...parsed, timeout: rawRequestTimeout / 1000 };
-      } else {
-        dropped.push("requestTimeoutMs");
-      }
+      const seconds = timeoutSeconds(rawEntry.requestTimeoutMs, "milliseconds");
+      if (!("timeout" in rawEntry) && seconds !== undefined)
+        config = { ...parsed, timeout: seconds };
+      else dropped.push("requestTimeoutMs");
     }
     if (dropped.length > 0) {
       warn(`unsupported field(s) "${dropped.join('", "')}" ignored`);
@@ -645,6 +638,12 @@ function parseHttpEntry(
   return config;
 }
 
+function timeoutSeconds(value: unknown, unit: "seconds" | "milliseconds"): number | undefined {
+  if (typeof value !== "number") return undefined;
+  const seconds = unit === "milliseconds" ? value / 1000 : value;
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
+}
+
 type SharedFields = Pick<McpServerConfigBase, "timeout" | "description" | "protocol">;
 
 function parseSharedFields(
@@ -655,11 +654,12 @@ function parseSharedFields(
 
   const rawTimeout = raw["timeout"];
   if (rawTimeout !== undefined) {
-    if (typeof rawTimeout !== "number" || !Number.isFinite(rawTimeout) || rawTimeout <= 0) {
+    const seconds = timeoutSeconds(rawTimeout, "seconds");
+    if (seconds === undefined) {
       warn("timeout must be a finite positive number; skipping");
       return null;
     }
-    result.timeout = rawTimeout;
+    result.timeout = seconds;
   }
 
   const rawDescription = raw["description"];
