@@ -763,28 +763,34 @@ test("changelog write preserves intro prose above the new entry's position", asy
   );
 });
 
-for (const write of [false, true]) {
-  test(`changelog-enabled package rejects prerelease target before mutation (write=${write})`, async (t) => {
-    const { root, input } = await fixture(t);
-    await enableChangelog(root);
-    await json(path.join(root, "release.json"), {
-      ...input,
-      versions: { ...input.versions, "@example/a": "1.1.0-beta.1" },
+for (const name of ["@example/a", "plain-addon"]) {
+  for (const write of [false, true]) {
+    test(`rejects a prerelease target for ${name} before mutation (write=${write})`, async (t) => {
+      const { root, input } = await fixture(t);
+      await enableChangelog(root);
+      input.versions[name] = "1.1.0-beta.1";
+      await json(path.join(root, "release.json"), input);
+      const files = [
+        "packages/a/CHANGELOG.md",
+        "packages/a/package.json",
+        "packages/b/package.json",
+        "package-lock.json",
+      ];
+      const before = await Promise.all(files.map((f) => readFile(path.join(root, f))));
+      await assert.rejects(
+        prepareRelease({
+          cwd: root,
+          ...changelogOptions,
+          write,
+          run: mockRunner(root, { local: changedHashes }),
+        }),
+        /stable x\.y\.z.*1\.1\.0-beta\.1/,
+      );
+      const after = await Promise.all(files.map((f) => readFile(path.join(root, f))));
+      assert.deepEqual(after, before);
+      await assert.rejects(stat(path.join(root, "docs")), { code: "ENOENT" });
     });
-    const files = ["packages/a/CHANGELOG.md", "packages/a/package.json", "package-lock.json"];
-    const before = await Promise.all(files.map((f) => readFile(path.join(root, f))));
-    await assert.rejects(
-      prepareRelease({
-        cwd: root,
-        ...changelogOptions,
-        write,
-        run: mockRunner(root, { local: changedHashes }),
-      }),
-      /Changelog-enabled package @example\/a requires a plain x\.y\.z target version; got 1\.1\.0-beta\.1/,
-    );
-    const after = await Promise.all(files.map((f) => readFile(path.join(root, f))));
-    assert.deepEqual(after, before);
-  });
+  }
 }
 
 test("changelog failure rolls back CHANGELOG.md byte-for-byte", async (t) => {
