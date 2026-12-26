@@ -275,8 +275,6 @@ function toComparison(change: ChangedPath): ReviewFileComparison {
     oldPath: change.oldPath,
     newPath: change.newPath,
     displayPath: toDisplayPath(change),
-    hasOriginal: change.oldPath != null,
-    hasModified: change.newPath != null,
   };
 }
 
@@ -454,7 +452,6 @@ function toReviewFile(change: ChangedPath, commitSha: string | null): ReviewFile
     path,
     worktreeStatus: usesWorkingTree ? change.status : null,
     hasWorkingTreeFile: usesWorkingTree && change.newPath != null,
-    inGitDiff: true,
     gitDiff: comparison,
     kind: meta.kind,
     mimeType: meta.mimeType,
@@ -643,7 +640,6 @@ function toSnapshotReviewFile(repoRoot: string, path: string): ReviewFile {
     path,
     worktreeStatus: null,
     hasWorkingTreeFile: workingTreeFile,
-    inGitDiff: false,
     gitDiff: null,
     kind: meta.kind,
     mimeType: meta.mimeType,

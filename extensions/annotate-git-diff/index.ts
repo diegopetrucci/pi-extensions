@@ -239,7 +239,7 @@ export default function (pi: ExtensionAPI) {
         const allFiles = new Map<string, ReviewFile>();
         for (const file of data.files) {
           allFiles.set(file.id, file);
-          if (file.inGitDiff) branchFiles.set(file.id, file);
+          if (file.gitDiff != null) branchFiles.set(file.id, file);
         }
 
         const commitFiles = new Map<string, Map<string, ReviewFile>>();

@@ -9,7 +9,7 @@ const reviewAssetConfig = window.__reviewAssetConfig || {};
 if (!Array.isArray(reviewData.files)) reviewData.files = [];
 if (!Array.isArray(reviewData.commits)) reviewData.commits = [];
 
-const defaultScope = reviewData.files.some((file) => file.inGitDiff)
+const defaultScope = reviewData.files.some((file) => file.gitDiff != null)
   ? "branch"
   : reviewData.commits.length > 0
     ? "commits"
@@ -349,7 +349,7 @@ function activeFileList() {
 function getScopedFiles() {
   switch (state.currentScope) {
     case "branch":
-      return reviewData.files.filter((file) => file.inGitDiff);
+      return reviewData.files.filter((file) => file.gitDiff != null);
     case "commits":
       return activeFileList();
     default:
@@ -1122,7 +1122,7 @@ function updateSidebarLayout() {
 
 function updateScopeButtons() {
   const counts = {
-    branch: reviewData.files.filter((file) => file.inGitDiff).length,
+    branch: reviewData.files.filter((file) => file.gitDiff != null).length,
     commits: reviewData.commits.length,
     all: reviewData.files.length,
   };
@@ -1519,9 +1519,9 @@ function canCommentOnSide(file, side) {
   if (!file || file.kind !== "text") return false;
   const comparison = activeComparison();
   if (side === "original") {
-    return comparison?.hasOriginal ?? false;
+    return comparison?.oldPath != null;
   }
-  return comparison != null ? comparison.hasModified : file.hasWorkingTreeFile;
+  return comparison != null ? comparison.newPath != null : file.hasWorkingTreeFile;
 }
 
 function isActiveFileReady() {
@@ -2473,7 +2473,7 @@ function setupMonaco() {
 
 function switchScope(scope) {
   const hasScopeFiles = {
-    branch: reviewData.files.some((file) => file.inGitDiff),
+    branch: reviewData.files.some((file) => file.gitDiff != null),
     commits: reviewData.commits.length > 0,
     all: reviewData.files.length > 0,
   };
