@@ -609,10 +609,9 @@ function getFilteredFiles() {
 function collapseTreeNode(node, isRoot = false) {
   if (node.kind === "file") return node;
 
-  const collapsedChildren = [...node.children.values()].map((child) => collapseTreeNode(child));
   let collapsed = {
     ...node,
-    children: new Map(collapsedChildren.map((child) => [child.name, child])),
+    children: new Map([...node.children].map(([key, child]) => [key, collapseTreeNode(child)])),
   };
 
   if (isRoot) return collapsed;
@@ -643,8 +642,10 @@ function buildTree(files) {
       const part = parts[i];
       const isLeaf = i === parts.length - 1;
       currentPath = currentPath ? `${currentPath}/${part}` : part;
-      if (!node.children.has(part)) {
-        node.children.set(part, {
+      // Opposite sides of a diff can contain both a file x and a directory x/.
+      const key = isLeaf ? `file:${file.id}` : `dir:${part}`;
+      if (!node.children.has(key)) {
+        node.children.set(key, {
           name: part,
           path: currentPath,
           kind: isLeaf ? "file" : "dir",
@@ -652,7 +653,7 @@ function buildTree(files) {
           file: isLeaf ? file : null,
         });
       }
-      node = node.children.get(part);
+      node = node.children.get(key);
       if (isLeaf) node.file = file;
     }
   }

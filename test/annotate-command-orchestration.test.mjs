@@ -411,7 +411,14 @@ function createReviewUiElement(id) {
   return {
     id,
     textContent: "",
-    innerHTML: "",
+    set innerHTML(html) {
+      this.markup = html;
+      this.children = [];
+      controls.clear();
+    },
+    get innerHTML() {
+      return this.markup ?? "";
+    },
     value: "",
     style: {},
     dataset: {},
@@ -836,6 +843,42 @@ test("recovery keeps the original file target when refresh changes the selected 
   const draft = ui.sentPayloads.find((p) => p.type === "submit");
   assert.equal(draft?.comments[0].commitSha, wt.sha);
   assert.equal(draft.comments[0].beforeRefresh, true);
+});
+
+test("the unfiltered tree opens both sides of file/directory replacements", async () => {
+  const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+  for (const [first, second] of [
+    ["deleted", "added"],
+    ["added", "deleted"],
+  ]) {
+    const files = ["x", "x/y"].map((path, i) => ({
+      ...data.files[0],
+      id: "id-" + path,
+      path,
+      gitDiff: { displayPath: path, status: i ? second : first },
+    }));
+    for (const order of [files, files.toReversed()]) {
+      const ui = await loadAnnotateGitDiffUiFixture({ ...data, files: order });
+      const rows = () => ui.elements.get("file-tree").children;
+      const leaves = () => rows().filter((row) => row.dataset.selected != null);
+      assert.equal(leaves().length, 2);
+      for (const path of ["x/y", "x"]) {
+        const label = path.split("/").at(-1);
+        leaves()
+          .find((row) => row.innerHTML.includes(">" + label + "</span>"))
+          .click();
+        assert.equal(ui.state.activeFileId, "id-" + path);
+        assert.equal(leaves().filter((row) => row.dataset.selected === "true").length, 1);
+      }
+      assert.deepEqual(
+        ui.sentPayloads.filter((p) => p.type === "request-file").map((p) => p.fileId),
+        ["id-x/y", "id-x"],
+      );
+      rows()[0].click();
+      assert.equal(leaves().length, 1);
+      assert.match(leaves()[0].innerHTML, />x<\/span>/);
+    }
+  }
 });
 
 async function loadClipboardReview(t) {
