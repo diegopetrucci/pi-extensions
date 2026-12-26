@@ -24,6 +24,14 @@ const execFileAsync = promisify(execFile);
 export const PUBLIC_REGISTRY = "https://registry.npmjs.org";
 const REGISTRY_READ_TIMEOUT_MS = 60_000;
 
+const DRY_PACK_ARGS = [
+  "pack",
+  "--dry-run",
+  "--json",
+  "--ignore-scripts",
+  `--registry=${PUBLIC_REGISTRY}`,
+];
+
 async function defaultRun(file, args, options = {}) {
   try {
     const result = await execFileAsync(file, args, {
@@ -85,16 +93,24 @@ async function readJson(filePath) {
   return JSON.parse(await readFile(filePath, "utf8"));
 }
 
-function parsePack(stdout, label) {
+function parsePackResults(stdout, label) {
   let parsed;
   try {
     parsed = JSON.parse(stdout);
   } catch {
     throw new Error(`Invalid npm pack JSON for ${label}`);
   }
-  if (!Array.isArray(parsed) || parsed.length !== 1)
-    throw new Error(`Expected one npm pack result for ${label}`);
-  const pack = parsed[0];
+  if (!Array.isArray(parsed)) throw new Error(`Expected npm pack results for ${label}`);
+  return parsed;
+}
+
+function parsePack(stdout, label) {
+  const parsed = parsePackResults(stdout, label);
+  if (parsed.length !== 1) throw new Error(`Expected one npm pack result for ${label}`);
+  return packSummary(parsed[0]);
+}
+
+function packSummary(pack) {
   return {
     filename: typeof pack.filename === "string" ? pack.filename : null,
     shasum: pack.shasum,
@@ -155,20 +171,40 @@ async function canonicalPackEqual(pkg, run) {
   }
 }
 
-async function inspectPackage(pkg, run) {
-  const args = ["pack", "--dry-run", "--json", "--ignore-scripts", `--registry=${PUBLIC_REGISTRY}`];
-  const localResult = await checked(
+async function packLocalWorkspaces(root, expected, run) {
+  const result = await checked(
     run,
     "npm",
-    args,
-    { cwd: pkg.root },
-    `local pack for ${pkg.name}`,
+    [...DRY_PACK_ARGS, "--offline", "--workspaces", "--include-workspace-root"],
+    { cwd: root },
+    "local workspace pack",
   );
-  const local = parsePack(localResult.stdout, pkg.name);
-  const baselineResult = await run("npm", [...args, `${pkg.name}@${pkg.manifest.version}`], {
-    cwd: pkg.root,
-    timeout: REGISTRY_READ_TIMEOUT_MS,
-  });
+  const packs = new Map();
+  for (const pack of parsePackResults(result.stdout, "local workspaces")) {
+    if (!expected.has(pack?.name))
+      throw new Error(`Unexpected local pack result for ${pack?.name}`);
+    if (packs.has(pack.name)) throw new Error(`Duplicate local pack result for ${pack.name}`);
+    if (pack.version !== expected.get(pack.name))
+      throw new Error(
+        `Local pack version mismatch for ${pack.name}: expected ${expected.get(pack.name)}, got ${pack.version}`,
+      );
+    packs.set(pack.name, packSummary(pack));
+  }
+  for (const name of expected.keys()) {
+    if (!packs.has(name)) throw new Error(`Missing local pack result for ${name}`);
+  }
+  return packs;
+}
+
+async function inspectPackage(pkg, local, run) {
+  const baselineResult = await run(
+    "npm",
+    [...DRY_PACK_ARGS, `${pkg.name}@${pkg.manifest.version}`],
+    {
+      cwd: pkg.root,
+      timeout: REGISTRY_READ_TIMEOUT_MS,
+    },
+  );
   if (!baselineResult.killed && !baselineResult.signal && isExactNotFound(baselineResult))
     return {
       ...pkg,
@@ -321,11 +357,14 @@ export async function prepareRelease({
   if (!input || typeof input.versions !== "object" || Array.isArray(input.versions))
     throw new Error("Input must contain a versions object");
   const allPackages = await discoverPackages(root);
-  const known = new Set(allPackages.map((pkg) => pkg.name));
+  const localVersions = new Map(allPackages.map((pkg) => [pkg.name, pkg.manifest.version]));
+  if (localVersions.size !== allPackages.length) throw new Error("Duplicate local package names");
   for (const name of Object.keys(input.versions))
-    if (!known.has(name)) throw new Error(`Unknown package in versions: ${name}`);
+    if (!localVersions.has(name)) throw new Error(`Unknown package in versions: ${name}`);
+  const localPacks = await packLocalWorkspaces(root, localVersions, run);
   const inspected = [];
-  for (const pkg of allPackages) inspected.push(await inspectPackage(pkg, run));
+  for (const pkg of allPackages)
+    inspected.push(await inspectPackage(pkg, localPacks.get(pkg.name), run));
   const changed = inspected.filter((pkg) => pkg.changed);
   if (changed.length === 0) throw new Error("No changed packages were detected");
   for (const pkg of changed) {

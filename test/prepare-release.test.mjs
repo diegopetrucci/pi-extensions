@@ -63,6 +63,18 @@ function notFoundResult(notFoundOnStdout) {
     : { code: 1, stdout: "", stderr: message };
 }
 
+function packResult(name, version, shasum) {
+  return {
+    name,
+    version,
+    filename: `${name.replace(/^@/, "").replaceAll("/", "-")}-${version}.tgz`,
+    shasum,
+    size: 100 + name.length,
+    unpackedSize: 200 + name.length,
+    files: [{ path: "package.json" }, { path: "index.js" }],
+  };
+}
+
 function mockRunner(
   root,
   {
@@ -130,18 +142,39 @@ function mockRunner(
       .filter((arg) => !arg.startsWith("-"))
       .at(-1);
     assert.equal(options.timeout, spec ? 60_000 : undefined);
+    if (args.includes("--workspaces")) {
+      assert.equal(options.cwd, root);
+      assert.ok(
+        dryRun && !spec && args.includes("--include-workspace-root") && args.includes("--offline"),
+      );
+      const results = [];
+      // npm output order need not match discovery order.
+      for (const dir of ["packages/b", ".", "packages/a"]) {
+        const { name, version } = JSON.parse(
+          await readFile(path.join(root, dir, "package.json"), "utf8"),
+        );
+        results.push(packResult(name, version, local[name] ?? `same:${name}`));
+      }
+      return { code: 0, stdout: JSON.stringify(results), stderr: "" };
+    }
+    assert.ok(!args.includes("--offline"));
+    assert.ok(spec || !dryRun, "local dry runs must be batched");
     let name;
+    let version;
     let shasum;
     if (spec) {
       name = spec.slice(0, spec.lastIndexOf("@"));
+      version = spec.slice(spec.lastIndexOf("@") + 1);
       if (baseline[name] === "absent") return notFoundResult(notFoundOnStdout);
       shasum = baseline[name] ?? `same:${name}`;
     } else {
       const manifest = JSON.parse(await readFile(path.join(options.cwd, "package.json"), "utf8"));
       name = manifest.name;
+      version = manifest.version;
       shasum = local[name] ?? `same:${name}`;
     }
-    const filename = `${name.replace(/^@/, "").replaceAll("/", "-")}-1.0.0.tgz`;
+    const result = packResult(name, version, shasum);
+    const { filename } = result;
     if (!dryRun) {
       const destination = args[destinationIndex + 1];
       artifactDirectories.push(destination);
@@ -165,16 +198,7 @@ function mockRunner(
     }
     return {
       code: 0,
-      stdout: JSON.stringify([
-        {
-          name,
-          filename,
-          shasum,
-          size: 100 + name.length,
-          unpackedSize: 200 + name.length,
-          files: [{ path: "package.json" }, { path: "index.js" }],
-        },
-      ]),
+      stdout: JSON.stringify([result]),
       stderr: "",
     };
   };
@@ -202,6 +226,7 @@ test("dry-run selects packages by pack artifacts, includes root overlap, orders 
     run,
   });
   assert.deepEqual(first, second);
+  assert.equal(calls.filter(({ args }) => args.includes("--workspaces")).length, 2);
   assert.equal(first.mode, "dry-run");
   assert.deepEqual(
     first.packages.map(({ name }) => name),
@@ -219,6 +244,46 @@ test("dry-run selects packages by pack artifacts, includes root overlap, orders 
       ({ args }) =>
         !args.includes("publish") && !args.some((arg) => /token|commit|tag|push|release/.test(arg)),
     ),
+  );
+});
+
+test("invalid local pack results abort before registry reads or writes", async (t) => {
+  const { root } = await fixture(t);
+  const a = packResult("@example/a", "1.0.0", "local");
+  const b = packResult("plain-addon", "1.0.0", "local");
+  const umbrella = packResult("@example/umbrella", "1.0.0", "local");
+  const cases = [
+    [JSON.stringify([a, b]), /Missing local pack result for @example\/umbrella/],
+    [JSON.stringify([a, a, umbrella]), /Duplicate local pack result for @example\/a/],
+    [
+      JSON.stringify([a, b, { ...umbrella, name: "extra" }]),
+      /Unexpected local pack result for extra/,
+    ],
+    [JSON.stringify([a, { ...b, version: "2.0.0" }, umbrella]), /version mismatch for plain-addon/],
+    ["{", /Invalid npm pack JSON/],
+    ["{}", /Expected npm pack results/],
+    [null, /local workspace pack failed.*boom/],
+  ];
+  for (const [stdout, error] of cases) {
+    await assert.rejects(
+      prepareRelease({
+        cwd: root,
+        inputPath: "release.json",
+        write: true,
+        run: async (_file, args) => {
+          assert.ok(args.includes("--workspaces"));
+          return stdout === null
+            ? { code: 1, stdout: "", stderr: "boom" }
+            : { code: 0, stdout, stderr: "" };
+        },
+      }),
+      error,
+    );
+  }
+  await assert.rejects(stat(path.join(root, "docs")), { code: "ENOENT" });
+  assert.equal(
+    JSON.parse(await readFile(path.join(root, "package.json"), "utf8")).version,
+    "1.0.0",
   );
 });
 
