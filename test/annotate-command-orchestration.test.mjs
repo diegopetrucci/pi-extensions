@@ -444,7 +444,7 @@ function createReviewUiElement(id) {
   };
 }
 
-async function loadAnnotateGitDiffUiFixture(initialReviewData) {
+async function loadAnnotateGitDiffUiFixture(initialReviewData, windowOverrides = {}) {
   const appSource = await readFile(
     path.join(repoRoot, "extensions/annotate-git-diff/web/app.js"),
     "utf8",
@@ -494,6 +494,7 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData) {
   const windowListeners = new Map();
   const window = {
     __reviewAssetConfig: {},
+    ...windowOverrides,
     glimpse: {
       send(payload) {
         sentPayloads.push(payload);
@@ -542,6 +543,102 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData) {
     state: vm.runInContext("state", context),
   };
 }
+
+async function loadMonacoReview(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+  let ready;
+  let fail;
+  function loader(_modules, onReady, onError) {
+    ready = onReady;
+    fail = onError;
+  }
+  loader.config = () => {};
+  const ui = await loadAnnotateGitDiffUiFixture(data, {
+    __reviewAssetConfig: { monacoVsBaseUrl: "/vs" },
+    require: loader,
+  });
+  const pane = {
+    onMouseMove() {},
+    onMouseLeave() {},
+    onMouseDown() {},
+    updateOptions() {},
+    deltaDecorations: () => [],
+    layout() {},
+  };
+  const diff = {
+    getOriginalEditor: () => pane,
+    getModifiedEditor: () => pane,
+    updateOptions() {},
+    layout() {},
+    setModel: t.mock.fn(),
+    dispose: t.mock.fn(),
+  };
+  const single = { ...pane, dispose: t.mock.fn() };
+  const editor = {
+    defineTheme() {},
+    setTheme() {},
+    createDiffEditor: () => diff,
+    create: () => single,
+    createModel: () => ({ dispose() {} }),
+  };
+  ui.window.monaco = { editor };
+  return { ...ui, ready, fail, editor, diff, single };
+}
+
+for (const stage of ["createDiffEditor", "create", "createModel", "setModel"]) {
+  test(`Monaco startup reports a ${stage} failure and keeps the review disabled`, async (t) => {
+    const { editor, ready, fail, elements, sentPayloads, window, context, diff, single } =
+      await loadMonacoReview(t);
+    const target = stage === "setModel" ? diff : editor;
+    target[stage] = vm.runInContext('() => { throw new Error("editor startup failed") }', context);
+    ready();
+    assert.equal(elements.get("editor-container").dataset.assetFailure, "true");
+    assert.equal(elements.get("asset-failure-panel")["aria-hidden"], "false");
+    assert.match(elements.get("asset-failure-detail").textContent, /editor startup failed/);
+    assert.equal(elements.get("submit-button").disabled, true);
+    assert.equal(elements.get("file-comment-button").disabled, true);
+    if (stage !== "createDiffEditor") assert.equal(diff.dispose.mock.callCount(), 1);
+    if (stage === "createModel" || stage === "setModel") {
+      assert.equal(single.dispose.mock.callCount(), 1);
+      const request = sentPayloads.find((payload) => payload.type === "request-file");
+      assert.ok(request);
+      window.__reviewReceive({ ...request, type: "file-error", message: "late reply" });
+    }
+    fail("late loader error");
+    t.mock.timers.tick(10000);
+    assert.match(elements.get("asset-failure-detail").textContent, /editor startup failed/);
+    assert.equal(elements.get("submit-button").disabled, true);
+  });
+}
+
+test("Monaco reports a missing editor API after the loader signals success", async (t) => {
+  const { ready, window, elements } = await loadMonacoReview(t);
+  delete window.monaco;
+  ready();
+  assert.match(elements.get("asset-failure-detail").textContent, /editor API/);
+  assert.equal(elements.get("submit-button").disabled, true);
+});
+
+test("Monaco ignores a late load after the startup timeout", async (t) => {
+  const { ready, elements, diff } = await loadMonacoReview(t);
+  t.mock.timers.tick(10000);
+  ready();
+  assert.match(elements.get("asset-failure-message").textContent, /timed out/);
+  assert.equal(diff.setModel.mock.callCount(), 0);
+  assert.equal(elements.get("submit-button").disabled, true);
+});
+
+test("Monaco mounts the review once and ignores late loader callbacks", async (t) => {
+  const { ready, fail, diff, elements } = await loadMonacoReview(t);
+  ready();
+  fail("late loader error");
+  ready();
+  t.mock.timers.tick(10000);
+  assert.equal(diff.setModel.mock.callCount(), 1);
+  assert.equal(elements.get("submit-button").disabled, false);
+  assert.match(elements.get("current-file-label").innerHTML, /app\.ts/);
+});
 
 test(
   "annotate-last-message command orchestration covers UI guards, shutdown cleanup, and prompt flows",

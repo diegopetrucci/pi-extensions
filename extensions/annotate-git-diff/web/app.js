@@ -154,20 +154,6 @@ function showAssetFailure(title, message, detail = "") {
   submitButton.disabled = true;
 }
 
-function clearAssetFailure() {
-  state.assetInitFailed = false;
-  if (editorContainerEl) {
-    editorContainerEl.dataset.assetFailure = "false";
-  }
-  if (assetFailurePanelEl) {
-    assetFailurePanelEl.setAttribute("aria-hidden", "true");
-  }
-  if (assetFailureDetailEl) {
-    assetFailureDetailEl.textContent = "";
-    assetFailureDetailEl.hidden = true;
-  }
-}
-
 function inferLanguage(path) {
   if (!path) return "plaintext";
   const lower = path.toLowerCase();
@@ -2178,6 +2164,26 @@ function resolveMonacoWorkerPath(vsBaseUrl, label) {
   }
 }
 
+function disposeFailedMonacoSetup() {
+  cancelPendingReveal();
+  editorResizeObserver?.disconnect();
+  editorResizeObserver = null;
+  const resources = [diffEditor, singleEditor, originalModel, modifiedModel, singleModel];
+  diffEditor = null;
+  singleEditor = null;
+  originalModel = null;
+  modifiedModel = null;
+  singleModel = null;
+  monacoApi = null;
+  for (const resource of resources) {
+    try {
+      resource?.dispose();
+    } catch {
+      // A broken editor must not mask the startup error or prevent other cleanup.
+    }
+  }
+}
+
 function setupMonaco() {
   if (reviewAssetConfig.bootstrapError) {
     showAssetFailure(
@@ -2198,7 +2204,7 @@ function setupMonaco() {
     return;
   }
 
-  if (!window.require || typeof window.require.config !== "function") {
+  if (typeof window.require !== "function" || typeof window.require.config !== "function") {
     showAssetFailure(
       "The review window could not finish loading.",
       "annotate-git-diff could not initialize the packaged Monaco loader. Close this window and rerun /annotate-git-diff.",
@@ -2240,19 +2246,12 @@ function setupMonaco() {
   const settleFailure = (message, error) => {
     if (settled) return;
     settled = true;
+    clearTimeout(loadTimeoutId);
     showAssetFailure(
       "The review window could not finish loading.",
       message,
       formatAssetErrorDetail(error),
     );
-    updateToggleButtons();
-  };
-  const settleSuccess = () => {
-    if (settled) return false;
-    settled = true;
-    clearTimeout(loadTimeoutId);
-    clearAssetFailure();
-    return true;
   };
   const loadTimeoutId = setTimeout(() => {
     settleFailure(
@@ -2268,7 +2267,6 @@ function setupMonaco() {
       },
     });
   } catch (error) {
-    clearTimeout(loadTimeoutId);
     settleFailure(
       "annotate-git-diff could not configure the packaged Monaco editor. Close this window and rerun /annotate-git-diff.",
       error,
@@ -2276,11 +2274,11 @@ function setupMonaco() {
     return;
   }
 
-  window.require(
-    ["vs/editor/editor.main"],
-    () => {
-      if (!settleSuccess()) return;
+  const initializeEditors = () => {
+    if (settled) return;
+    try {
       monacoApi = window.monaco;
+      if (!monacoApi?.editor) throw new Error("The Monaco loader did not provide the editor API.");
 
       // GitHub-style diff colors.
       monacoApi.editor.defineTheme("review-dark", {
@@ -2358,15 +2356,27 @@ function setupMonaco() {
 
       mountFile();
       updateToggleButtons();
-    },
-    (error) => {
+      settled = true;
       clearTimeout(loadTimeoutId);
+    } catch (error) {
       settleFailure(
-        "annotate-git-diff could not load the packaged Monaco editor. Close this window and rerun /annotate-git-diff.",
+        "annotate-git-diff could not initialize the packaged Monaco editor. Close this window and rerun /annotate-git-diff.",
         error,
       );
-    },
-  );
+      disposeFailedMonacoSetup();
+    }
+  };
+  const loadFailed = (error) => {
+    settleFailure(
+      "annotate-git-diff could not load the packaged Monaco editor. Close this window and rerun /annotate-git-diff.",
+      error,
+    );
+  };
+  try {
+    window.require(["vs/editor/editor.main"], initializeEditors, loadFailed);
+  } catch (error) {
+    loadFailed(error);
+  }
 }
 
 function switchScope(scope) {
