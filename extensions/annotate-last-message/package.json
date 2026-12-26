@@ -18,10 +18,12 @@
   "files": [
     "index.ts",
     "prompt.ts",
+    "window-result.ts",
     "quiet-glimpse.ts",
     "session.ts",
     "theme.ts",
     "types.ts",
+    "inline-script.ts",
     "ui.ts",
     "web",
     "glimpseui.d.ts",

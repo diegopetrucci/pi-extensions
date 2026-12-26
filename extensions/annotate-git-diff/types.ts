@@ -11,8 +11,6 @@ export interface ReviewFileComparison {
   oldPath: string | null;
   newPath: string | null;
   displayPath: string;
-  hasOriginal: boolean;
-  hasModified: boolean;
 }
 
 export interface ReviewFile {
@@ -20,8 +18,6 @@ export interface ReviewFile {
   path: string;
   worktreeStatus: ChangeStatus | null;
   hasWorkingTreeFile: boolean;
-  /** True when the file is touched by the current branch diff (merge-base/base ref vs HEAD). */
-  inGitDiff: boolean;
   /** Diff comparison to render for the file in the current scope.
    *  - branch scope: merge-base/base ref vs HEAD
    *  - commits scope: commit vs commit^ (populated when loaded via request-commit) */

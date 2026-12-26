@@ -1,3 +1,4 @@
+import { scriptJson, escapeInlineScriptSource } from "./inline-script.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,14 +9,6 @@ import type { LastAssistantMessageData } from "./types.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const webDir = join(__dirname, "web");
-
-function escapeForInlineScript(value: string): string {
-  return value.replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
-}
-
-function escapeInlineScriptSource(value: string): string {
-  return value.replace(/<\/(script)/gi, "<\\/$1");
-}
 
 function buildThemeCssBlock(vars: Record<string, string>): string {
   const declarations = Object.entries(vars)
@@ -33,7 +26,7 @@ export function buildAnnotateLastMessageHtml(
     readFileSync(join(webDir, "md-renderer.js"), "utf8"),
   );
   const appJs = escapeInlineScriptSource(readFileSync(join(webDir, "app.js"), "utf8"));
-  const payload = escapeForInlineScript(JSON.stringify(data));
+  const payload = scriptJson(data);
   const themeBlock = buildThemeCssBlock(getThemeCssVars(theme));
   const replacements = new Map([
     ['"__INLINE_DATA__"', payload],

@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { scriptJson } from "./inline-script.ts";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { windowsReportOpenCommand } from "./windows-report-open.ts";
@@ -1356,15 +1357,6 @@ function notify(
 
 function writeReport(data: ReportData, filePath: string): void {
   writeFileSync(filePath, buildHtml(data), { encoding: "utf8", mode: 0o600 });
-}
-
-function scriptJson(data: ReportData): string {
-  return JSON.stringify(data)
-    .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
 }
 
 function buildHtml(data: ReportData): string {
