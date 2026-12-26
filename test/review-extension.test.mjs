@@ -660,6 +660,27 @@ test(
   },
 );
 
+test("review scopes the diff requirements to changes and allows existing defects in snapshots", async () => {
+  reviewTestApi.resetReviewRuntimeState();
+  const harness = createReviewHarness({ execImpl: createCleanGitExec() });
+  const { ctx } = createReviewCommandContext({
+    entries: ORIGIN_BRANCH,
+    selectResponses: ["Current session", "Current session"],
+  });
+  await harness.reviewHandler("folder src docs", ctx);
+  await harness.reviewHandler("uncommitted", ctx);
+
+  const [snapshot, changes] = harness.sentUserMessages.map(({ message }) => message);
+  assert.match(snapshot, /snapshot review/);
+  assert.match(snapshot, /existing defects in the selected paths/i);
+  assert.match(snapshot, /reference locations in the selected paths/i);
+  assert.ok(snapshot.includes(reviewTestApi.HUMAN_REVIEWER_CALLOUTS));
+  for (const rule of [/introduced in the changes being reviewed/, /overlap with the actual diff/]) {
+    assert.doesNotMatch(snapshot, rule);
+    assert.match(changes, rule);
+  }
+});
+
 test(
   "review command guards non-TUI, active-review, and missing-git-repo paths before starting work",
   { concurrency: false },

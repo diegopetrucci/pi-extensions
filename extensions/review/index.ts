@@ -415,9 +415,20 @@ These are informational callouts for the human reviewer, not fix items.
 If none apply, write "- (none)".`;
 
 // The detailed review rubric (adapted from Codex's review_prompt.md)
-const REVIEW_RUBRIC = `# Review Guidelines
+function buildReviewRubric(snapshot: boolean): string {
+  const scope = snapshot
+    ? "a snapshot of the selected paths"
+    : "a proposed code change made by another engineer";
+  const issueRule = snapshot
+    ? "Are existing defects in the selected paths, regardless of when they were introduced."
+    : "Were introduced in the changes being reviewed (not pre-existing bugs).";
+  const locationRule = snapshot
+    ? "Findings must reference locations in the selected paths."
+    : "Findings must reference locations that overlap with the actual diff — don't flag pre-existing code.";
 
-You are acting as a code reviewer for a proposed code change made by another engineer.
+  return `# Review Guidelines
+
+You are acting as a code reviewer for ${scope}.
 
 Below are default guidelines for determining what to flag. These are not the final word — if you encounter more specific guidelines elsewhere (in a developer message, user message, file, or project review guidelines appended below), those override these general instructions.
 
@@ -427,7 +438,7 @@ Flag issues that:
 1. Meaningfully impact the accuracy, performance, security, or maintainability of the code.
 2. Are discrete and actionable (not general issues or multiple combined issues).
 3. Don't demand rigor inconsistent with the rest of the codebase.
-4. Were introduced in the changes being reviewed (not pre-existing bugs).
+4. ${issueRule}
 5. The author would likely fix if aware of them.
 6. Don't rely on unstated assumptions about the codebase or author's intent.
 7. Have provable impact on other parts of the code — it is not enough to speculate that a change may disrupt another part, you must identify the parts that are provably affected.
@@ -497,7 +508,7 @@ Tag each finding with a priority level in the title:
 
 Provide your findings in a clear, structured format:
 1. List each finding with its priority tag, file location, and explanation.
-2. Findings must reference locations that overlap with the actual diff — don't flag pre-existing code.
+2. ${locationRule}
 3. Keep line references as short as possible (avoid ranges over 5-10 lines; pick the most suitable subrange).
 4. Provide an overall verdict: "correct" (no blocking issues) or "needs attention" (has blocking issues).
 5. Ignore trivial style issues unless they obscure meaning or violate documented standards.
@@ -505,6 +516,7 @@ Provide your findings in a clear, structured format:
 7. End with the required "Human Reviewer Callouts (Non-Blocking)" section and all applicable bold callouts (no yes/no).
 
 Output all findings the author would fix if they knew about them. If there are no qualifying findings, explicitly state the code looks good. Don't stop at the first finding - list every qualifying issue. Then append the required non-blocking callouts section.`;
+}
 
 async function loadProjectReviewGuidelines(cwd: string): Promise<string | null> {
   let currentDir = path.resolve(cwd);
@@ -854,13 +866,15 @@ async function buildReviewPrompt(
 }
 
 type ComposeReviewPromptOptions = {
+  snapshot?: boolean;
   customInstructions?: string;
   extraInstruction?: string;
   projectGuidelines?: string | null;
 };
 
 function composeReviewPrompt(prompt: string, options: ComposeReviewPromptOptions = {}): string {
-  let fullPrompt = `${REVIEW_RUBRIC}\n\n---\n\nPlease perform a code review with the following focus:\n\n${prompt}`;
+  const rubric = buildReviewRubric(options.snapshot === true);
+  let fullPrompt = `${rubric}\n\n---\n\nPlease perform a code review with the following focus:\n\n${prompt}`;
 
   if (options.customInstructions?.trim()) {
     fullPrompt += `\n\nShared custom review instructions (applies to all reviews):\n\n${options.customInstructions.trim()}`;
@@ -1164,7 +1178,7 @@ export const __test__ = {
   parsePrReference,
   parseReviewPaths,
   HUMAN_REVIEWER_CALLOUTS,
-  REVIEW_RUBRIC,
+  REVIEW_RUBRIC: buildReviewRubric(false),
   REVIEW_SUMMARY_PROMPT,
   loadProjectReviewGuidelines,
   resetReviewRuntimeState,
@@ -1649,6 +1663,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
       : null;
 
     const fullPrompt = composeReviewPrompt(prompt, {
+      snapshot: target.type === "folder",
       customInstructions: reviewCustomInstructions,
       extraInstruction: options?.extraInstruction,
       projectGuidelines,
