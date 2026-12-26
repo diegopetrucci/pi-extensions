@@ -9,6 +9,7 @@
  */
 
 import type {
+  ExecResult,
   ExtensionAPI,
   ExtensionContext,
   ExtensionCommandContext,
@@ -377,27 +378,6 @@ const UNCOMMITTED_PROMPT =
 const LOCAL_CHANGES_REVIEW_INSTRUCTIONS =
   "Also include local working-tree changes (staged, unstaged, and untracked files) from this branch. Use `git status --porcelain`, `git diff`, `git diff --staged`, and `git ls-files --others --exclude-standard` so local fixes are part of this review cycle.";
 
-const BASE_BRANCH_PROMPT_WITH_MERGE_BASE =
-  "Review the code changes against the base branch '{baseBranch}'. The merge base commit for this comparison is {mergeBaseSha}. Run `git diff {mergeBaseSha}` to inspect the changes relative to {baseBranch}. Provide prioritized, actionable findings.";
-
-const BASE_BRANCH_PROMPT_FALLBACK =
-  'Review the code changes against the base branch \'{branch}\'. Start by finding the merge diff between the current branch and {branch}\'s upstream e.g. (`git merge-base HEAD "$(git rev-parse --abbrev-ref "{branch}@{upstream}")"`), then run `git diff` against that SHA to see what changes we would merge into the {branch} branch. Provide prioritized, actionable findings.';
-
-const COMMIT_PROMPT_WITH_TITLE =
-  'Review the code changes introduced by commit {sha} ("{title}"). Provide prioritized, actionable findings.';
-
-const COMMIT_PROMPT =
-  "Review the code changes introduced by commit {sha}. Provide prioritized, actionable findings.";
-
-const PULL_REQUEST_PROMPT =
-  "Review pull request #{prNumber} (\"{title}\") against the base branch '{baseBranch}'. The merge base commit for this comparison is {mergeBaseSha}. Run `git diff {mergeBaseSha}` to inspect the changes that would be merged. Provide prioritized, actionable findings.";
-
-const PULL_REQUEST_PROMPT_FALLBACK =
-  "Review pull request #{prNumber} (\"{title}\") against the base branch '{baseBranch}'. Start by finding the merge base between the current branch and {baseBranch} (e.g., `git merge-base HEAD {baseBranch}`), then run `git diff` against that SHA to see the changes that would be merged. Provide prioritized, actionable findings.";
-
-const FOLDER_REVIEW_PROMPT =
-  "Review the code in the following paths: {paths}. This is a snapshot review (not a diff). Read the files directly in these paths and provide prioritized, actionable findings.";
-
 // Shared by the review rubric and the /end-review summary so the callout list
 // and the "informational, not a fix item" rule cannot drift.
 const HUMAN_REVIEWER_CALLOUTS = `## Human Reviewer Callouts (Non-Blocking)
@@ -415,9 +395,20 @@ These are informational callouts for the human reviewer, not fix items.
 If none apply, write "- (none)".`;
 
 // The detailed review rubric (adapted from Codex's review_prompt.md)
-const REVIEW_RUBRIC = `# Review Guidelines
+function buildReviewRubric(snapshot: boolean): string {
+  const scope = snapshot
+    ? "a snapshot of the selected paths"
+    : "a proposed code change made by another engineer";
+  const issueRule = snapshot
+    ? "Are existing defects in the selected paths, regardless of when they were introduced."
+    : "Were introduced in the changes being reviewed (not pre-existing bugs).";
+  const locationRule = snapshot
+    ? "Findings must reference locations in the selected paths."
+    : "Findings must reference locations that overlap with the actual diff — don't flag pre-existing code.";
 
-You are acting as a code reviewer for a proposed code change made by another engineer.
+  return `# Review Guidelines
+
+You are acting as a code reviewer for ${scope}.
 
 Below are default guidelines for determining what to flag. These are not the final word — if you encounter more specific guidelines elsewhere (in a developer message, user message, file, or project review guidelines appended below), those override these general instructions.
 
@@ -427,7 +418,7 @@ Flag issues that:
 1. Meaningfully impact the accuracy, performance, security, or maintainability of the code.
 2. Are discrete and actionable (not general issues or multiple combined issues).
 3. Don't demand rigor inconsistent with the rest of the codebase.
-4. Were introduced in the changes being reviewed (not pre-existing bugs).
+4. ${issueRule}
 5. The author would likely fix if aware of them.
 6. Don't rely on unstated assumptions about the codebase or author's intent.
 7. Have provable impact on other parts of the code — it is not enough to speculate that a change may disrupt another part, you must identify the parts that are provably affected.
@@ -497,7 +488,7 @@ Tag each finding with a priority level in the title:
 
 Provide your findings in a clear, structured format:
 1. List each finding with its priority tag, file location, and explanation.
-2. Findings must reference locations that overlap with the actual diff — don't flag pre-existing code.
+2. ${locationRule}
 3. Keep line references as short as possible (avoid ranges over 5-10 lines; pick the most suitable subrange).
 4. Provide an overall verdict: "correct" (no blocking issues) or "needs attention" (has blocking issues).
 5. Ignore trivial style issues unless they obscure meaning or violate documented standards.
@@ -505,6 +496,7 @@ Provide your findings in a clear, structured format:
 7. End with the required "Human Reviewer Callouts (Non-Blocking)" section and all applicable bold callouts (no yes/no).
 
 Output all findings the author would fix if they knew about them. If there are no qualifying findings, explicitly state the code looks good. Don't stop at the first finding - list every qualifying issue. Then append the required non-blocking callouts section.`;
+}
 
 async function loadProjectReviewGuidelines(cwd: string): Promise<string | null> {
   let currentDir = path.resolve(cwd);
@@ -576,15 +568,23 @@ async function getMergeBase(pi: ExtensionAPI, branch: string): Promise<string | 
   }
 }
 
-type GitListFailure = "timedOut" | "failed";
+type CommandInterruption = "exceeded its output limit" | "timed out";
+type GitReadFailure = CommandInterruption | "failed";
 
-async function listLocalBranches(pi: ExtensionAPI): Promise<string[] | GitListFailure> {
-  const { stdout, code, killed } = await pi.exec("git", ["branch", "--format=%(refname:short)"], {
+function commandInterruption(result: ExecResult): CommandInterruption | undefined {
+  // Pi sets killed for both output limits and timeouts.
+  if (result.truncated) return "exceeded its output limit";
+  if (result.killed) return "timed out";
+}
+
+async function listLocalBranches(pi: ExtensionAPI): Promise<string[] | GitReadFailure> {
+  const result = await pi.exec("git", ["branch", "--format=%(refname:short)"], {
     timeout: GIT_GH_COMMAND_TIMEOUT_MS,
   });
-  if (killed) return "timedOut";
-  if (code !== 0) return "failed";
-  return stdout
+  const interruption = commandInterruption(result);
+  if (interruption) return interruption;
+  if (result.code !== 0) return "failed";
+  return result.stdout
     .trim()
     .split("\n")
     .filter((b) => b.trim());
@@ -598,13 +598,13 @@ async function getLocalBranches(pi: ExtensionAPI): Promise<string[]> {
 async function getRecentCommits(
   pi: ExtensionAPI,
   limit: number = 10,
-): Promise<Array<{ sha: string; title: string }> | GitListFailure> {
-  const { stdout, stderr, code, killed } = await pi.exec(
-    "git",
-    ["log", `--oneline`, `-n`, `${limit}`],
-    { timeout: GIT_GH_COMMAND_TIMEOUT_MS },
-  );
-  if (killed) return "timedOut";
+): Promise<Array<{ sha: string; title: string }> | GitReadFailure> {
+  const result = await pi.exec("git", ["log", `--oneline`, `-n`, `${limit}`], {
+    timeout: GIT_GH_COMMAND_TIMEOUT_MS,
+  });
+  const interruption = commandInterruption(result);
+  if (interruption) return interruption;
+  const { stdout, stderr, code } = result;
   // A repository with no commits yet exits non-zero; that is an empty list, not a failure.
   if (code !== 0 && /does not have any commits yet/i.test(stderr ?? "")) return [];
   if (code !== 0) return "failed";
@@ -619,33 +619,29 @@ async function getRecentCommits(
     });
 }
 
-async function hasUncommittedChanges(
+async function readGitStatus(
   pi: ExtensionAPI,
-): Promise<"dirty" | "clean" | "timedOut" | "failed"> {
-  const { stdout, code, killed } = await pi.exec("git", ["status", "--porcelain"], {
+): Promise<{ stdout: string } | { error: GitReadFailure }> {
+  const result = await pi.exec("git", ["status", "--porcelain"], {
     timeout: GIT_GH_COMMAND_TIMEOUT_MS,
   });
-  if (killed) return "timedOut";
-  if (code !== 0) return "failed";
-  return stdout.trim().length > 0 ? "dirty" : "clean";
+  const interruption = commandInterruption(result);
+  if (interruption || result.code !== 0) return { error: interruption ?? "failed" };
+  return { stdout: result.stdout };
 }
 
 // Tracked staged/unstaged changes block branch switches. Untracked files (??) do not.
 async function hasPendingChanges(pi: ExtensionAPI, ctx: ExtensionContext): Promise<boolean | null> {
-  const { stdout, code, killed } = await pi.exec("git", ["status", "--porcelain"], {
-    timeout: GIT_GH_COMMAND_TIMEOUT_MS,
-  });
-  if (killed || code !== 0) {
+  const status = await readGitStatus(pi);
+  if ("error" in status) {
     ctx.ui.notify(
-      killed
-        ? "Cannot checkout PR: uncommitted-changes check failed (git status timed out)."
-        : "Cannot checkout PR: uncommitted-changes check failed (git status failed).",
+      `Cannot checkout PR: uncommitted-changes check failed (git status ${status.error}).`,
       "error",
     );
     return null;
   }
 
-  const lines = stdout
+  const lines = status.stdout
     .trim()
     .split("\n")
     .filter((line) => line.trim());
@@ -668,18 +664,19 @@ function parsePrReference(ref: string): { prNumber: number; repoUrl?: string } |
 async function getPrInfo(
   pi: ExtensionAPI,
   prRef: string,
-): Promise<{ baseBranch: string; title: string; headBranch: string } | null | "timedOut"> {
-  const { stdout, code, killed } = await pi.exec(
+): Promise<{ baseBranch: string; title: string; headBranch: string } | null | CommandInterruption> {
+  const result = await pi.exec(
     "gh",
     ["pr", "view", prRef, "--json", "baseRefName,title,headRefName"],
     { timeout: GIT_GH_COMMAND_TIMEOUT_MS },
   );
 
-  if (killed) return "timedOut";
-  if (code !== 0) return null;
+  const interruption = commandInterruption(result);
+  if (interruption) return interruption;
+  if (result.code !== 0) return null;
 
   try {
-    const data = JSON.parse(stdout);
+    const data = JSON.parse(result.stdout);
     return {
       baseBranch: data.baseRefName,
       title: data.title,
@@ -704,15 +701,16 @@ async function checkoutPullRequest(
   const { prNumber, repoUrl } = parsed;
   let prRef = String(prNumber);
   if (repoUrl) {
-    const { stdout, code, killed } = await pi.exec(
-      "gh",
-      ["repo", "view", "--json", "url", "--jq", ".url"],
-      { timeout: GIT_GH_COMMAND_TIMEOUT_MS },
-    );
-    const currentRepo = stdout.trim();
-    if (killed || code !== 0 || !currentRepo) {
+    const result = await pi.exec("gh", ["repo", "view", "--json", "url", "--jq", ".url"], {
+      timeout: GIT_GH_COMMAND_TIMEOUT_MS,
+    });
+    const interruption = commandInterruption(result);
+    const currentRepo = result.stdout.trim();
+    if (interruption || result.code !== 0 || !currentRepo) {
       ctx.ui.notify(
-        killed ? "gh repo view timed out." : "Could not verify the current repository with gh.",
+        interruption
+          ? `gh repo view ${interruption}.`
+          : "Could not verify the current repository with gh.",
         "error",
       );
       return null;
@@ -729,8 +727,8 @@ async function checkoutPullRequest(
 
   ctx.ui.notify(`Fetching PR #${prNumber} info...`, "info");
   const prInfo = await getPrInfo(pi, prRef);
-  if (prInfo === "timedOut") {
-    ctx.ui.notify(`gh pr view timed out while fetching PR #${prNumber}.`, "error");
+  if (typeof prInfo === "string") {
+    ctx.ui.notify(`gh pr view ${prInfo} while fetching PR #${prNumber}.`, "error");
     return null;
   }
   if (!prInfo) {
@@ -752,9 +750,20 @@ async function checkoutPullRequest(
   }
 
   ctx.ui.notify(`Checking out PR #${prNumber}...`, "info");
-  const { stdout, stderr, code, killed } = await pi.exec("gh", ["pr", "checkout", prRef], {
-    timeout: PR_CHECKOUT_TIMEOUT_MS,
-  });
+  const { stdout, stderr, code, killed, truncated } = await pi.exec(
+    "gh",
+    ["pr", "checkout", prRef],
+    {
+      timeout: PR_CHECKOUT_TIMEOUT_MS,
+    },
+  );
+  if (truncated) {
+    ctx.ui.notify(
+      "gh pr checkout exceeded its output limit. Check the working tree before retrying.",
+      "error",
+    );
+    return null;
+  }
   if (killed) {
     ctx.ui.notify("gh pr checkout timed out; check the working tree before retrying.", "error");
     return null;
@@ -812,55 +821,49 @@ async function buildReviewPrompt(
       return UNCOMMITTED_PROMPT;
 
     case "baseBranch": {
-      const mergeBase = await getMergeBase(pi, target.branch);
-      const basePrompt = mergeBase
-        ? BASE_BRANCH_PROMPT_WITH_MERGE_BASE.replace(/{baseBranch}/g, target.branch).replace(
-            /{mergeBaseSha}/g,
-            mergeBase,
-          )
-        : BASE_BRANCH_PROMPT_FALLBACK.replace(/{branch}/g, target.branch);
+      const { branch } = target;
+      const mergeBase = await getMergeBase(pi, branch);
+      const comparison = mergeBase
+        ? `The merge base commit for this comparison is ${mergeBase}. Run \`git diff ${mergeBase}\` to inspect the changes relative to ${branch}.`
+        : `Start by finding the merge diff between the current branch and ${branch}'s upstream e.g. (\`git merge-base HEAD "$(git rev-parse --abbrev-ref "${branch}@{upstream}")"\`), then run \`git diff\` against that SHA to see what changes we would merge into the ${branch} branch.`;
+      const basePrompt = `Review the code changes against the base branch '${branch}'. ${comparison} Provide prioritized, actionable findings.`;
       return includeLocalChanges
         ? `${basePrompt} ${LOCAL_CHANGES_REVIEW_INSTRUCTIONS}`
         : basePrompt;
     }
 
-    case "commit":
-      if (target.title) {
-        return COMMIT_PROMPT_WITH_TITLE.replace("{sha}", target.sha).replace(
-          "{title}",
-          target.title,
-        );
-      }
-      return COMMIT_PROMPT.replace("{sha}", target.sha);
+    case "commit": {
+      const title = target.title ? ` ("${target.title}")` : "";
+      return `Review the code changes introduced by commit ${target.sha}${title}. Provide prioritized, actionable findings.`;
+    }
 
     case "pullRequest": {
-      const mergeBase = await getMergeBase(pi, target.baseBranch);
-      const basePrompt = mergeBase
-        ? PULL_REQUEST_PROMPT.replace(/{prNumber}/g, String(target.prNumber))
-            .replace(/{title}/g, target.title)
-            .replace(/{baseBranch}/g, target.baseBranch)
-            .replace(/{mergeBaseSha}/g, mergeBase)
-        : PULL_REQUEST_PROMPT_FALLBACK.replace(/{prNumber}/g, String(target.prNumber))
-            .replace(/{title}/g, target.title)
-            .replace(/{baseBranch}/g, target.baseBranch);
+      const { prNumber, title, baseBranch } = target;
+      const mergeBase = await getMergeBase(pi, baseBranch);
+      const comparison = mergeBase
+        ? `The merge base commit for this comparison is ${mergeBase}. Run \`git diff ${mergeBase}\` to inspect the changes that would be merged.`
+        : `Start by finding the merge base between the current branch and ${baseBranch} (e.g., \`git merge-base HEAD ${baseBranch}\`), then run \`git diff\` against that SHA to see the changes that would be merged.`;
+      const basePrompt = `Review pull request #${prNumber} ("${title}") against the base branch '${baseBranch}'. ${comparison} Provide prioritized, actionable findings.`;
       return includeLocalChanges
         ? `${basePrompt} ${LOCAL_CHANGES_REVIEW_INSTRUCTIONS}`
         : basePrompt;
     }
 
     case "folder":
-      return FOLDER_REVIEW_PROMPT.replace("{paths}", target.paths.join(", "));
+      return `Review the code in the following paths: ${target.paths.join(", ")}. This is a snapshot review (not a diff). Read the files directly in these paths and provide prioritized, actionable findings.`;
   }
 }
 
 type ComposeReviewPromptOptions = {
+  snapshot?: boolean;
   customInstructions?: string;
   extraInstruction?: string;
   projectGuidelines?: string | null;
 };
 
 function composeReviewPrompt(prompt: string, options: ComposeReviewPromptOptions = {}): string {
-  let fullPrompt = `${REVIEW_RUBRIC}\n\n---\n\nPlease perform a code review with the following focus:\n\n${prompt}`;
+  const rubric = buildReviewRubric(options.snapshot === true);
+  let fullPrompt = `${rubric}\n\n---\n\nPlease perform a code review with the following focus:\n\n${prompt}`;
 
   if (options.customInstructions?.trim()) {
     fullPrompt += `\n\nShared custom review instructions (applies to all reviews):\n\n${options.customInstructions.trim()}`;
@@ -962,8 +965,10 @@ function tokenizeArgs(value: string): string[] {
     const char = value[i];
 
     if (quote) {
-      if (char === "\\" && i + 1 < value.length) {
-        current += value[i + 1];
+      // Preserve Windows separators, including the leading pair in UNC paths.
+      const next = value[i + 1];
+      if (char === "\\" && (next === quote || (next === "\\" && current.length > 0))) {
+        current += next;
         i += 1;
         continue;
       }
@@ -1164,7 +1169,7 @@ export const __test__ = {
   parsePrReference,
   parseReviewPaths,
   HUMAN_REVIEWER_CALLOUTS,
-  REVIEW_RUBRIC,
+  REVIEW_RUBRIC: buildReviewRubric(false),
   REVIEW_SUMMARY_PROMPT,
   loadProjectReviewGuidelines,
   resetReviewRuntimeState,
@@ -1205,15 +1210,15 @@ export default function reviewExtension(pi: ExtensionAPI) {
   async function getSmartDefault(
     ctx: ExtensionContext,
   ): Promise<"uncommitted" | "baseBranch" | "commit"> {
-    const status = await hasUncommittedChanges(pi);
-    if (status === "timedOut" || status === "failed") {
+    const status = await readGitStatus(pi);
+    if ("error" in status) {
       ctx.ui.notify(
-        `Could not check for uncommitted changes (git status ${status === "timedOut" ? "timed out" : "failed"}); defaulting to uncommitted review.`,
+        `Could not check for uncommitted changes (git status ${status.error}); defaulting to uncommitted review.`,
         "warning",
       );
       return "uncommitted";
     }
-    if (status === "dirty") {
+    if (status.stdout.trim()) {
       return "uncommitted";
     }
 
@@ -1475,7 +1480,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
   async function showBranchSelector(ctx: ExtensionContext): Promise<ReviewTarget | null> {
     const branches = await listLocalBranches(pi);
     if (typeof branches === "string") {
-      ctx.ui.notify(`git branch ${branches === "timedOut" ? "timed out" : "failed"}`, "error");
+      ctx.ui.notify(`git branch ${branches}`, "error");
       return null;
     }
     const currentBranch = await getCurrentBranch(pi);
@@ -1522,7 +1527,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
   async function showCommitSelector(ctx: ExtensionContext): Promise<ReviewTarget | null> {
     const commits = await getRecentCommits(pi, 20);
     if (typeof commits === "string") {
-      ctx.ui.notify(`git log ${commits === "timedOut" ? "timed out" : "failed"}`, "error");
+      ctx.ui.notify(`git log ${commits}`, "error");
       return null;
     }
 
@@ -1649,6 +1654,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
       : null;
 
     const fullPrompt = composeReviewPrompt(prompt, {
+      snapshot: target.type === "folder",
       customInstructions: reviewCustomInstructions,
       extraInstruction: options?.extraInstruction,
       projectGuidelines,
@@ -1726,15 +1732,19 @@ export default function reviewExtension(pi: ExtensionAPI) {
           return;
         }
 
+        if (!reviewSnapshot.text) {
+          ctx.ui.notify(
+            "Loop fixing stopped because the review returned no visible text. The result is inconclusive.",
+            "warning",
+          );
+          return;
+        }
+
         if (!hasBlockingReviewFindings(reviewSnapshot.text)) {
           const finalized = await executeEndReviewAction(ctx, "returnAndSummarize", {
             showSummaryLoader: true,
             notifySuccess: false,
           });
-          if (finalized === "late-success") {
-            ctx.ui.notify("Loop fixing stopped: review result was not finalized.", "warning");
-            return;
-          }
           if (finalized !== "ok") {
             return;
           }
@@ -1830,11 +1840,15 @@ export default function reviewExtension(pi: ExtensionAPI) {
         return;
       }
 
-      const { code, killed } = await pi.exec("git", ["rev-parse", "--git-dir"], {
+      const repoCheck = await pi.exec("git", ["rev-parse", "--git-dir"], {
         timeout: GIT_GH_COMMAND_TIMEOUT_MS,
       });
-      if (killed || code !== 0) {
-        ctx.ui.notify(killed ? "git rev-parse timed out" : "Not a git repository", "error");
+      const interruption = commandInterruption(repoCheck);
+      if (interruption || repoCheck.code !== 0) {
+        ctx.ui.notify(
+          interruption ? `git rev-parse ${interruption}` : "Not a git repository",
+          "error",
+        );
         return;
       }
 
@@ -1938,7 +1952,7 @@ Instructions:
     onBeforeSend?: () => void;
   };
 
-  function getActiveReviewOrigin(ctx: ExtensionContext): string | undefined {
+  function requireActiveReviewOrigin(ctx: ExtensionContext): string | undefined {
     if (reviewOriginId) {
       return reviewOriginId;
     }
@@ -1950,9 +1964,13 @@ Instructions:
     }
 
     if (state?.active) {
-      setReviewWidget(ctx, false);
-      pi.appendEntry(REVIEW_STATE_TYPE, { active: false });
+      clearReviewState(ctx);
       ctx.ui.notify("Review state was missing origin info; cleared review status.", "warning");
+    } else {
+      ctx.ui.notify(
+        "Not in a review branch (use /review first, or review was started in current session mode)",
+        "info",
+      );
     }
 
     return undefined;
@@ -2037,14 +2055,8 @@ Instructions:
     action: EndReviewAction,
     options: EndReviewActionOptions = {},
   ): Promise<EndReviewActionResult> {
-    const originId = getActiveReviewOrigin(ctx);
+    const originId = requireActiveReviewOrigin(ctx);
     if (!originId) {
-      if (!getReviewState(ctx)?.active) {
-        ctx.ui.notify(
-          "Not in a review branch (use /review first, or review was started in current session mode)",
-          "info",
-        );
-      }
       return "error";
     }
 
@@ -2125,13 +2137,7 @@ Instructions:
       return;
     }
 
-    if (!getActiveReviewOrigin(ctx)) {
-      if (!getReviewState(ctx)?.active) {
-        ctx.ui.notify(
-          "Not in a review branch (use /review first, or review was started in current session mode)",
-          "info",
-        );
-      }
+    if (!requireActiveReviewOrigin(ctx)) {
       return;
     }
 

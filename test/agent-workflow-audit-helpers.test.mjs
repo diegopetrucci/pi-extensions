@@ -74,6 +74,28 @@ test("agent-workflow-audit builds execution and plan-only prompts with git-statu
   );
 });
 
+test("agent-workflow-audit compares Git status only when both probes succeeded", async () => {
+  const { appendRunBoundary } = await loadAuditTestUtils();
+  const report = (initialGitStatus, finalGitStatus) =>
+    appendRunBoundary("Report", {
+      turns: 1,
+      toolCalls: [],
+      startedAt: 0,
+      initialGitStatus,
+      finalGitStatus,
+    });
+
+  for (const boundary of [
+    report("## main\n M README.md", undefined),
+    report(undefined, "## main"),
+  ]) {
+    assert.match(boundary, /Git status check: incomplete/);
+    assert.doesNotMatch(boundary, /changed|dirty item/);
+  }
+  assert.doesNotMatch(report(undefined, undefined), /Git status check/);
+  assert.match(report("## main", "## main"), /Git status check: unchanged \(0 dirty item/);
+});
+
 test("agent-workflow-audit classifies timeout cleanup separately from caller cancellation", async () => {
   const { classifyRunFailure, createAuditAbortController } = await loadAuditTestUtils();
   let childAborts = 0;

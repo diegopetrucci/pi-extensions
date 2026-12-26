@@ -1,37 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 
-import ts from "typescript";
-import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
+import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
 
-let tempDir;
-let runtime;
-
-async function loadRuntime() {
-  if (runtime) return runtime;
-  const sourcePath = path.resolve("extensions/developer/index.ts");
-  const source = await readFile(sourcePath, "utf8");
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-  }).outputText;
-  tempDir = await mkdtemp(path.join(path.resolve("test"), ".tmp-developer-"));
-  const compiledPath = path.join(tempDir, "index.mjs");
-  await writeFile(compiledPath, compiled, "utf8");
-  await copyExtensionSiblingRuntimeFiles(sourcePath, tempDir);
-  runtime = await import(pathToFileURL(compiledPath).href);
-  return runtime;
-}
-
-test.after(async () => {
-  if (tempDir) await rm(tempDir, { recursive: true, force: true });
-});
+const loadRuntime = extensionRuntimeLoader("developer");
 
 function createGuardHandlers(factory) {
   const handlers = new Map();

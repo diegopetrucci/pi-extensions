@@ -341,13 +341,24 @@ behavior.
 node extensions/dynamic-context-pruning/scripts/benchmark.mjs [paths...] [options]
 ```
 
+The harness warns and skips files that fail replay or contain no assistant
+calls on the active branch. If no usable sessions remain, it exits with
+status 1 without printing recommendations, including in JSON mode.
+
+Replay uses the session header’s working directory for relative file paths.
+It follows the last entry’s branch and approximates calls from its message
+entries. Both replay modes skip branches with `compaction`, `context_edit`
+or repeated tool call or result IDs. Those histories need a different view
+of visible targets at each call to measure savings reliably. The session
+count in the report reflects these exclusions.
+
 Options:
 
 - `--limit N`: only process the first N session files found.
 - `--ratio R`: cached-price ratio(s) to model; repeatable and/or
   comma-separated (e.g. `--ratio 0.1,0.2`). Default: `0.1`.
-- `--sweep-max N`: explicit ceiling for the auto-expanding threshold sweep
-  (overrides the corpus-derived ceiling). Default: auto-expand from 30 as needed.
+- `--sweep-max N` sets the upper threshold to a positive integer. By default,
+  the harness derives the ceiling from the corpus, between 30 and 500.
 - `--json`: emit a full machine-readable JSON dump instead of aligned text.
 - `--simulate-compression`: additionally SIMULATE v2-style range compression
   (docs/v2-design.md §1/§4 go/no-go evidence) alongside — never mixed into —
@@ -380,14 +391,16 @@ recurringSaving     = r * (rangeTokens - summaryTokens)
 realizedNetBenefit  = actualRemainingCalls * recurringSaving - oneTimeCost
 ```
 
+If the summary floor exceeds the range size, each remaining call pays for the
+extra tokens. A negative recurring saving can never break even.
+
 Each distinct range is recorded once, at the earliest call boundary where it
-first exists and meets `--sim-min-range-tokens`; ranges never overlap. The
-same auto-expanding break-even threshold sweep as the deterministic
-strategies runs against this separate SIMULATED population, reported
-side-by-side with (but never combined with) the deterministic results — the
-two populations are computed **independently**; a simulated range may fully
-contain deterministic candidates, and no overlap/interaction between the two
-is modeled or netted out.
+first exists and meets `--sim-min-range-tokens`. Ranges never overlap each
+other. The simulation prices each range independently. A range can contain
+deterministic candidates, so adding the two estimates would double count
+some savings.
+
+### Reading the results
 
 With no positional paths, it defaults to every `*.jsonl` file found
 recursively under `~/.pi/agent/sessions`.
@@ -400,23 +413,40 @@ recursively under `~/.pi/agent/sessions`.
 > longer, tool-heavy agent sessions — which is the corpus to point the
 > harness at when re-deriving or sanity-checking the gate default.
 
-For every point in a session where an LLM call would have happened
-(approximated as immediately before each assistant message), the harness
-reports two kinds of numbers:
+The deterministic benchmark models automatic pruning from a clean start.
+It uses the prefix before each assistant message and the extension defaults,
+ignoring historical manual actions and saved decisions. The gate prices one
+batch per call using all fresh savings and the tail from the earliest change.
+An accepted target stays claimed across strategies. A rejected target can
+return in a later batch, possibly under a different strategy or agent state.
 
-- **Predicted**: what the strategies would propose right now, and what the
-  cache-aware cost model (penalty / recurring saving / break-even calls)
-  estimates, without knowing what happens next in the session.
-- **Realized**: since replay knows the session's actual future, the harness
-  also reports how many subsequent LLM calls actually followed a candidate
-  prune point, and the *actual* net benefit that prune would have produced —
-  `realizedNetBenefit = actualRemainingCalls * recurringSaving - penalty`.
+**Predicted** costs use only the current prefix. **Realized** benefit
+estimates what would have happened over the recorded calls, including the
+call at the decision boundary. The formula is
+`actualRemainingCalls * recurringSaving - penalty`. It assumes the same
+conversation would have followed a prune.
 
-It also sweeps the break-even threshold `T` from 1 to 30, then keeps doubling
-the range while the best `T` sits at the top edge, up to a corpus-derived
-ceiling (hard cap 500). `--sweep-max N` sets that ceiling explicitly. It
-reports the `T` that maximizes total realized net benefit across all
-gate-eligible candidates, both overall and split by idle/mid-loop agent state.
+The JSON `candidates` list and remaining-call distribution track the first
+proposal for each target. Each `byRatio` row describes the accepted attempt
+or, if the gate never accepted it, the first hypothetical estimate. Members
+of a batch share the same break-even point. The report allocates the penalty
+in proportion to each member’s token savings. Strategy counts and
+`totalTokensRemoved` cover all opportunities, while penalty and benefit
+totals include only accepted changes.
+
+The sweep considers every change in realized net benefit from `T=1` through
+`maxTested`, including changes after a flat stretch. It reports the smallest
+threshold with the highest total in that range. The overall sweep sets both
+states to `T`. Each state sweep varies only the named state and keeps the
+other at its default. All three measure whole-session benefit, since a
+rejection in one state can lead to acceptance in the other. The JSON
+`sweepChangesByRatio` records how each session changes the total at each
+step. For explicit ceilings above 500, the curve includes only change points
+and the endpoint above 500.
+
+The earlier corpus results below predate batch pricing, rejection retries
+and these replay exclusions. Re-run the harness on a representative corpus
+before using its results to change gate defaults.
 
 ## Comparison
 

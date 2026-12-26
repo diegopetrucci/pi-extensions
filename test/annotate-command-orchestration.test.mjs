@@ -137,8 +137,17 @@ async function importTsEntryWithStubs(relativePath, stubs, state) {
 
   await mkdir(moduleDir, { recursive: true });
   await writeFile(entryPath, transpiled.outputText);
+  const replacements = stubs(stateKey);
+  for (const { fileName } of ts.preProcessFile(transpiled.outputText).importedFiles) {
+    if (!fileName.startsWith("./") || Object.hasOwn(replacements, fileName)) continue;
+    const sourcePath = path.join(path.dirname(absolutePath), fileName.replace(/\.js$/, ".ts"));
+    const helper = ts.transpileModule(await readFile(sourcePath, "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+    });
+    await writeFile(path.join(moduleDir, fileName), helper.outputText);
+  }
 
-  for (const [specifier, content] of Object.entries(stubs(stateKey))) {
+  for (const [specifier, content] of Object.entries(replacements)) {
     const stubPath = path.join(moduleDir, specifier);
     await mkdir(path.dirname(stubPath), { recursive: true });
     await writeFile(stubPath, content);
@@ -175,6 +184,7 @@ function createAnnotateLastMessageState(overrides = {}) {
             index: 1,
             startLine: 1,
             endLine: 1,
+            lineRange: "line 1",
             preview: "Latest assistant message",
           },
         ],
@@ -190,14 +200,11 @@ function createAnnotateGitDiffState(overrides = {}) {
     path: "src/app.ts",
     worktreeStatus: "modified",
     hasWorkingTreeFile: true,
-    inGitDiff: true,
     gitDiff: {
       status: "modified",
       oldPath: "src/app.ts",
       newPath: "src/app.ts",
       displayPath: "src/app.ts",
-      hasOriginal: true,
-      hasModified: true,
     },
     kind: "text",
     mimeType: null,
@@ -253,11 +260,9 @@ function annotateLastMessageStubs(stateKey) {
     "./prompt.js": `
       const state = globalThis[${JSON.stringify(stateKey)}];
       export function composeAnnotateLastMessagePrompt(sourceData, payload) {
+        if (!state.hasFeedback(payload)) return "";
         state.composeCalls.push({ sourceData, payload });
         return state.composePromptResult;
-      }
-      export function hasAnnotateLastMessageFeedback(payload) {
-        return state.hasFeedback(payload);
       }
     `,
     "./session.js": `
@@ -322,6 +327,7 @@ function annotateGitDiffStubs(stateKey) {
     "./prompt.js": `
       const state = globalThis[${JSON.stringify(stateKey)}];
       export function composeReviewPrompt(files, payload) {
+        if (!payload.overallComment.trim() && !payload.comments.some(c=>c.body.trim())) return "";
         state.composeCalls.push({ files, payload });
         return state.composePromptResult;
       }
@@ -1822,14 +1828,11 @@ test(
                   path: "src/app.ts",
                   worktreeStatus: "modified",
                   hasWorkingTreeFile: true,
-                  inGitDiff: true,
                   gitDiff: {
                     status: "modified",
                     oldPath: "src/app.ts",
                     newPath: "src/app.ts",
                     displayPath: "src/app.ts",
-                    hasOriginal: true,
-                    hasModified: true,
                   },
                   kind: "text",
                   mimeType: null,
@@ -1848,14 +1851,11 @@ test(
                   path: "src/feature.ts",
                   worktreeStatus: "modified",
                   hasWorkingTreeFile: true,
-                  inGitDiff: true,
                   gitDiff: {
                     status: "modified",
                     oldPath: "src/feature.ts",
                     newPath: "src/feature.ts",
                     displayPath: "src/feature.ts",
-                    hasOriginal: true,
-                    hasModified: true,
                   },
                   kind: "text",
                   mimeType: null,
@@ -2024,14 +2024,11 @@ test(
               path: "src/app.ts",
               worktreeStatus: "modified",
               hasWorkingTreeFile: true,
-              inGitDiff: true,
               gitDiff: {
                 status: "modified",
                 oldPath: "src/app.ts",
                 newPath: "src/app.ts",
                 displayPath: "src/app.ts",
-                hasOriginal: true,
-                hasModified: true,
               },
               kind: "text",
               mimeType: null,
@@ -2050,14 +2047,11 @@ test(
               path: "src/refreshed.ts",
               worktreeStatus: "modified",
               hasWorkingTreeFile: true,
-              inGitDiff: true,
               gitDiff: {
                 status: "modified",
                 oldPath: "src/refreshed.ts",
                 newPath: "src/refreshed.ts",
                 displayPath: "src/refreshed.ts",
-                hasOriginal: true,
-                hasModified: true,
               },
               kind: "text",
               mimeType: null,
@@ -2085,14 +2079,11 @@ test(
               path: "src/blank.ts",
               worktreeStatus: "modified",
               hasWorkingTreeFile: true,
-              inGitDiff: true,
               gitDiff: {
                 status: "modified",
                 oldPath: "src/blank.ts",
                 newPath: "src/blank.ts",
                 displayPath: "src/blank.ts",
-                hasOriginal: true,
-                hasModified: true,
               },
               kind: "text",
               mimeType: null,
@@ -2788,15 +2779,12 @@ test(
           path: filePath,
           worktreeStatus: inGitDiff ? "modified" : null,
           hasWorkingTreeFile: true,
-          inGitDiff,
           gitDiff: inGitDiff
             ? {
                 status: "modified",
                 oldPath: filePath,
                 newPath: filePath,
                 displayPath: filePath,
-                hasOriginal: true,
-                hasModified: true,
               }
             : null,
           kind: "text",
@@ -3116,14 +3104,11 @@ test(
           path: filePath,
           worktreeStatus: "modified",
           hasWorkingTreeFile: true,
-          inGitDiff: true,
           gitDiff: {
             status: "modified",
             oldPath: filePath,
             newPath: filePath,
             displayPath: filePath,
-            hasOriginal: true,
-            hasModified: true,
           },
           kind: "text",
           mimeType: null,
@@ -3325,7 +3310,6 @@ test(
           path: "src/late.ts",
           worktreeStatus: null,
           hasWorkingTreeFile: false,
-          inGitDiff: false,
           gitDiff: null,
           kind: "text",
           mimeType: null,
@@ -3609,13 +3593,11 @@ test(
           id: "ui-removed-file",
           path: "src/removed-ui.ts",
           kind: "text",
-          inGitDiff: true,
         };
         const retainedFile = {
           id: "ui-retained-file",
           path: "src/retained-ui.ts",
           kind: "text",
-          inGitDiff: true,
         };
         const initialReviewData = {
           repoRoot: "/repo",
@@ -3715,14 +3697,11 @@ test(
               path: "src/app.ts",
               worktreeStatus: "modified",
               hasWorkingTreeFile: true,
-              inGitDiff: true,
               gitDiff: {
                 status: "modified",
                 oldPath: "src/app.ts",
                 newPath: "src/app.ts",
                 displayPath: "src/app.ts",
-                hasOriginal: true,
-                hasModified: true,
               },
               kind: "text",
               mimeType: null,

@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { sep } from "node:path";
 
 import {
   keyHint,
@@ -111,7 +112,7 @@ class QuietToolsDelegateToDefault extends Error {
 
 function sanitizeInlineText(text: string): string {
   return text
-    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
     .replace(/[\r\n\t]+/g, " ")
     .replace(/[\x00-\x08\x0B-\x1F\x7F]/g, "");
@@ -147,9 +148,16 @@ function invalidArgText(theme: RenderTheme): string {
   return theme.fg("error", "[invalid arg]");
 }
 
+function isPathSeparator(char: string | undefined): boolean {
+  return char === "/" || char === sep;
+}
+
 function shortenPath(path: string): string {
   const home = homedir();
-  return home && path.startsWith(home) ? `~${path.slice(home.length)}` : path;
+  if (!home || !path.startsWith(home)) return path;
+  if (path === home) return "~";
+  const boundary = isPathSeparator(home.at(-1)) ? home.length - 1 : home.length;
+  return isPathSeparator(path[boundary]) ? `~${path.slice(boundary)}` : path;
 }
 
 function formatToolTitle(toolName: string, theme: RenderTheme): string {

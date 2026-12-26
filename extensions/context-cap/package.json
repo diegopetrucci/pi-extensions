@@ -15,6 +15,7 @@
     "directory": "extensions/context-cap"
   },
   "files": [
+    "object-guards.ts",
     "index.ts",
     "README.md",
     "CHANGELOG.md",

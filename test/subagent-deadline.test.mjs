@@ -138,6 +138,39 @@ test("slow shutdown returns control at a bounded wait but retains ownership", as
   }
 });
 
+test("a prompt can reserve final usage time without exceeding a short run deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  const guard = createSubagentRun("child", 100);
+  const prompt = Promise.withResolvers();
+  const events = [];
+  const child = {
+    abort() {
+      events.push("abort");
+      throw new Error("already closed");
+    },
+  };
+  const running = assert
+    .rejects(
+      guard.prompt(child, () => prompt.promise, 1000),
+      /timed out/,
+    )
+    .then(() => events.push("returned"));
+  t.mock.timers.tick(49);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, []);
+  t.mock.timers.tick(1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["abort"]);
+  t.mock.timers.tick(50);
+  await running;
+  await guard.cleanup(async () => events.push("dispose"));
+  assert.deepEqual(events, ["abort", "returned"]);
+  prompt.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["abort", "returned", "dispose"]);
+});
+
 test("completing exactly at the deadline loses to expiry", async (t) => {
   let now = 0;
   t.mock.method(performance, "now", () => now);

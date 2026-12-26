@@ -4,6 +4,8 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const PROVIDER_ID = "openai-codex";
 const JWT_CLAIM_PATH = "https://api.openai.com/auth";
+// Node replaces delays above the signed 32-bit limit with 1 ms.
+export const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
  * Usage status is deliberately separate from a snapshot. A direct OpenAI
@@ -137,8 +139,13 @@ function getAccountIdFromAccessToken(accessToken: string): string | undefined {
     // the account identity is the exact JWT claim used when credentials are
     // created, not a separately loaded account option.
     const parts = accessToken.split(".");
-    if (parts.length !== 3) return undefined;
-    const payload = JSON.parse(atob(parts[1] ?? "")) as unknown;
+    const encoded = parts[1];
+    if (parts.length !== 3 || !encoded) return undefined;
+    const bytes = Buffer.from(encoded, "base64url");
+    // Buffer tolerates invalid characters and padding. Require canonical JWT encoding.
+    if (bytes.toString("base64url") !== encoded) return undefined;
+    const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const payload = JSON.parse(json) as unknown;
     if (!isRecord(payload)) return undefined;
     const auth = payload[JWT_CLAIM_PATH];
     if (!isRecord(auth)) return undefined;
@@ -254,7 +261,7 @@ export async function fetchOpenAICodexUsage(
   }
 
   const controller = new AbortController();
-  const timeoutMs = options?.timeoutMs ?? 10_000;
+  const timeoutMs = Math.min(options?.timeoutMs ?? 10_000, MAX_NODE_TIMER_DELAY_MS);
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {

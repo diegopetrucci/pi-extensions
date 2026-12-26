@@ -132,8 +132,10 @@ async function prepareIsolatedEnvironment(tempRoot, profileDir) {
   return { home, cacheDir, tmpDir };
 }
 
-function stripTerminalFormatting(text) {
-  return text.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+export function stripTerminalFormatting(text) {
+  return text
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
 }
 
 function renderedText(component, width) {
@@ -161,9 +163,9 @@ function formatLaunchEnvironment(environment) {
   return [...staticAssignments, ...dynamicAssignments].join(" ");
 }
 
-async function exerciseLaunchEnvironmentWhitelist(tempRoot) {
+export async function exerciseLaunchEnvironmentWhitelist(tempRoot, inheritedPath = INHERITED_PATH) {
   const preparedUnderHerdr = {
-    PATH: INHERITED_PATH,
+    PATH: inheritedPath,
     HOME: path.join(tempRoot, "launch-home"),
     USERPROFILE: path.join(tempRoot, "launch-home"),
     XDG_CONFIG_HOME: path.join(tempRoot, "launch-home", ".config"),
@@ -198,7 +200,6 @@ async function exerciseLaunchEnvironmentWhitelist(tempRoot) {
       `launch environment must preserve ${key} presence at execution time`,
     );
   }
-  assertCondition(!launchPrefix.includes("herdr"), "launch environment froze preparer terminal");
   assertCondition(
     !launchPrefix.includes("OPENAI_API_KEY") && !launchPrefix.includes("WARP_SECRET_SENTINEL"),
     "launch environment included an unapproved secret variable",
@@ -209,12 +210,14 @@ async function exerciseLaunchEnvironmentWhitelist(tempRoot) {
   const { stdout } = await run("sh", ["-c", `${launchPrefix} sh -c ${shellQuote(probeScript)}`], {
     env: launchEnvironment,
   });
-  assertCondition(stdout.includes("TERM_PROGRAM=ghostty"), "launch terminal was not detected");
-  assertCondition(
-    stdout.includes("TERM_PROGRAM_VERSION=1.2.3"),
-    "launch terminal version was not detected",
-  );
-  assertCondition(!stdout.includes("herdr"), "preparer terminal leaked into launch environment");
+  // Static paths may contain the preparer's name. Check the launched shell's fields directly.
+  const fields = stdout.split("\n");
+  for (const key of ["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"]) {
+    assertCondition(
+      fields.includes(`${key}=${launchEnvironment[key]}`),
+      `launch terminal value for ${key} was not detected`,
+    );
+  }
   assertCondition(
     stdout.includes("OPENAI_API_KEY=<unset>") &&
       !stdout.includes("synthetic-provider-key-sentinel"),
@@ -1118,9 +1121,11 @@ async function main() {
   }
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }

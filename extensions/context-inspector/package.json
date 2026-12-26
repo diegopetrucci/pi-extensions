@@ -16,6 +16,8 @@
     "directory": "extensions/context-inspector"
   },
   "files": [
+    "inline-script.ts",
+    "object-guards.ts",
     "index.ts",
     "windows-report-open.ts",
     "README.md",

@@ -323,10 +323,38 @@ test("full-message fence metadata preserves rows, coordinates, and section conte
   const data = {
     lines: lines.map((text, index) => ({ number: index + 1, text })),
     sections: [
-      { id: "section-1", index: 1, startLine: 1, endLine: 1, preview: "# Heading" },
-      { id: "section-2", index: 2, startLine: 2, endLine: 3, preview: "```ts" },
-      { id: "section-3", index: 3, startLine: 5, endLine: 6, preview: "const other = 1;" },
-      { id: "section-4", index: 4, startLine: 8, endLine: 9, preview: "- unsafe" },
+      {
+        id: "section-1",
+        index: 1,
+        startLine: 1,
+        endLine: 1,
+        lineRange: "line 1",
+        preview: "# Heading",
+      },
+      {
+        id: "section-2",
+        index: 2,
+        startLine: 2,
+        endLine: 3,
+        lineRange: "lines 2-3",
+        preview: "```ts",
+      },
+      {
+        id: "section-3",
+        index: 3,
+        startLine: 5,
+        endLine: 6,
+        lineRange: "lines 5-6",
+        preview: "const other = 1;",
+      },
+      {
+        id: "section-4",
+        index: 4,
+        startLine: 8,
+        endLine: 9,
+        lineRange: "lines 8-9",
+        preview: "- unsafe",
+      },
     ],
   };
 

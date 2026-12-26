@@ -17,13 +17,16 @@
     "directory": "extensions/annotate-git-diff"
   },
   "files": [
+    "object-guards.ts",
     "index.ts",
     "clipboard.ts",
     "git.ts",
     "prompt.ts",
+    "window-result.ts",
     "quiet-glimpse.ts",
     "review-server.ts",
     "types.ts",
+    "inline-script.ts",
     "ui.ts",
     "watch.ts",
     "web",

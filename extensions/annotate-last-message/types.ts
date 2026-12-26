@@ -8,6 +8,7 @@ export interface LastAssistantMessageSection {
   index: number;
   startLine: number;
   endLine: number;
+  lineRange: string;
   preview: string;
 }
 

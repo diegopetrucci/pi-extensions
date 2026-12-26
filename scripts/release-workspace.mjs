@@ -104,6 +104,7 @@ export function assertStablePackageVersion(name, version) {
 }
 
 export function releaseOrder(selected) {
+  const root = selected.find((pkg) => pkg.umbrella);
   const selectedNames = new Set(selected.map((pkg) => pkg.name));
   const outgoing = new Map(selected.map((pkg) => [pkg.name, new Set()]));
   const indegree = new Map(selected.map((pkg) => [pkg.name, 0]));
@@ -114,6 +115,10 @@ export function releaseOrder(selected) {
       ),
     );
     for (const dependency of internalDependencies) {
+      if (!pkg.umbrella && dependency === root?.name)
+        throw new Error(
+          `${pkg.name} depends on selected root ${dependency}, which must be published last`,
+        );
       outgoing.get(dependency).add(pkg.name);
       indegree.set(pkg.name, indegree.get(pkg.name) + 1);
     }
@@ -136,8 +141,7 @@ export function releaseOrder(selected) {
         indegree.set(dependent, indegree.get(dependent) - 1);
     }
   }
-  const umbrella = ordered.find((pkg) => pkg.umbrella);
-  return umbrella ? [...ordered.filter((pkg) => !pkg.umbrella), umbrella] : ordered;
+  return ordered;
 }
 
 export function isExactNotFound(result) {
@@ -153,5 +157,8 @@ export function isExactNotFound(result) {
     codes.length > 0 &&
     codes.every((code) => code === "ETARGET") &&
     /No matching version found/i.test(output);
-  return (hasOnly404Codes || hasOnlyTargetCodes) && !/\b(?!404\b)[45]\d\d\b/.test(output);
+  // npm diagnostics also include package versions, e.g. foo@1.2.500.
+  const conflictingStatus =
+    /(?:^\s*|\b(?:http(?:\/[\d.]+)?|status(?:\s*code)?|code|error|err!|get|head)["']?[\s:=]+["']?)(?!404\b)[45]\d\d\b(?!\.\d)/im;
+  return (hasOnly404Codes || hasOnlyTargetCodes) && !conflictingStatus.test(output);
 }
