@@ -1247,7 +1247,8 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
     },
 
     renderCall(args, theme) {
-      const task = args.task.length > 90 ? `${args.task.slice(0, 90)}...` : args.task;
+      const rawTask = typeof args.task === "string" && args.task ? args.task : "Waiting for task…";
+      const task = rawTask.length > 90 ? `${rawTask.slice(0, 90)}...` : rawTask;
       const mode = args.includeBash ? "read-only+bash" : "read-only";
       const override = args.model ? ` ${theme.fg("muted", `[${args.model}]`)}` : "";
       const thinking = args.thinkingLevel

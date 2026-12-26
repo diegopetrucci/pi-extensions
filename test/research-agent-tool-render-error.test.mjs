@@ -347,6 +347,18 @@ test("oracle tool rejects blank tasks and reports missing models without spawnin
   assert.deepEqual(spawnCalls, []);
 });
 
+for (const role of ["oracle", "contrarian"]) {
+  test(`${role} previews partial calls before a task string arrives`, async () => {
+    const tool = await getTool(`extensions/${role}/index.ts`, role);
+    for (const args of [{}, { task: null }, { task: 42 }]) {
+      const lines = renderLines(tool.renderCall(args, plainTheme, {}));
+      assert.deepEqual(lines, [`${role} read-only`, "  Waiting for task…"]);
+    }
+    const lines = renderLines(tool.renderCall({ task: "inspect" }, plainTheme, {}));
+    assert.equal(lines[1], "  inspect");
+  });
+}
+
 test("oracle renderCall and renderResult cover fallback, collapsed error, and expanded branches", async () => {
   const tool = await getTool("extensions/oracle/index.ts", "oracle");
 
