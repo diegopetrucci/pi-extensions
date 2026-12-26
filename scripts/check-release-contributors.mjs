@@ -230,36 +230,39 @@ export async function collectContributors({ from, to, run = defaultRun }) {
     contributors.set(login, [...(contributors.get(login) ?? []), evidence]);
   };
   const commits = parseCommits(log.stdout);
+  const metadata = await Array.fromAsync(commitMetadata(run, commits));
   const lookups = new Map();
-  const cachedLogin = (email) => {
+  // GitHub can identify private commit addresses that public email search cannot.
+  // Seed the whole range first. Conflicting identities require manual verification.
+  for (const { commit, authorLogin } of metadata) {
+    if (!authorLogin || isIgnoredEmail(commit.email)) continue;
+    const key = commit.email.toLowerCase();
+    if (!lookups.has(key)) lookups.set(key, authorLogin);
+    else if (lookups.get(key)?.toLowerCase() !== authorLogin.toLowerCase())
+      lookups.set(key, undefined);
+  }
+  const cachedLogin = async (email) => {
     const key = email.toLowerCase();
-    if (!lookups.has(key)) lookups.set(key, loginForEmail(run, email));
+    if (!lookups.has(key)) lookups.set(key, await loginForEmail(run, email));
     return lookups.get(key);
   };
-  // Emails of range commit authors whose resolved login is the owner; derived, never hardcoded.
-  const ownerEmails = new Set();
-  for await (const { commit, authorLogin, merged } of commitMetadata(run, commits)) {
+  for (const { commit, authorLogin, merged } of metadata) {
     let author = authorLogin;
     if (!author && !isIgnoredEmail(commit.email)) author = await cachedLogin(commit.email);
-    if (author) {
-      add(author, `commit ${commit.sha}`);
-      if (OWNER_LOGINS.includes(author.toLowerCase())) ownerEmails.add(commit.email.toLowerCase());
-    } else if (!isIgnoredEmail(commit.email)) unresolved.add(commit.email);
+    if (author) add(author, `commit ${commit.sha}`);
+    else if (!isIgnoredEmail(commit.email)) unresolved.add(commit.email);
     for (const { number, login } of merged) {
       if (login) add(login, `PR #${number}`);
     }
   }
   for (const commit of commits) {
     for (const email of commit.coAuthors) {
-      if (ownerEmails.has(email.toLowerCase()) || isIgnoredEmail(email)) continue;
+      if (isIgnoredEmail(email)) continue;
       const login = await cachedLogin(email);
-      if (login) add(login, `co-author of ${commit.sha}`);
-      else unresolved.add(email);
+      if (!login) unresolved.add(email);
+      else if (!OWNER_LOGINS.includes(login.toLowerCase()))
+        add(login, `co-author of ${commit.sha}`);
     }
-  }
-  for (const email of [...unresolved]) {
-    if (ownerEmails.has(email.toLowerCase())) unresolved.delete(email);
-    if (isIgnoredEmail(email)) unresolved.delete(email);
   }
   return { contributors, unresolved: [...unresolved].sort() };
 }

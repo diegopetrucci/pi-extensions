@@ -104,6 +104,39 @@ test("main fails when co-author is not credited", async () => {
   assert.ok(errors.some((e) => e.includes("@bob")));
 });
 
+test("coauthors reuse unambiguous private author emails across the whole range", async () => {
+  const log = [
+    "abc1234\x1fowner@example.invalid\x1ffix\nCo-authored-by: A <A@private.invalid>\n\x1e",
+    "bcd2345\x1fa@private.invalid\x1fchange\x1e",
+    "cde3456\x1fA@private.invalid\x1fchange\x1e",
+  ].join("");
+  const collect = (login) =>
+    collectContributors({
+      from: "a",
+      to: "b",
+      run: async (file, args) => {
+        if (file === "git") return { code: 0, stdout: log, stderr: "" };
+        assert.equal(args[1], "graphql", "private author emails should not be searched");
+        const result = JSON.parse(metadata(args).stdout);
+        result.data.repository.c1.author.user.login = login;
+        result.data.repository.c2.author.user.login = "Alice";
+        return { code: 0, stdout: JSON.stringify(result) };
+      },
+    });
+  for (const login of ["Alice", null]) {
+    const known = await collect(login);
+    assert.deepEqual(known.unresolved, []);
+    assert.ok(known.contributors.get("Alice").includes("co-author of abc1234"));
+    assert.ok(known.contributors.get("Alice").includes("commit bcd2345"));
+  }
+
+  const ambiguous = await collect("Bob");
+  assert.deepEqual(ambiguous.unresolved, ["A@private.invalid"]);
+  for (const login of ["Alice", "Bob"]) {
+    assert.ok(!ambiguous.contributors.get(login).includes("co-author of abc1234"));
+  }
+});
+
 test("owner emails are derived from range commits, not hardcoded", async () => {
   const log =
     "abc123\x1fowner@private.example\x1fchange\n\nCo-authored-by: Me <OWNER@private.example>\nCo-authored-by: TLH <hi@thelastharness.com>\n\x1e";
