@@ -20,8 +20,14 @@ export type ModelPreferences = {
 
 function parseVersionScore(text: string, separators: VersionSeparators): number {
   const pattern = separators === "dots" ? /\d+(?:\.\d+){0,2}/g : /\d+(?:[._-]\d+)*/g;
+  // Remove snapshot dates before splitting on each role's version separators.
+  // Four or more digits also cover compact dates, build IDs and token counts.
+  const versionText = text
+    .replace(/(?:19|20)\d{2}(?:[-_./]\d{1,2}){1,2}(?!\d)/g, " ")
+    .replace(/\d{4,}/g, " ")
+    .replace(/(?:\d+x)?\d+(?:\.\d+)?\s*(?:[kmbt]|-?bit|tokens?)(?![a-z0-9])/g, " ");
   let best = 0;
-  for (const match of text.match(pattern) ?? []) {
+  for (const match of versionText.match(pattern) ?? []) {
     const [major = "0", minor = "0", patch = "0"] = match.split(/[._-]/);
     const score = Number(major) * 1_000_000 + Number(minor) * 1_000 + Number(patch);
     if (score > best) best = score;
