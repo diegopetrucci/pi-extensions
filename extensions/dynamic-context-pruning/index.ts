@@ -562,29 +562,31 @@ export function isProtectedPath(value: string, protections: PruneProtections): b
   return protections.pathGlobs.some((glob) => globToRegExp(glob).test(normalized));
 }
 
-/** Shallow-collect string values from a tool-call arguments object, for path-glob matching. */
+/** Collect nested argument strings in traversal order. Only explicit depth limits truncate the search. */
 export function collectArgStringValues(
   args: Record<string, unknown> | undefined,
-  depth = 2,
+  depth = Infinity,
 ): string[] {
-  if (!args || typeof args !== "object") return [];
+  if (!isRecord(args)) return [];
+  if (!Number.isFinite(depth) && depth !== -Infinity) depth = Infinity;
   const out: string[] = [];
-  const visit = (value: unknown, remainingDepth: number) => {
+  const seen = new Map<object, number>();
+  const stack: { value: unknown; remaining: number }[] = [{ value: args, remaining: depth }];
+  while (stack.length) {
+    const { value, remaining } = stack.pop()!;
     if (typeof value === "string") {
       out.push(value);
-      return;
+      continue;
     }
-    if (remainingDepth <= 0) return;
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item, remainingDepth - 1);
-      return;
+    if (!isRecord(value) || remaining <= 0) continue;
+    // Ignore cycles, but allow a shorter path to a shared object when depth is limited.
+    if ((seen.get(value) ?? -1) >= remaining) continue;
+    seen.set(value, remaining);
+    const children = Object.values(value);
+    for (let i = children.length - 1; i >= 0; i--) {
+      stack.push({ value: children[i], remaining: remaining - 1 });
     }
-    if (value && typeof value === "object") {
-      for (const item of Object.values(value as Record<string, unknown>))
-        visit(item, remainingDepth - 1);
-    }
-  };
-  visit(args, depth);
+  }
   return out;
 }
 

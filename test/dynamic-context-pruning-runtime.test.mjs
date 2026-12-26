@@ -149,3 +149,37 @@ test("duplicate IDs in the request or projection alone suppress replay and autom
   assert.match(s.selections[0][0], /not pruned/);
   assert.equal(branch.length, raw.length + 1);
 });
+
+test("nested path arguments protect all automatic strategies, replay and both halves in simulations", async () => {
+  const { computeSimulatedRangeExclusions } =
+    await import("../extensions/dynamic-context-pruning/scripts/benchmark.mjs");
+  const config = dcp.defaultConfig();
+  config.gate.mode = "off";
+  config.protections.pathGlobs.push("**/private-?");
+  const args = { path: "a", edits: [{ oldText: "/repo/.env" }], text: "x".repeat(900) };
+  const [call, result] = tool("x", "read", args);
+  const messages = [
+    user(),
+    call,
+    { ...result, isError: true },
+    ...tool("y", "read", args),
+    ...tool("z", "lookup", { nested: [[[{ path: "folder/private-1" }]]] }),
+    ...tool("ordinary"),
+    ...age(5),
+  ];
+  const input = { messages, config, persistedDecisions: [], knownIdempotencyKeys: new Set() };
+  for (const strategy of dcp.STRATEGIES) assert.ok(strategy.propose(input).length);
+  assert.deepEqual(dcp.runDynamicContextPruningPipeline(input).messages, messages);
+  const replay = dcp.runDynamicContextPruningPipeline({
+    ...input,
+    persistedDecisions: [decision("x"), decision("z")],
+  });
+  assert.deepEqual(replay.messages, messages);
+  assert.deepEqual(replay.newlyAppliedStats, []);
+  const excluded = computeSimulatedRangeExclusions(
+    messages,
+    dcp.buildToolCallPairIndex(messages),
+    config.protections,
+  );
+  assert.deepEqual(excluded.slice(1, 9), [true, true, true, true, true, true, false, false]);
+});

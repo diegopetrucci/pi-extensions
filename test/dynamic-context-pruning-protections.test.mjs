@@ -212,3 +212,13 @@ test("estimateTokensForText/Content use a simple chars/4-style estimate", () => 
   assert.equal(estimateTokensForContent([{ type: "text", text: "abcd" }]), 1);
   assert.ok(estimateTokensForContent([{ type: "image", data: "x", mimeType: "image/png" }]) > 0);
 });
+
+test("argument traversal handles deep arrays and cycles while respecting explicit depths", () => {
+  const args = { plain: "a", items: [{ path: "b" }], tail: "c" };
+  assert.deepEqual(collectArgStringValues(args, 2), ["a", "c"]);
+  assert.deepEqual(collectArgStringValues(args), ["a", "b", "c"]);
+  args.self = args;
+  let deep = args;
+  for (let i = 0; i < 20000; i++) deep = { deep };
+  assert.deepEqual(collectArgStringValues(deep), ["a", "b", "c"]);
+});
