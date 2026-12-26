@@ -429,6 +429,63 @@ test("annotate-git-diff prompt helper skips blank comments while preserving numb
   );
 });
 
+test("review feedback distinguishes literal arrows and the two ends of a rename", async () => {
+  const changes = [
+    ["A", "a -> b"],
+    ["A", '"a -> b"'],
+    ["R100", "a", "b"],
+    ["R100", "x -> y", "z"],
+    ["R100", "x", "y -> z"],
+    ["R100", "left::middle", "right"],
+    ["R100", "left", "middle::right"],
+  ];
+  const pi = {
+    async exec(_command, [op]) {
+      return {
+        code: 0,
+        stdout: op === "rev-parse" ? "parent\n" : changes.flat().join("\0") + "\0",
+      };
+    },
+  };
+  const files = await getCommitFiles(pi, "/repo", "abc123");
+  const comments = ["a -> b", "b", "z", "y -> z"].map((path) => ({
+    fileId: files.find((file) => file.path === path).id,
+    scope: "commits",
+    commitShort: "abc123",
+    side: "file",
+    body: "Check " + path,
+  }));
+  const prompt = composeReviewPrompt(files, { overallComment: "", comments });
+  assert.deepEqual(
+    prompt.split("\n").filter((line) => line.includes("[commit ")),
+    [
+      '1. [commit abc123] "a -> b"',
+      "2. [commit abc123] a -> b",
+      '3. [commit abc123] "x -> y" -> z',
+      '4. [commit abc123] x -> "y -> z"',
+    ],
+  );
+  assert.equal(new Set(files.map((file) => file.gitDiff.displayPath)).size, changes.length);
+  const otherCommit = await getCommitFiles(pi, "/repo", "def456");
+  assert.equal(new Set([...files, ...otherCommit].map((file) => file.id)).size, 2 * changes.length);
+});
+
+test("All Files feedback uses the current filename when a rename matches an unchanged path", () => {
+  const files = [
+    { id: "literal", path: "a -> b", gitDiff: null },
+    { id: "rename", path: "b", gitDiff: { displayPath: "a -> b" } },
+  ];
+  const comments = files.map((file) => ({
+    fileId: file.id,
+    scope: "all",
+    side: "file",
+    body: "Check " + file.path,
+  }));
+  const prompt = composeReviewPrompt(files, { overallComment: "", comments });
+  assert.match(prompt, /^1\. \[all files\] a -> b$/m);
+  assert.match(prompt, /^2\. \[all files\] b$/m);
+});
+
 test("annotate-git-diff commit file helper sorts files and preserves rename metadata", async () => {
   const execCalls = [];
   const pi = {
@@ -462,9 +519,12 @@ test("annotate-git-diff commit file helper sorts files and preserves rename meta
 
   const files = await getCommitFiles(pi, "/repo", "abc123");
 
-  assert.deepEqual(files, [
+  const metadata = files.map(({ id, ...file }) => {
+    assert.ok(typeof id === "string" && id.length > 0);
+    return file;
+  });
+  assert.deepEqual(metadata, [
     {
-      id: "commit::abc123::src/a-first.ts",
       path: "src/a-first.ts",
       worktreeStatus: null,
       hasWorkingTreeFile: false,
@@ -481,7 +541,6 @@ test("annotate-git-diff commit file helper sorts files and preserves rename meta
       mimeType: null,
     },
     {
-      id: "commit::abc123::src/old-name.ts -> src/new-name.ts",
       path: "src/new-name.ts",
       worktreeStatus: null,
       hasWorkingTreeFile: false,
@@ -498,7 +557,6 @@ test("annotate-git-diff commit file helper sorts files and preserves rename meta
       mimeType: null,
     },
     {
-      id: "commit::abc123::src/z-last.ts",
       path: "src/z-last.ts",
       worktreeStatus: null,
       hasWorkingTreeFile: false,

@@ -265,11 +265,15 @@ async function getWorkingTreeStatusInfo(
   return parseStatusPorcelainZ(output);
 }
 
+function displayPathPart(path: string): string {
+  return path.includes("->") || path.includes('"') ? JSON.stringify(path) : path;
+}
+
 function toDisplayPath(change: ChangedPath): string {
   if (change.status === "renamed") {
-    return `${change.oldPath ?? ""} -> ${change.newPath ?? ""}`;
+    return `${displayPathPart(change.oldPath ?? "")} -> ${displayPathPart(change.newPath ?? "")}`;
   }
-  return change.newPath ?? change.oldPath ?? "(unknown)";
+  return displayPathPart(change.newPath ?? change.oldPath ?? "(unknown)");
 }
 
 function toComparison(change: ChangedPath): ReviewFileComparison {
@@ -283,20 +287,8 @@ function toComparison(change: ChangedPath): ReviewFileComparison {
   };
 }
 
-function buildBranchFileId(
-  path: string,
-  hasWorkingTreeFile: boolean,
-  gitDiff: ReviewFileComparison,
-): string {
-  return ["branch", path, hasWorkingTreeFile ? "working" : "gone", gitDiff.displayPath].join("::");
-}
-
 function buildSnapshotFileId(path: string, hasWorkingTreeFile: boolean): string {
   return ["snapshot", path, hasWorkingTreeFile ? "working" : "head"].join("::");
-}
-
-function buildCommitFileId(sha: string, comparison: ReviewFileComparison): string {
-  return ["commit", sha, comparison.displayPath].join("::");
 }
 
 async function getRevisionContent(
@@ -459,18 +451,16 @@ function bufferToDataUrl(buffer: Buffer, mimeType: string): string | null {
   return `data:${mimeType};base64,${buffer.toString("base64")}`;
 }
 
-function toReviewFile(
-  change: ChangedPath,
-  options: { id: string; worktreeStatus: ChangeStatus | null; hasWorkingTreeFile: boolean },
-): ReviewFile {
+function toReviewFile(change: ChangedPath, commitSha: string | null): ReviewFile {
+  const usesWorkingTree = commitSha === null || isWorkingTreeCommitSha(commitSha);
   const comparison = toComparison(change);
   const path = change.newPath ?? change.oldPath ?? comparison.displayPath;
   const meta = classifyFilePath(path);
   return {
-    id: options.id,
+    id: JSON.stringify([commitSha, change.oldPath, change.newPath]),
     path,
-    worktreeStatus: options.worktreeStatus,
-    hasWorkingTreeFile: options.hasWorkingTreeFile,
+    worktreeStatus: usesWorkingTree ? change.status : null,
+    hasWorkingTreeFile: usesWorkingTree && change.newPath != null,
     inGitDiff: true,
     gitDiff: comparison,
     kind: meta.kind,
@@ -672,7 +662,7 @@ async function getAllReviewFiles(
   repoRoot: string,
   branchChanges: ChangedPath[],
 ): Promise<{ allFiles: ReviewFile[]; branchFiles: ReviewFile[] }> {
-  const branchFiles = branchChanges.map(toBranchReviewFile);
+  const branchFiles = branchChanges.map((change) => toReviewFile(change, null));
   const branchFilesByPath = new Map(branchFiles.map((file) => [file.path, file]));
   const seenPaths = new Set<string>();
   const allFiles: ReviewFile[] = [];
@@ -694,16 +684,6 @@ async function getAllReviewFiles(
 
 function compareReviewFiles(a: ReviewFile, b: ReviewFile): number {
   return a.path.localeCompare(b.path);
-}
-
-function toBranchReviewFile(change: ChangedPath): ReviewFile {
-  const comparison = toComparison(change);
-  const path = change.newPath ?? change.oldPath ?? comparison.displayPath;
-  return toReviewFile(change, {
-    id: buildBranchFileId(path, change.newPath != null, comparison),
-    worktreeStatus: change.status,
-    hasWorkingTreeFile: change.newPath != null,
-  });
 }
 
 export async function getReviewWindowData(
@@ -799,16 +779,7 @@ export async function getCommitFiles(
     const changes = (await getWorkingTreeReviewChanges(pi, repoRoot, repositoryHasHead)).filter(
       (change) => isIncludedReviewPath(change.newPath ?? change.oldPath ?? ""),
     );
-    return changes
-      .map((change): ReviewFile => {
-        const comparison = toComparison(change);
-        return toReviewFile(change, {
-          id: buildCommitFileId(sha, comparison),
-          worktreeStatus: change.status,
-          hasWorkingTreeFile: change.newPath != null,
-        });
-      })
-      .sort(compareReviewFiles);
+    return changes.map((change) => toReviewFile(change, sha)).sort(compareReviewFiles);
   }
 
   // Compare commits with their first parent so merge commits expose the merge result.
@@ -848,16 +819,7 @@ export async function getCommitFiles(
   const changes = parseNameStatusZ(output).filter((change) =>
     isIncludedReviewPath(change.newPath ?? change.oldPath ?? ""),
   );
-  return changes
-    .map((change): ReviewFile => {
-      const comparison = toComparison(change);
-      return toReviewFile(change, {
-        id: buildCommitFileId(sha, comparison),
-        worktreeStatus: null,
-        hasWorkingTreeFile: false,
-      });
-    })
-    .sort(compareReviewFiles);
+  return changes.map((change) => toReviewFile(change, sha)).sort(compareReviewFiles);
 }
 
 export async function loadReviewFileContents(

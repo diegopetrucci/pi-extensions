@@ -735,6 +735,36 @@ test("preserves quoted, backslash, whitespace, and non-ASCII filenames with thei
   assert.equal(commitContents.modifiedContent, "new\n");
 });
 
+test("commits and working changes keep a rename distinct from a literal arrow path", async (t) => {
+  if (process.platform === "win32") return t.skip("Windows restricts filenames containing >");
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-rename-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  await writeFile(path.join(repoDir, "a"), "renamed\n");
+  git(repoDir, "add", "a");
+  git(repoDir, "commit", "-m", "base");
+  git(repoDir, "mv", "a", "b");
+  await writeFile(path.join(repoDir, "a -> b"), "literal\n");
+  git(repoDir, "add", ".");
+
+  const { files: branchFiles, commits } = await getReviewWindowData(pi, repoDir);
+  const ids = new Set(branchFiles.map((file) => file.id));
+  assert.equal(ids.size, 2);
+  async function checkFiles(sha) {
+    const files = await getCommitFiles(pi, repoDir, sha);
+    assert.deepEqual(sortedPaths(files), ["a -> b", "b"]);
+    for (const file of files) {
+      assert.ok(!ids.has(file.id), `reused id for ${sha} ${file.path}`);
+      ids.add(file.id);
+      const contents = await loadReviewFileContents(pi, repoDir, file, "commits", sha);
+      assert.equal(contents.modifiedContent, file.path === "b" ? "renamed\n" : "literal\n");
+    }
+  }
+  await checkFiles(commits[0].sha);
+  git(repoDir, "commit", "-m", "rename and literal path");
+  await checkFiles(git(repoDir, "rev-parse", "HEAD"));
+});
+
 for (const toSymlink of [true, false]) {
   const direction = toSymlink ? "file to symlink" : "symlink to file";
   test(`reviews a ${direction} change in branch, working tree and commit diffs`, async (t) => {
