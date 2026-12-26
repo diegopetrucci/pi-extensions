@@ -186,8 +186,8 @@ async function readPidFile(pidFile) {
  * Build a DefaultResourceLoader using the extension's real guard + MCP factories.
  * `projectTrusted` is passed to SettingsManager.inMemory.
  */
-async function makeSession(mod, { cwd, agentDir, projectTrusted, guardFactory, tools }) {
-  const { createMcpSubagentFactories } = mod.__test__;
+async function makeSession(t, mod, { cwd, agentDir, projectTrusted, guardFactory, tools }) {
+  const { createMcpSubagentFactories, disposeSubagentSession } = mod.__test__;
   const settingsManager = SettingsManager.inMemory({}, { projectTrusted });
   const resourceLoader = new DefaultResourceLoader({
     cwd,
@@ -204,15 +204,20 @@ async function makeSession(mod, { cwd, agentDir, projectTrusted, guardFactory, t
     agentsFilesOverride: () => ({ agentsFiles: [] }),
   });
   await resourceLoader.reload();
-  const created = await createAgentSession({
+  const { session } = await createAgentSession({
     cwd,
     resourceLoader,
     settingsManager,
     sessionManager: SessionManager.inMemory(cwd),
     tools,
   });
-  await created.session.bindExtensions({ mode: "json" });
-  return created.session;
+  // Binding can start a server before rejecting. Share one shutdown with the
+  // explicit disposal used by tests that verify the server has exited.
+  let disposal;
+  const dispose = () => (disposal ??= disposeSubagentSession(session));
+  t.after(dispose);
+  await session.bindExtensions({ mode: "json" });
+  return { session, dispose };
 }
 
 // ============================================================================
@@ -322,10 +327,9 @@ test("trust integration: host untrusted → global server connects, project serv
   setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
 
   const mod = await loadExtension("extensions/code-reviewer/index.ts");
-  const { SUBAGENT_MCP_TOOLS, disposeSubagentSession, createCodeReviewerRuntimeGuardExtension } =
-    mod.__test__;
+  const { SUBAGENT_MCP_TOOLS, createCodeReviewerRuntimeGuardExtension } = mod.__test__;
 
-  const session = await makeSession(mod, {
+  const { session, dispose } = await makeSession(t, mod, {
     cwd: projectDir,
     agentDir,
     projectTrusted: false, // host is NOT trusted
@@ -353,7 +357,7 @@ test("trust integration: host untrusted → global server connects, project serv
     "project mcp tool must not be active when host is untrusted",
   );
 
-  await disposeSubagentSession(session);
+  await dispose();
 
   // Global server must have been killed.
   await waitUntil(() => existsSync(globalPidFile));
@@ -372,10 +376,9 @@ test("trust integration: host trusted + same cwd → project server connects", a
   setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
 
   const mod = await loadExtension("extensions/code-reviewer/index.ts");
-  const { SUBAGENT_MCP_TOOLS, disposeSubagentSession, createCodeReviewerRuntimeGuardExtension } =
-    mod.__test__;
+  const { SUBAGENT_MCP_TOOLS, createCodeReviewerRuntimeGuardExtension } = mod.__test__;
 
-  const session = await makeSession(mod, {
+  const { session, dispose } = await makeSession(t, mod, {
     cwd: projectDir,
     agentDir,
     projectTrusted: true, // host IS trusted
@@ -394,7 +397,7 @@ test("trust integration: host trusted + same cwd → project server connects", a
   );
   assert.ok(projectOk, "project mcp server must connect when host is trusted and cwd matches");
 
-  await disposeSubagentSession(session);
+  await dispose();
 });
 
 test("trust integration: host trusted + different cwd → project server NOT spawned", async (t) => {
@@ -408,7 +411,6 @@ test("trust integration: host trusted + different cwd → project server NOT spa
   const mod = await loadExtension("extensions/code-reviewer/index.ts");
   const {
     SUBAGENT_MCP_TOOLS,
-    disposeSubagentSession,
     createCodeReviewerRuntimeGuardExtension,
     resolveSubagentProjectTrusted,
   } = mod.__test__;
@@ -423,7 +425,7 @@ test("trust integration: host trusted + different cwd → project server NOT spa
     "trusted host + different cwd → projectTrusted must be false",
   );
 
-  const session = await makeSession(mod, {
+  const { session, dispose } = await makeSession(t, mod, {
     cwd: differentCwd,
     agentDir,
     projectTrusted,
@@ -443,7 +445,7 @@ test("trust integration: host trusted + different cwd → project server NOT spa
     "project mcp tool must not be active when cwd differs",
   );
 
-  await disposeSubagentSession(session);
+  await dispose();
 });
 
 test("trust integration: older-host stub (no isProjectTrusted) → project server NOT spawned", async (t) => {
@@ -462,9 +464,8 @@ test("trust integration: older-host stub (no isProjectTrusted) → project serve
   assert.equal(projectTrusted, false, "older host stub must produce projectTrusted=false");
 
   // Build session with projectTrusted=false (fail-closed result)
-  const { SUBAGENT_MCP_TOOLS, disposeSubagentSession, createCodeReviewerRuntimeGuardExtension } =
-    mod.__test__;
-  const session = await makeSession(mod, {
+  const { SUBAGENT_MCP_TOOLS, createCodeReviewerRuntimeGuardExtension } = mod.__test__;
+  const { session, dispose } = await makeSession(t, mod, {
     cwd: projectDir,
     agentDir,
     projectTrusted: false,
@@ -479,7 +480,7 @@ test("trust integration: older-host stub (no isProjectTrusted) → project serve
     "project mcp server must NOT be spawned on older-host (fail-closed)",
   );
 
-  await disposeSubagentSession(session);
+  await dispose();
 });
 
 // ============================================================================
@@ -517,9 +518,9 @@ for (const ext of EXTENSIONS) {
     setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
 
     const mod = await loadExtension(ext.source);
-    const { SUBAGENT_MCP_TOOLS, disposeSubagentSession } = mod.__test__;
+    const { SUBAGENT_MCP_TOOLS } = mod.__test__;
     const guardFactory = ext.makeGuard(mod, root);
-    const session = await makeSession(mod, {
+    const { session, dispose } = await makeSession(t, mod, {
       cwd: root,
       agentDir,
       projectTrusted: false,
@@ -570,7 +571,7 @@ for (const ext of EXTENSIONS) {
     const pid = await readPidFile(pidFile);
     assert.ok(pid && pid > 0, "fixture server must write a valid PID");
 
-    await disposeSubagentSession(session);
+    await dispose();
 
     const dead = await waitUntil(() => !isAlive(pid), { timeoutMs: 4000 });
     assert.ok(dead, `${ext.label}: server (PID ${pid}) must exit after session_shutdown`);
@@ -606,9 +607,9 @@ for (const ext of EXTENSIONS) {
     setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
 
     const mod = await loadExtension(ext.source);
-    const { SUBAGENT_MCP_TOOLS, disposeSubagentSession } = mod.__test__;
+    const { SUBAGENT_MCP_TOOLS } = mod.__test__;
     const guardFactory = ext.makeGuard(mod, root);
-    const session = await makeSession(mod, {
+    const { session, dispose } = await makeSession(t, mod, {
       cwd: root,
       agentDir,
       projectTrusted: false,
@@ -673,7 +674,7 @@ for (const ext of EXTENSIONS) {
       `${ext.label}: deferred fixture_tool must return expected content; got: ${JSON.stringify(deferredResult.content)}`,
     );
 
-    await disposeSubagentSession(session);
+    await dispose();
   });
 }
 
@@ -714,6 +715,7 @@ test("absent-factories fallback: session builds cleanly when namespace lacks MCP
     tools: ["read", "mcp__*", "tool_search"],
   });
 
+  t.after(() => created.session.dispose());
   await assert.doesNotReject(
     () => created.session.bindExtensions({ mode: "json" }),
     "bindExtensions must not throw without MCP extension",
@@ -730,8 +732,6 @@ test("absent-factories fallback: session builds cleanly when namespace lacks MCP
     false,
     "no tool_search without tool-search extension",
   );
-
-  created.session.dispose();
 
   // Verify createMcpSubagentFactories is a correct Array-returning function on Pi 1.0.4.
   const mod = await loadExtension("extensions/code-reviewer/index.ts");
