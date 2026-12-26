@@ -911,39 +911,58 @@ export interface PruneTombstoneState {
  * Idempotent: replaying the same entries any number of times yields identical results.
  */
 export function resolvePruneTombstoneState(entries: MinimalSessionEntry[]): PruneTombstoneState {
+  return createPruneHistory(entries).snapshot();
+}
+
+function createPruneHistory(entries: MinimalSessionEntry[]) {
   const lastDecisionByKey = new Map<string, PruneDecisionRecord>();
   const lastEventKindByKey = new Map<string, "decision" | "restore">();
 
+  function decide(record: PruneDecisionRecord) {
+    lastDecisionByKey.set(record.idempotencyKey, record);
+    lastEventKindByKey.set(record.idempotencyKey, "decision");
+  }
+  function restore(key: string) {
+    lastEventKindByKey.set(key, "restore");
+  }
   for (const entry of entries) {
     if (entry.type !== "custom") continue;
     if (entry.customType === DECISION_ENTRY_TYPE) {
       const record = parseDecisionRecord(entry.data);
       if (!record) continue;
-      lastDecisionByKey.set(record.idempotencyKey, record);
-      lastEventKindByKey.set(record.idempotencyKey, "decision");
+      decide(record);
     } else if (entry.customType === RESTORE_ENTRY_TYPE) {
       const record = parseRestoreRecord(entry.data);
       if (!record) continue;
-      lastEventKindByKey.set(record.idempotencyKey, "restore");
+      restore(record.idempotencyKey);
     }
   }
 
-  const activeDecisions: PruneDecisionRecord[] = [];
-  const activeIdempotencyKeys = new Set<string>();
-  const restoredKeys = new Set<string>();
-  for (const [key, kind] of lastEventKindByKey) {
-    if (kind === "decision") {
-      const record = lastDecisionByKey.get(key);
-      if (record) {
-        activeDecisions.push(record);
-        activeIdempotencyKeys.add(key);
+  function snapshot(): PruneTombstoneState {
+    const activeDecisions: PruneDecisionRecord[] = [];
+    const activeIdempotencyKeys = new Set<string>();
+    const restoredKeys = new Set<string>();
+    for (const [key, kind] of lastEventKindByKey) {
+      if (kind === "decision") {
+        const record = lastDecisionByKey.get(key);
+        if (record) {
+          activeDecisions.push(record);
+          activeIdempotencyKeys.add(key);
+        }
+      } else {
+        restoredKeys.add(key);
       }
-    } else {
-      restoredKeys.add(key);
     }
-  }
 
-  return { activeDecisions, activeIdempotencyKeys, restoredKeys, lastDecisionByKey };
+    return { activeDecisions, activeIdempotencyKeys, restoredKeys, lastDecisionByKey };
+  }
+  return {
+    decide,
+    restore,
+    snapshot,
+    isActive: (key: string) => lastEventKindByKey.get(key) === "decision",
+    isRestored: (key: string) => lastEventKindByKey.get(key) === "restore",
+  };
 }
 
 function buildPlaceholderText(reason: string, charsRemoved: number): string {
@@ -1415,6 +1434,13 @@ export function foldStatsRecord(
   };
 }
 
+function applyStatsOnce(state: RebuiltStatsState, record: PruneStatsRecord): boolean {
+  if (state.seenKeys.has(record.idempotencyKey)) return false;
+  state.seenKeys.add(record.idempotencyKey);
+  state.stats = foldStatsRecord(state.stats, record);
+  return true;
+}
+
 export interface RebuiltStatsState {
   stats: CumulativePruneStats;
   seenKeys: Set<string>;
@@ -1425,17 +1451,14 @@ export interface RebuiltStatsState {
  * Idempotent: duplicate or replayed entries for the same idempotencyKey collapse to a single fold.
  */
 export function rebuildStatsStateFromEntries(entries: MinimalSessionEntry[]): RebuiltStatsState {
-  let stats = emptyCumulativeStats();
-  const seenKeys = new Set<string>();
+  const state = { stats: emptyCumulativeStats(), seenKeys: new Set<string>() };
   for (const entry of entries) {
     if (entry.type !== "custom" || entry.customType !== STATS_ENTRY_TYPE) continue;
     const record = parseStatsRecord(entry.data);
     if (!record) continue;
-    if (seenKeys.has(record.idempotencyKey)) continue;
-    seenKeys.add(record.idempotencyKey);
-    stats = foldStatsRecord(stats, record);
+    applyStatsOnce(state, record);
   }
-  return { stats, seenKeys };
+  return state;
 }
 
 /** Live (non-persisted) snapshot of raw vs effective (post-prune) context size for a single call. */
@@ -2639,12 +2662,8 @@ export const __testing = {
 
 export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
   let config: DynamicContextPruningConfig = defaultConfig();
-  let persistedDecisions: PruneDecisionRecord[] = [];
-  let knownIdempotencyKeys = new Set<string>();
-  let restoredIdempotencyKeys = new Set<string>();
-  let lastDecisionByKey = new Map<string, PruneDecisionRecord>();
-  let cumulativeStats: CumulativePruneStats = emptyCumulativeStats();
-  let knownStatsKeys = new Set<string>();
+  let history = createPruneHistory([]);
+  let statsState = rebuildStatsStateFromEntries([]);
   let lastContextSizeSnapshot: ContextSizeSnapshot | undefined;
   let suspectDedupeIds = new Set<string>();
   // These already passed the gate and affected the request. Retry only on
@@ -2655,19 +2674,14 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
   const rebuildState = (ctx: ExtensionContext) => {
     branchRevision++;
     const branchEntries = ctx.sessionManager.getBranch() as unknown as MinimalSessionEntry[];
-    const tombstoneState = resolvePruneTombstoneState(branchEntries);
-    persistedDecisions = tombstoneState.activeDecisions;
+    history = createPruneHistory(branchEntries);
+    const persistedDecisions = history.snapshot().activeDecisions;
     suspectDedupeIds = new Set();
     if (persistedDecisions.some(isAutomaticDedupe)) {
       const raw = sessionEntriesToMessages(branchEntries);
       suspectDedupeIds = unverifiedDedupeIds(raw, buildToolCallPairIndex(raw));
     }
-    knownIdempotencyKeys = tombstoneState.activeIdempotencyKeys;
-    restoredIdempotencyKeys = tombstoneState.restoredKeys;
-    lastDecisionByKey = tombstoneState.lastDecisionByKey;
-    const rebuiltStats = rebuildStatsStateFromEntries(branchEntries);
-    cumulativeStats = rebuiltStats.stats;
-    knownStatsKeys = rebuiltStats.seenKeys;
+    statsState = rebuildStatsStateFromEntries(branchEntries);
   };
 
   pi.on("session_start", async (_event, ctx) => {
@@ -2708,33 +2722,25 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
 
   const persistDecision = (ctx: ExtensionContext, decision: PruneDecisionRecord) => {
     const key = decision.idempotencyKey;
-    if (knownIdempotencyKeys.has(key)) return true;
+    if (history.isActive(key)) return true;
     return append(
       ctx,
       DECISION_ENTRY_TYPE,
       decision,
-      () => {
-        knownIdempotencyKeys.add(key);
-        persistedDecisions.push(decision);
-        restoredIdempotencyKeys.delete(key);
-        lastDecisionByKey.set(key, decision);
-      },
-      () => knownIdempotencyKeys.has(key),
+      () => history.decide(decision),
+      () => history.isActive(key),
     );
   };
 
   const persistStats = (ctx: ExtensionContext, record: PruneStatsRecord) => {
     const key = record.idempotencyKey;
-    if (!knownIdempotencyKeys.has(key) || knownStatsKeys.has(key)) return;
+    if (!history.isActive(key) || statsState.seenKeys.has(key)) return;
     append(
       ctx,
       STATS_ENTRY_TYPE,
       record,
-      () => {
-        knownStatsKeys.add(key);
-        cumulativeStats = foldStatsRecord(cumulativeStats, record);
-      },
-      () => knownStatsKeys.has(key),
+      () => applyStatsOnce(statsState, record),
+      () => statsState.seenKeys.has(key),
     );
   };
 
@@ -2743,27 +2749,24 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
       ctx,
       RESTORE_ENTRY_TYPE,
       buildRestoreRecord(key),
-      () => {
-        persistedDecisions = persistedDecisions.filter((d) => d.idempotencyKey !== key);
-        knownIdempotencyKeys.delete(key);
-        restoredIdempotencyKeys.add(key);
-      },
-      () => restoredIdempotencyKeys.has(key),
+      () => history.restore(key),
+      () => history.isRestored(key),
     );
   };
 
   pi.on("context", async (event, ctx) => {
     if (!config.enabled) return undefined;
 
+    const { activeDecisions, activeIdempotencyKeys, restoredKeys } = history.snapshot();
     const result = runDynamicContextPruningPipeline({
       messages: event.messages as unknown as MinimalMessage[],
       ambiguousIds: sessionTargets(ctx).ambiguousIds,
       suspectDedupeIds,
       config,
-      persistedDecisions: [...persistedDecisions, ...pendingDecisions.values()],
-      knownIdempotencyKeys,
-      knownStatsKeys,
-      restoredIdempotencyKeys,
+      persistedDecisions: [...activeDecisions, ...pendingDecisions.values()],
+      knownIdempotencyKeys: activeIdempotencyKeys,
+      knownStatsKeys: statsState.seenKeys,
+      restoredIdempotencyKeys: restoredKeys,
       agentState: classifyAgentStateFromMessages(event.messages as unknown as MinimalMessage[]),
       cwd: ctx.sessionManager.getCwd(),
     });
@@ -2792,6 +2795,11 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
       "Review, manually prune, and restore prunable tool results (interactive picker in TUI/RPC)",
     handler: async (_args, ctx) => {
       const inventory = () => {
+        const {
+          activeDecisions: persistedDecisions,
+          restoredKeys: restoredIdempotencyKeys,
+          lastDecisionByKey,
+        } = history.snapshot();
         const { messages, pairIndex } = sessionTargets(ctx);
         const activeByToolCallId = buildActiveResultDecisionMap(
           replayableDecisions(
@@ -2816,7 +2824,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
           restoredToolCallIds,
           pairIndex,
           config,
-          knownStatsKeys,
+          statsState.seenKeys,
         );
         // Digest and token count alone can collide after edits.
         const selection = (id: string) => {
@@ -3006,7 +3014,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
         return;
       }
       if (subcommand.kind === "stats") {
-        notify(ctx, formatStatsReport(cumulativeStats).join("\n"), "info");
+        notify(ctx, formatStatsReport(statsState.stats).join("\n"), "info");
         return;
       }
 
