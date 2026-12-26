@@ -488,3 +488,20 @@ test("code_reviewer falls back to lower-priority selected models when preferred 
     ["high", "high"],
   );
 });
+
+test("version separators preserve the role-specific fallback order", async () => {
+  const { orderModels } = await import("../shared/model-selection/model-ranking.ts");
+  const first = (id, versionSeparators) =>
+    orderModels(
+      [id, "model-5.8"].map((id) => ({ id, provider: "custom" })),
+      { providers: {}, versionSeparators },
+    ).orderedModels[0].id;
+  for (const id of ["model-5-6", "model-5_6"]) {
+    assert.equal(first(id, "dots"), id);
+    assert.equal(first(id, "dots-dashes-underscores"), "model-5.8");
+  }
+  for (const policy of ["dots", "dots-dashes-underscores"]) {
+    assert.equal(first("model-5.6", policy), "model-5.8");
+    assert.equal(first("model-2026-01-03", policy), "model-5.8");
+  }
+});
