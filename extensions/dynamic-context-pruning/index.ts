@@ -502,12 +502,14 @@ export function classifyAgentStateFromMessages(messages: MinimalMessage[]): Agen
   return "idle";
 }
 
-/** Resolve which break-even threshold applies for a given agent state. */
+/** Direct callers can supply legacy gates without a complete per-state map. */
 export function resolveBreakEvenThreshold(
-  gateConfig: PruneGateConfig,
+  gateConfig: Omit<PruneGateConfig, "breakEvenThresholdByState"> & {
+    breakEvenThresholdByState?: Partial<PruneGateConfig["breakEvenThresholdByState"]> | null;
+  },
   agentState: AgentState,
 ): number {
-  const override = gateConfig.breakEvenThresholdByState[agentState];
+  const override = gateConfig.breakEvenThresholdByState?.[agentState];
   return typeof override === "number" && Number.isFinite(override)
     ? override
     : gateConfig.breakEvenThreshold;

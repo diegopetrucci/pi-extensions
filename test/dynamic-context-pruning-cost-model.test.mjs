@@ -330,6 +330,20 @@ test("resolveBreakEvenThreshold retains the global fallback for direct unnormali
   };
   assert.equal(resolveBreakEvenThreshold(gateConfig, "idle"), 50);
   assert.equal(resolveBreakEvenThreshold(gateConfig, "mid_loop"), 50);
+  const legacy = { mode: "on", cachedPriceRatio: 0.1, breakEvenThreshold: 50 };
+  for (const config of [
+    legacy,
+    ...[null, {}, "invalid", { idle: Infinity, mid_loop: "invalid" }].map(
+      (breakEvenThresholdByState) => ({ ...legacy, breakEvenThresholdByState }),
+    ),
+  ]) {
+    assert.equal(resolveBreakEvenThreshold(config, "idle"), 50);
+    assert.equal(resolveBreakEvenThreshold(config, "mid_loop"), 50);
+  }
+  const partial = { ...legacy, breakEvenThresholdByState: { mid_loop: 0 } };
+  assert.equal(resolveBreakEvenThreshold(partial, "idle"), 50);
+  assert.equal(resolveBreakEvenThreshold(partial, "mid_loop"), 0);
+  assert.equal(resolveBreakEvenThreshold({ ...legacy, breakEvenThreshold: 0 }, "idle"), 0);
   // With the shipped normalized defaults the states diverge by design (idle=22, mid_loop=1):
   const defaults = defaultConfig().gate;
   assert.equal(resolveBreakEvenThreshold(defaults, "idle"), defaults.breakEvenThreshold);
