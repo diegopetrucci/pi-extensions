@@ -649,6 +649,7 @@ __INLINE_TAILWIND_JS__
     </div>
   </div>
 
+  <div id="paste-error" role="alert" class="max-h-24 shrink-0 overflow-auto border-b border-[#da3633] bg-[#2d1216] px-4 py-2 text-sm text-[#ffb3af] [overflow-wrap:anywhere] empty:hidden"></div>
   <div id="content-layout" class="flex min-h-0 flex-1">
     <aside id="sidebar" class="flex min-h-0 shrink-0 flex-col border-r border-review-border bg-[#0d1117]" style="width: 280px; min-width: 280px; flex-basis: 280px; overflow: hidden;">
     <div class="border-b border-review-border px-4 py-3">
@@ -728,7 +729,11 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
  * The native window lacks an Edit menu, so the extension host handles clipboard access.
  */
 (() => {
+  // Linux may try three clipboard commands with a five-second timeout each.
+  const CLIPBOARD_TIMEOUT_MS = 16_000;
   const pendingClipboardReads = new Map();
+  const pasteError = document.getElementById("paste-error");
+  let pasteErrorTimer;
   let pendingCut = null;
   let clipboardRequestSeq = 0;
 
@@ -811,28 +816,35 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
 
   window.__reviewReceiveClipboardWrite = (message) => finishCut(message.requestId, message.success);
 
-  function requestClipboardText() {
-    if (!window.glimpse?.send) {
-      if (navigator.clipboard?.readText) return navigator.clipboard.readText();
-      return Promise.resolve("");
-    }
+  async function requestClipboardText() {
     const requestId = `clipboard:${Date.now()}:${++clipboardRequestSeq}`;
-    return new Promise((resolve) => {
-      const timeoutId = setTimeout(() => {
-        pendingClipboardReads.delete(requestId);
-        resolve("");
-      }, 3000);
-      pendingClipboardReads.set(requestId, { resolve, timeoutId });
-      window.glimpse.send({ type: "clipboard-read", requestId });
-    });
+    let timeoutId;
+    try {
+      return await new Promise((resolve, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error("Reading the clipboard timed out.")),
+          CLIPBOARD_TIMEOUT_MS,
+        );
+        if (window.glimpse?.send) {
+          pendingClipboardReads.set(requestId, { resolve, reject });
+          window.glimpse.send({ type: "clipboard-read", requestId });
+        } else if (navigator.clipboard?.readText) {
+          navigator.clipboard.readText().then(resolve, reject);
+        } else {
+          reject(new Error("Clipboard access is unavailable."));
+        }
+      });
+    } finally {
+      clearTimeout(timeoutId);
+      pendingClipboardReads.delete(requestId);
+    }
   }
 
   window.__reviewReceiveClipboardData = (message) => {
     const pending = pendingClipboardReads.get(message?.requestId);
     if (!pending) return;
-    clearTimeout(pending.timeoutId);
-    pendingClipboardReads.delete(message.requestId);
-    pending.resolve(typeof message.text === "string" ? message.text : "");
+    if (message.message) pending.reject(new Error(message.message));
+    else pending.resolve(typeof message.text === "string" ? message.text : "");
   };
 
   async function handleCopyOrCut(e, cut) {
@@ -843,8 +855,7 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
     const replace = cut ? captureClipboardTarget(text) : null;
     const requestId = replace ? `cut:${Date.now()}:${++clipboardRequestSeq}` : undefined;
     if (replace) {
-      // Linux may try three clipboard commands with a five-second timeout each.
-      const timeoutId = setTimeout(() => finishCut(requestId, false), 16_000);
+      const timeoutId = setTimeout(() => finishCut(requestId, false), CLIPBOARD_TIMEOUT_MS);
       pendingCut = { requestId, replace, timeoutId };
     }
     try {
@@ -863,11 +874,28 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
     finishCut(requestId, true);
   }
 
+  function setPasteError(message) {
+    clearTimeout(pasteErrorTimer);
+    pasteError.textContent = message;
+    if (message) {
+      pasteErrorTimer = setTimeout(() => {
+        pasteError.textContent = "";
+      }, 8_000);
+    }
+  }
+
   async function handlePaste(e) {
     const replace = captureClipboardTarget();
     if (!replace) return;
     e.preventDefault();
-    const text = await requestClipboardText();
+    let text;
+    try {
+      text = await requestClipboardText();
+    } catch (error) {
+      setPasteError(`Paste failed. ${error?.message || "Could not read the clipboard."}`);
+      return;
+    }
+    setPasteError("");
     if (text) replace(text);
   }
 

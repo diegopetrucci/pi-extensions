@@ -486,6 +486,7 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData, windowOverrides =
     "asset-failure-title",
     "asset-failure-message",
     "asset-failure-detail",
+    "paste-error",
   ];
   const elements = new Map(elementIds.map((id) => [id, createReviewUiElement(id)]));
   elements.get("annotate-git-diff-data").textContent = JSON.stringify(initialReviewData);
@@ -787,17 +788,90 @@ for (const [action, key, result] of [
   });
 }
 
-test("Paste replaces the selection once when the clipboard reply arrives", async (t) => {
-  const { field, input, press, reply } = await loadClipboardReview(t);
+test("Paste accepts a delayed host reply within the clipboard command time limit", async (t) => {
+  const { field, input, press, reply, elements } = await loadClipboardReview(t);
   const request = press("v");
   assert.equal(request.type, "clipboard-read");
+  t.mock.timers.tick(14_900);
   assert.equal(field.value, "keep this review");
   reply(request, "my ");
   await flushAsyncWork();
+  t.mock.timers.tick(2_000);
+  await flushAsyncWork();
+  assert.equal(elements.get("paste-error").textContent, "");
   assert.equal(field.value, "keep my review");
   assert.equal(field.selectionStart, 8);
   assert.equal(field.selectionEnd, 8);
   assert.equal(input.mock.callCount(), 1);
+});
+
+test("Paste reports a timeout and ignores a reply that arrives after it", async (t) => {
+  const { field, input, press, reply, elements } = await loadClipboardReview(t);
+  const request = press("v");
+  t.mock.timers.tick(16_000);
+  await flushAsyncWork();
+  assert.match(elements.get("paste-error").textContent, /timed out/i);
+  reply(request, "too late");
+  await flushAsyncWork();
+  assert.equal(field.value, "keep this review");
+  assert.equal(input.mock.callCount(), 0);
+  t.mock.timers.tick(8_000);
+  assert.equal(elements.get("paste-error").textContent, "");
+});
+
+test("Paste shows the host error and stays silent on an empty clipboard", async (t) => {
+  const { field, input, press, reply, window, elements } = await loadClipboardReview(t);
+  const { requestId } = press("v");
+  window.__reviewReceive({
+    type: "clipboard-data",
+    requestId,
+    text: "",
+    message: "Permission denied",
+  });
+  await flushAsyncWork();
+  const error = elements.get("paste-error");
+  assert.match(error.textContent, /Permission denied/);
+  reply(press("v"), "");
+  await flushAsyncWork();
+  assert.equal(error.textContent, "");
+  assert.equal(field.value, "keep this review");
+  assert.equal(input.mock.callCount(), 0);
+});
+
+test("Paste reports a browser permission rejection without changing the selection", async (t) => {
+  const { context, field, input, press, window, elements } = await loadClipboardReview(t);
+  delete window.glimpse;
+  context.navigator.clipboard = {
+    readText: async () => {
+      throw new Error("Permission denied");
+    },
+  };
+  press("v");
+  await flushAsyncWork();
+  assert.match(elements.get("paste-error").textContent, /Permission denied/);
+  assert.equal(field.value, "keep this review");
+  assert.equal(field.selectionStart, 5);
+  assert.equal(field.selectionEnd, 10);
+  assert.equal(input.mock.callCount(), 0);
+});
+
+test("Paste reports unavailable browser access and times out a stalled browser read", async (t) => {
+  const { context, field, input, press, window, elements } = await loadClipboardReview(t);
+  delete window.glimpse;
+  const error = elements.get("paste-error");
+  press("v");
+  await flushAsyncWork();
+  assert.match(error.textContent, /unavailable/i);
+  const read = createDeferred();
+  context.navigator.clipboard = { readText: () => read.promise };
+  press("v");
+  t.mock.timers.tick(16_000);
+  await flushAsyncWork();
+  assert.match(error.textContent, /timed out/i);
+  read.resolve("too late");
+  await flushAsyncWork();
+  assert.equal(field.value, "keep this review");
+  assert.equal(input.mock.callCount(), 0);
 });
 
 test("Paste from the browser clipboard only inserts at an unchanged caret", async (t) => {
