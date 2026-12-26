@@ -502,6 +502,75 @@ test("librarian prepares a missing cache directory and releases its cleanup lock
   assert.equal(existsSync(path.join(cacheRoot, CLEANUP_LOCK_FILE)), false);
 });
 
+test("librarian cleanup expires checkouts only after seven days since the newest usage evidence", async (t) => {
+  const { cleanupExpiredRepos, tryAcquireCleanupLock, releaseCleanupLock } = (
+    await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
+  ).__test__;
+  const root = mkdtempSync(path.join(os.tmpdir(), "librarian-cleanup-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const owner = path.join(root, "github.com", "acme");
+  const now = Date.UTC(2026, 0, 15);
+  const day = 24 * 60 * 60 * 1000;
+  const expired = now - 8 * day;
+  const recent = now - day;
+  const cases = [
+    { name: "fresh-marker", metadata: { lastUsedAt: expired }, marker: recent },
+    { name: "fresh-metadata", metadata: { lastUsedAt: recent }, marker: expired },
+    {
+      name: "fresh-update",
+      metadata: { lastUsedAt: expired, updatedAt: new Date(recent).toISOString() },
+    },
+    { name: "at-boundary", metadata: { createdAt: expired }, marker: now - 7 * day },
+    { name: "no-valid-time", metadata: { lastUsedAt: " " } },
+    { name: "unmanaged" },
+    { name: "both-expired", metadata: { lastUsedAt: expired }, marker: expired, remove: true },
+    { name: "metadata-only", metadata: { createdAt: String(expired) }, remove: true },
+    { name: "marker-only", marker: expired, remove: true },
+  ];
+  for (const { name, metadata, marker } of cases) {
+    const repo = path.join(owner, name);
+    mkdirSync(path.join(repo, ".git"), { recursive: true });
+    if (metadata)
+      writeFileSync(path.join(repo, ".pi-librarian-cache.json"), JSON.stringify(metadata));
+    if (marker !== undefined) {
+      const file = path.join(repo, ".pi-librarian-cache-used");
+      writeFileSync(file, "");
+      utimesSync(file, new Date(marker), new Date(marker));
+    }
+  }
+
+  const lock = await tryAcquireCleanupLock(root);
+  assert.ok(lock);
+  try {
+    const result = await cleanupExpiredRepos(root, now, lock);
+    for (const { name, remove } of cases) {
+      assert.equal(existsSync(path.join(owner, name)), !remove, name);
+    }
+    assert.deepEqual(result, { deleted: cases.filter((entry) => entry.remove).length, errors: [] });
+  } finally {
+    await releaseCleanupLock(lock);
+  }
+});
+
+test("librarian cleanup skips a checkout when metadata cannot be read alongside an expired marker", async (t) => {
+  const { cleanupExpiredCache } = (
+    await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
+  ).__test__;
+  const root = mkdtempSync(path.join(os.tmpdir(), "librarian-cleanup-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "github.com", "acme", "widgets");
+  mkdirSync(path.join(repo, ".git"), { recursive: true });
+  mkdirSync(path.join(repo, ".pi-librarian-cache.json"));
+  const marker = path.join(repo, ".pi-librarian-cache-used");
+  writeFileSync(marker, "");
+  utimesSync(marker, new Date(0), new Date(0));
+
+  const result = await cleanupExpiredCache(root);
+  assert.equal(result.deleted, 0);
+  assert.equal(result.errors.length, 1);
+  assert.equal(existsSync(repo), true);
+});
+
 test("librarian cleanup preserves recent live owners despite delayed heartbeats", async (t) => {
   const { cleanupExpiredCache, CLEANUP_LOCK_FILE, CLEANUP_LOCK_STALE_MS } = (
     await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)

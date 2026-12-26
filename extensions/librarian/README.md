@@ -40,7 +40,7 @@ Then reload pi:
 - Uses cached local checkouts only when enabled
 - Toggle cache behavior for future calls with `/librarian-cache on | off | toggle | status`
 - Configure internal subagent defaults with `/librarian-config status | model <provider/model|auto> | thinking <off|minimal|low|medium|high|xhigh|max|auto> | clear [all|model|thinking]`
-- Cached repos are removed lazily after 7 days without use
+- Cleanup removes cached repos after more than 7 days without use. It uses the newest valid timestamp from the `.pi-librarian-cache-used` marker’s modification time and the `lastUsedAt`, `updatedAt`, and `createdAt` fields in `.pi-librarian-cache.json`. If no timestamp is available or a file cannot be read, cleanup keeps the checkout.
 
 ## Commands
 
