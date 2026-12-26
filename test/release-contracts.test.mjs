@@ -17,3 +17,11 @@ test("collection entries are current and ordered", () => {
     "run npm run sync:collection",
   );
 });
+
+test("Pi development dependencies use the same release baseline", () => {
+  const deps = root.devDependencies;
+  const baseline = deps["@earendil-works/pi-coding-agent"];
+  assert.ok(baseline);
+  for (const name of ["pi-ai", "pi-tui"])
+    assert.equal(deps["@earendil-works/" + name], baseline, name);
+});

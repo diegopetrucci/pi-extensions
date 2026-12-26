@@ -17,8 +17,10 @@ function toPosix(filePath) {
   return filePath.split(path.sep).join("/");
 }
 
-const expectedNodeEngine = "^24.24.0 || >=26.15.1";
-const expectedCiNodeVersions = ["24.24.0", "26.15.1"];
+const minimumNode24 = "24.24.0";
+const minimumNode26 = "26.15.1";
+const expectedNodeEngine = `^${minimumNode24} || >=${minimumNode26}`;
+const expectedCiNodeVersions = [minimumNode24, minimumNode26];
 const documentedNonExecutableWorkspacePackages = new Set(["illustrations-to-explain-things"]);
 // Packages skipped by the executable-entry import. Must stay exactly the non-executable workspace set.
 const executableEntryImportExclusions = documentedNonExecutableWorkspacePackages;
@@ -194,14 +196,13 @@ test("the lockfile records the shared Node requirement for every local package",
 });
 
 test("publish and badge workflows use the patched Node 24 version tested in CI", () => {
-  const [node24] = expectedCiNodeVersions;
   for (const [file, count] of [
     ["publish.yml", 2],
     ["download-badge.yml", 1],
   ]) {
     const workflow = readText(`.github/workflows/${file}`);
     const versions = Array.from(workflow.matchAll(/node-version: +(\S+)/g), (match) => match[1]);
-    assert.deepEqual(versions, Array(count).fill(node24), file);
+    assert.deepEqual(versions, Array(count).fill(minimumNode24), file);
   }
 });
 
