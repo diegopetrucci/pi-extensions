@@ -108,9 +108,9 @@ export function stripHtmlComments(text, { omitFences = false } = {}) {
 
 /** Returns the lines of the visible "## Contributors" section, or undefined if absent. */
 export function extractContributorsSection(markdown) {
-  const lines = stripHtmlComments(markdown, { omitFences: true })
-    .replaceAll("\r\n", "\n")
-    .split("\n");
+  // A fence opener inside a comment cannot hide the visible section after it.
+  const body = stripHtmlComments(markdown);
+  const lines = stripHtmlComments(body, { omitFences: true }).replaceAll("\r\n", "\n").split("\n");
   const start = lines.findIndex((line) => /^## Contributors\s*$/.test(line));
   if (start === -1) return undefined;
   const end = lines.findIndex((line, index) => index > start && /^## /.test(line));

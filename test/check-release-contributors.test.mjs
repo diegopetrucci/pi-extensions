@@ -292,6 +292,7 @@ test("a fully HTML-commented Contributors section does not count; visible one do
 test("fenced examples cannot supply contributor headings, bullets or section boundaries", () => {
   const map = new Map([["alice", ["PR #1"]]]);
   for (const fence of ["```", "~~~~"]) {
+    assert.deepEqual(checkContributors(map, doc(`<!--\n${fence}md\n-->\n${SECTION}`)), []);
     const example = `  ${fence}md\n${SECTION}## Packages\n<!--\n  ${fence}${fence[0]}\n`;
     assert.match(checkContributors(map, doc(example))[0], /Missing/);
     assert.deepEqual(checkContributors(new Map(), doc(example)), []);
