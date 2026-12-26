@@ -84,3 +84,23 @@ test("the README badge points to the generated branch and JSON file", () => {
   );
   assert.equal(raw, "https://raw.githubusercontent.com/" + REPOSITORY + "/" + branch + "/" + file);
 });
+
+test("illustration metadata and guidance agree with the packaged skill defaults", () => {
+  const pkg = packages.find((pkg) => !pkg.umbrella && pkg.manifest.pi?.skills);
+  const id = path.basename(pkg.relative);
+  const directory = path.join(pkg.relative, pkg.manifest.pi.skills[0], id);
+  const skill = read(path.join(directory, "SKILL.md"));
+  assert.equal(skill.match(/^name: (.*)$/m)[1], id);
+  const agent = read(path.join(directory, "agents/openai.yaml"));
+  assert.ok(agent.includes("$" + id));
+  assert.match(agent, /English/);
+  for (const doc of [
+    skill,
+    read(path.join(directory, "references/prompt-template.md")),
+    read(path.join(directory, "references/qa-checklist.md")),
+  ]) {
+    assert.match(doc, /16:9 (?:landscape|horizontal)/);
+    assert.match(doc, /English/);
+    assert.match(doc, /Xiaohei/);
+  }
+});
