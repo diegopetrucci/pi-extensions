@@ -75,6 +75,7 @@ test("parseArgs parses --sweep-max (both forms) and defaults it to undefined", (
   assert.equal(parseArgs(["--sweep-max=75"]).sweepMax, 75);
   assert.throws(() => parseArgs(["--sweep-max", "0"]));
   assert.throws(() => parseArgs(["--sweep-max", "nope"]));
+  assert.throws(() => parseArgs(["--sweep-max=0.1"]));
 });
 
 // ---------------------------------------------------------------------------
@@ -368,6 +369,27 @@ test("sweepThresholdWithAutoExpand respects an explicit --sweep-max even when lo
   assert.equal(expanded.maxTested, 10);
   assert.equal(expanded.recommended, 10);
   assert.equal(expanded.boundaryPinned, true);
+});
+
+test("the sweep searches beyond a flat early winner and respects explicit ceilings", () => {
+  const candidates = stepCandidates(0.1, [2, 35]);
+  const result = sweepThresholdWithAutoExpand(candidates, 0.1);
+  assert.equal(result.recommended, 35);
+  assert.equal(result.totalAtRecommended, 2);
+  assert.deepEqual(result.curve, sweepThreshold(candidates, 0.1, 35).curve);
+
+  const limited = sweepThresholdWithAutoExpand(candidates, 0.1, { sweepMax: 33 });
+  assert.equal(limited.maxTested, 33);
+  assert.equal(limited.recommended, 2);
+  assert.equal(limited.totalAtRecommended, 1);
+});
+
+test("large explicit sweeps include fractional break-even changes without expanding flat spans", () => {
+  const candidates = stepCandidates(0.1, [2, 512.25, Infinity]);
+  const sweep = sweepThresholdWithAutoExpand(candidates, 0.1, { sweepMax: 1_000_000 });
+  assert.equal(sweep.recommended, 513);
+  assert.deepEqual(sweep.curve.at(-1), { threshold: 1_000_000, total: 2 });
+  assert.ok(sweep.curve.length <= 502);
 });
 
 test("computeAggregate reports overall/mid_loop/idle threshold sweeps and a remaining-calls distribution", async () => {

@@ -37,9 +37,7 @@ const DEFAULT_SIM_MIN_RANGE_TOKENS = 2000;
 const DEFAULT_SIM_SUMMARY_FRACTIONS = [0.15];
 const DEFAULT_SIM_SUMMARY_MIN_TOKENS = 200;
 const DEFAULT_SIM_SUMMARIZER_COST_MULT = 1.0;
-// Back-compat starting bound: without --sweep-max and without needing expansion, a
-// corpus that doesn't push the argmax to the boundary reports identical numbers to
-// before the auto-expanding sweep.
+// Retain the historical 1..30 reporting window even for small corpora.
 const THRESHOLD_SWEEP_MAX = 30;
 // Hard runaway guard for auto-expansion when no --sweep-max is given: even a
 // corpus-derived ceiling is clamped to this so a pathological candidate set can't
@@ -58,8 +56,7 @@ function printUsage() {
       "Options:",
       "  --limit N     Only process the first N session files found.",
       "  --ratio R     Cached-price ratio(s) to model (repeatable/comma-separated). Default: 0.1.",
-      "  --sweep-max N Explicit ceiling for the auto-expanding threshold sweep (overrides the",
-      "                corpus-derived ceiling). Default: auto-expand from 30 as needed.",
+      "  --sweep-max N Test through this threshold. Default: corpus-derived, from 30 to 500.",
       "  --json        Emit a full machine-readable JSON dump instead of aligned text.",
       "  --simulate-compression       Additionally simulate v2-style range compression;",
       "                               see docs/v2-design.md §1/§4. SIMULATED results are reported",
@@ -154,15 +151,15 @@ export function parseArgs(argv) {
     } else if (arg === "--sweep-max") {
       const value = argv[++i];
       const parsed = Number(value);
-      if (!Number.isFinite(parsed) || parsed <= 0)
-        throw new Error(`--sweep-max expects a positive number, got: ${value}`);
-      sweepMax = Math.floor(parsed);
+      if (!Number.isSafeInteger(parsed) || parsed <= 0)
+        throw new Error(`--sweep-max expects a positive integer, got: ${value}`);
+      sweepMax = parsed;
     } else if (arg.startsWith("--sweep-max=")) {
       const value = arg.slice("--sweep-max=".length);
       const parsed = Number(value);
-      if (!Number.isFinite(parsed) || parsed <= 0)
-        throw new Error(`--sweep-max expects a positive number, got: ${value}`);
-      sweepMax = Math.floor(parsed);
+      if (!Number.isSafeInteger(parsed) || parsed <= 0)
+        throw new Error(`--sweep-max expects a positive integer, got: ${value}`);
+      sweepMax = parsed;
     } else if (arg === "--ratio") {
       ratios.push(...String(argv[++i]).split(","));
     } else if (arg.startsWith("--ratio=")) {
@@ -795,21 +792,32 @@ export function aggregateBySessionAndStrategy(sessionResult, ratio) {
   return byStrategy;
 }
 
-/** Sweep break-even threshold T over 1..max; returns the T maximizing total realized net benefit, plus the full curve. */
-export function sweepThreshold(candidates, ratio, max = THRESHOLD_SWEEP_MAX) {
+// A change at T contributes to every total from T onward. Record all integer
+// thresholds through 500, then only changes and the endpoint for large overrides.
+function sweepChanges(changes, max) {
+  const thresholds = new Set([max]);
+  for (let t = 1; t <= Math.min(max, HARD_SWEEP_CEILING); t++) thresholds.add(t);
+  for (const t of changes.keys()) if (t <= max) thresholds.add(t);
   const curve = [];
   let best = { threshold: 1, total: Number.NEGATIVE_INFINITY };
-  for (let threshold = 1; threshold <= max; threshold++) {
-    let total = 0;
-    for (const candidate of candidates) {
-      const r = candidate.byRatio[ratio];
-      if (r && Number.isFinite(r.breakEvenCalls) && r.breakEvenCalls <= threshold)
-        total += r.realizedNetBenefit;
-    }
+  let total = 0;
+  for (const threshold of [...thresholds].sort((a, b) => a - b)) {
+    total += changes.get(threshold) ?? 0;
     curve.push({ threshold, total });
     if (total > best.total) best = { threshold, total };
   }
   return { recommended: best.threshold, totalAtRecommended: best.total, curve };
+}
+
+export function sweepThreshold(candidates, ratio, max = THRESHOLD_SWEEP_MAX) {
+  const changes = new Map();
+  for (const candidate of candidates) {
+    const r = candidate.byRatio[ratio];
+    if (!Number.isFinite(r?.breakEvenCalls)) continue;
+    const t = Math.max(1, Math.ceil(r.breakEvenCalls));
+    changes.set(t, (changes.get(t) ?? 0) + r.realizedNetBenefit);
+  }
+  return sweepChanges(changes, max);
 }
 
 /**
@@ -837,31 +845,10 @@ export function deriveSweepCeiling(candidates, ratio) {
   return Math.min(HARD_SWEEP_CEILING, Math.ceil(maxBreakEven));
 }
 
-/**
- * Auto-expanding threshold sweep: starts at `initialMax` (default 30, the
- * historical hardcoded cap) and, while the recommended T is still pinned to the max
- * tested T, doubles the max tested T and re-sweeps -- until the argmax is strictly
- * interior (recommended < maxTested) or a ceiling is hit.
- *
- * The ceiling is `sweepMax` when explicitly provided (an explicit --sweep-max always
- * overrides the corpus-derived ceiling, even if smaller than 30), otherwise it is
- * derived from the corpus via deriveSweepCeiling (itself capped at HARD_SWEEP_CEILING).
- *
- * On a corpus that never pins to the boundary, this returns byte-identical numbers to
- * the fixed sweepThreshold(candidates, ratio, 30) call (back-compat).
- */
-export function sweepThresholdWithAutoExpand(
-  candidates,
-  ratio,
-  { initialMax = THRESHOLD_SWEEP_MAX, sweepMax } = {},
-) {
-  const ceiling = sweepMax !== undefined ? sweepMax : deriveSweepCeiling(candidates, ratio);
-  let maxTested = Math.max(1, Math.min(initialMax, ceiling));
-  let sweep = sweepThreshold(candidates, ratio, maxTested);
-  while (sweep.recommended >= maxTested && maxTested < ceiling) {
-    maxTested = Math.min(ceiling, maxTested * 2);
-    sweep = sweepThreshold(candidates, ratio, maxTested);
-  }
+// An interior winner in a shorter window says nothing about later changes.
+export function sweepThresholdWithAutoExpand(candidates, ratio, { sweepMax } = {}) {
+  const maxTested = sweepMax ?? deriveSweepCeiling(candidates, ratio);
+  const sweep = sweepThreshold(candidates, ratio, maxTested);
   const boundaryPinned = sweep.recommended >= maxTested;
   return { ...sweep, maxTested, boundaryPinned };
 }
@@ -989,10 +976,8 @@ function renderAggregateSummary(aggregate, ratios) {
     } p90=${aggregate.distribution.p90 ?? "-"}`,
   );
   lines.push("");
-  lines.push(
-    "RECOMMENDED break-even threshold (sweep auto-expands past T=30 until the argmax is interior or a ceiling is hit;",
-  );
-  lines.push("maximizes total REALIZED net benefit; ties -> smallest T):");
+  lines.push("RECOMMENDED break-even threshold (all change points from T=1 through maxTested,");
+  lines.push("maximizes total REALIZED net benefit, ties -> smallest T):");
   for (const ratio of ratios) {
     const sweep = aggregate.thresholdSweepByRatio[ratio];
     lines.push(`  ratio r=${ratio}:`);

@@ -341,8 +341,8 @@ Options:
 - `--limit N`: only process the first N session files found.
 - `--ratio R`: cached-price ratio(s) to model; repeatable and/or
   comma-separated (e.g. `--ratio 0.1,0.2`). Default: `0.1`.
-- `--sweep-max N`: explicit ceiling for the auto-expanding threshold sweep
-  (overrides the corpus-derived ceiling). Default: auto-expand from 30 as needed.
+- `--sweep-max N` sets the upper threshold to a positive integer. By default,
+  the harness derives the ceiling from the corpus, between 30 and 500.
 - `--json`: emit a full machine-readable JSON dump instead of aligned text.
 - `--simulate-compression`: additionally SIMULATE v2-style range compression
   (docs/v2-design.md §1/§4 go/no-go evidence) alongside — never mixed into —
@@ -407,11 +407,11 @@ reports two kinds of numbers:
   prune point, and the *actual* net benefit that prune would have produced —
   `realizedNetBenefit = actualRemainingCalls * recurringSaving - penalty`.
 
-It also sweeps the break-even threshold `T` from 1 to 30, then keeps doubling
-the range while the best `T` sits at the top edge, up to a corpus-derived
-ceiling (hard cap 500). `--sweep-max N` sets that ceiling explicitly. It
-reports the `T` that maximizes total realized net benefit across all
-gate-eligible candidates, both overall and split by idle/mid-loop agent state.
+The sweep considers every change in realized net benefit from `T=1` through
+`maxTested`, including changes after a flat stretch. It reports the smallest
+threshold with the highest total in that range, both overall and split by
+idle/mid-loop agent state. For explicit ceilings above 500, the JSON curve
+includes only change points and the endpoint above 500.
 
 ## Comparison
 
