@@ -138,11 +138,13 @@ export const SYNC_PAIRS = Object.freeze([
     "test-runner",
     "triage-comments",
     "web-scout",
-  ].map((role) =>
-    Object.freeze({
-      source: "shared/subagent-answer/subagent-answer.ts",
-      destination: `extensions/${role}/subagent-answer.ts`,
-    }),
+  ].flatMap((role) =>
+    ["subagent-answer", "subagent-runtime"].map((helper) =>
+      Object.freeze({
+        source: `shared/${helper}/${helper}.ts`,
+        destination: `extensions/${role}/${helper}.ts`,
+      }),
+    ),
   ),
   Object.freeze({
     source: "shared/subagent-project-trust/subagent-project-trust.ts",

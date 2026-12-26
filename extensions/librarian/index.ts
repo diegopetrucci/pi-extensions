@@ -1,3 +1,4 @@
+import { createPromptGuard } from "./subagent-runtime.ts";
 import { randomUUID } from "node:crypto";
 import type { Dirent, Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -1753,7 +1754,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         | undefined;
       let unsubscribe: (() => void) | undefined;
       let runTimeout: NodeJS.Timeout | undefined;
-      let timedOutPrompt: Promise<void> | undefined;
+      const guard = createPromptGuard();
       let abortListenerAdded = false;
       const usage = createEmptyUsage();
 
@@ -1762,7 +1763,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
       };
 
       const abortController = createLibrarianAbortController(
-        () => void session?.abort().catch(() => undefined),
+        () => guard.stop(session),
         () => {
           details.status = "aborted";
           details.endedAt = Date.now();
@@ -1848,6 +1849,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
             await (created.session as any).bindExtensions?.({ mode: "json" });
             if (abortController.callerAborted) abortController.abortForCleanup();
             unsubscribe = (created.session as any).subscribe((event: any) => {
+              guard.onEvent(created.session, event.type);
               addSessionEventUsage(usage, event);
               switch (event.type) {
                 case "turn_end":
@@ -1887,7 +1889,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
               );
               const timeoutPromise = new Promise<never>((_resolve, reject) => {
                 runTimeout = setTimeout(() => {
-                  timedOutPrompt = promptPromise;
+                  guard.deferCleanupUntil(promptPromise);
                   reject(
                     new Error(
                       `Librarian timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`,
@@ -1905,9 +1907,12 @@ export default function librarianExtension(pi: ExtensionAPI) {
               clearTimeout(runTimeout);
               runTimeout = undefined;
             }
-            unsubscribe?.();
+            const detach = unsubscribe;
+            await guard.cleanup(async () => {
+              detach?.();
+              await disposeSubagentSession(created.session);
+            });
             unsubscribe = undefined;
-            await disposeSubagentSession(session);
             session = undefined;
           }
         };
@@ -2001,9 +2006,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
               await removeRunWorkspace(runWorkspace);
             }
           };
-          // A timeout can return while Pi is still finishing a tool call.
-          if (timedOutPrompt) void timedOutPrompt.then(finish, finish);
-          else await finish();
+          await guard.cleanup(finish);
         }
       }
     },

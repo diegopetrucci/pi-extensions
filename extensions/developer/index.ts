@@ -1,3 +1,4 @@
+import { createPromptGuard } from "./subagent-runtime.ts";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { resolveRunCwd, resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
@@ -561,6 +562,7 @@ export default function developerExtension(pi: ExtensionAPI) {
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
       let runTimeout: NodeJS.Timeout | undefined;
+      const guard = createPromptGuard();
       let abortListenerAdded = false;
       let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
@@ -570,7 +572,7 @@ export default function developerExtension(pi: ExtensionAPI) {
       };
 
       const abortForCleanup = () => {
-        void session?.abort();
+        guard.stop(session);
       };
 
       const abortFromCaller = () => {
@@ -644,6 +646,7 @@ export default function developerExtension(pi: ExtensionAPI) {
         // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
         await (created.session as any).bindExtensions?.({ mode: "json" });
         unsubscribe = session.subscribe((event) => {
+          guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
           switch (event.type) {
             case "turn_end":
@@ -675,6 +678,7 @@ export default function developerExtension(pi: ExtensionAPI) {
           });
           const timeoutPromise = new Promise<never>((_resolve, reject) => {
             runTimeout = setTimeout(() => {
+              guard.deferCleanupUntil(promptPromise);
               abortForCleanup();
               reject(
                 new Error(`developer timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`),
@@ -717,8 +721,10 @@ export default function developerExtension(pi: ExtensionAPI) {
       } finally {
         if (runTimeout) clearTimeout(runTimeout);
         if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
-        unsubscribe?.();
-        await disposeSubagentSession(session);
+        await guard.cleanup(async () => {
+          unsubscribe?.();
+          await disposeSubagentSession(session);
+        });
       }
     },
   });

@@ -1,3 +1,4 @@
+import { createPromptGuard } from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
@@ -1222,6 +1223,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
       let runTimeout: NodeJS.Timeout | undefined;
+      const guard = createPromptGuard();
       let abortListenerAdded = false;
       let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
@@ -1231,7 +1233,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
       };
 
       const abortForCleanup = () => {
-        void session?.abort();
+        guard.stop(session);
       };
 
       const abortFromCaller = () => {
@@ -1312,6 +1314,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
             await (created.session as any).bindExtensions?.({ mode: "json" });
             attemptUnsubscribe = attemptSession.subscribe((event) => {
+              guard.onEvent(created.session, event.type);
               addSessionEventUsage(usage, event);
               switch (event.type) {
                 case "turn_end":
@@ -1344,6 +1347,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
               });
               const timeoutPromise = new Promise<never>((_resolve, reject) => {
                 runTimeout = setTimeout(() => {
+                  guard.deferCleanupUntil(promptPromise);
                   abortForCleanup();
                   reject(
                     new Error(
@@ -1379,9 +1383,11 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
               runTimeout = undefined;
             }
             if (attemptSession && !succeeded) {
-              attemptUnsubscribe?.();
               if (unsubscribe === attemptUnsubscribe) unsubscribe = undefined;
-              await disposeSubagentSession(attemptSession);
+              await guard.cleanup(async () => {
+                attemptUnsubscribe?.();
+                await disposeSubagentSession(attemptSession);
+              });
               if (session === attemptSession) session = undefined;
             }
           }
