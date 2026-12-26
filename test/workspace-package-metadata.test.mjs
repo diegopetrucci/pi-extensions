@@ -119,7 +119,13 @@ test("workspace package manifests keep directory, publish, runtime, and Node met
 
     assert.equal(manifest.name, getExpectedPackageName(packageDir));
     assert.match(manifest.version, /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
-    assert.equal(manifest.repository?.directory, `extensions/${packageDir}`);
+    assert.deepEqual(manifest.repository, {
+      ...readJson("package.json").repository,
+      directory: "extensions/" + packageDir,
+    });
+    assert.equal(manifest.license, packageDir === "review" ? "Apache-2.0" : "MIT", manifest.name);
+    assert.ok(manifest.description?.trim(), manifest.name);
+    assert.ok(manifest.keywords?.includes("pi-package"), manifest.name);
     assert.deepEqual(manifest.publishConfig, { access: "public" });
     assert.deepEqual(manifest.engines, { node: expectedNodeEngine });
     assert.ok(Array.isArray(manifest.files), `${packageDir} should declare published files`);
