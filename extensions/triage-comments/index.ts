@@ -1950,7 +1950,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
               sessionManager: SessionManager.inMemory(cwd),
               model: ctx.model,
               thinkingLevel: pi.getThinkingLevel(),
-              tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
+              tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
             }),
           (late) => disposeSubagentSession(late.session),
         );

@@ -53,3 +53,8 @@ export function createMcpSubagentFactories(): ExtensionFactory[] {
   if (typeof toolSearch === "function") factories.push((toolSearch as () => ExtensionFactory)());
   return factories;
 }
+
+/** Built-ins for CLI readers. Bash is opt-in. */
+export function cliReadTools(includeBash: boolean) {
+  return ["read", "grep", "find", "ls", ...(includeBash ? ["bash"] : []), ...SUBAGENT_MCP_TOOLS];
+}

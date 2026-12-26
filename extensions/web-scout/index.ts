@@ -793,15 +793,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
               model: model as CreateAgentSessionModel,
               thinkingLevel: thinking.effective,
               customTools: createWebScoutCustomTools(),
-              tools: [
-                "read",
-                "grep",
-                "find",
-                "ls",
-                "web_search",
-                "fetch_url",
-                ...SUBAGENT_MCP_TOOLS,
-              ],
+              tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
             }),
           (late) => disposeSubagentSession(late.session),
         );

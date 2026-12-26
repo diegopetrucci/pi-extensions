@@ -46,6 +46,8 @@ const { isKeyRelease, isKeyRepeat } = piTui as {
 };
 /** Window in which a second Esc confirms audit cancellation. */
 const ESC_CANCEL_WINDOW_MS = 1000;
+const INSPECTION_TOOLS = ["read", "grep", "find", "ls"];
+const AUDIT_TOOLS = [...INSPECTION_TOOLS, "bash"];
 const MAX_TOOL_CALLS_TO_KEEP = 120;
 const MAX_RUN_MS = 12 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 120;
@@ -1161,10 +1163,7 @@ function createAuditRuntimeGuardExtension(options: {
     });
 
     pi.on("tool_call", async (event) => {
-      if (
-        !["read", "grep", "find", "ls", "bash"].includes(event.toolName) &&
-        !isSubagentMcpTool(event.toolName)
-      ) {
+      if (!AUDIT_TOOLS.includes(event.toolName) && !isSubagentMcpTool(event.toolName)) {
         return {
           block: true,
           reason: `agent-workflow-audit exposes only read, grep, find, ls, guarded bash, and MCP tools; ${event.toolName} is not allowed.`,
@@ -1266,7 +1265,7 @@ Workflow:
 
 Constraints:
 - Do not fix application code or failing tests. Do not edit, write, move, delete, commit, checkout, reset, clean, push, publish, deploy, or mutate GitHub.
-- Use built-in read/grep/find/ls for file inspection. Use bash only for safe documented project commands or read-only local inspection. Configured MCP tools are also available and run without confirmation; use them only to gather evidence or context, not for state-changing actions unless the task explicitly requires it. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.
+- Use built-in ${INSPECTION_TOOLS.join("/")} for file inspection. Use bash only for safe documented project commands or read-only local inspection. Configured MCP tools are also available and run without confirmation; use them only to gather evidence or context, not for state-changing actions unless the task explicitly requires it. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.
 - Do not paste raw full logs. Summarize command output and include short excerpts only when needed to prove a finding.
 - Never present a command as successful unless tool output showed success.
 - Mark inferred steps as assumptions.
@@ -1652,9 +1651,7 @@ async function runAudit(
     await guard.step(() => resourceLoader.reload());
     checkCancelled();
 
-    const tools = options.planOnly
-      ? ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS]
-      : ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS];
+    const tools = [...(options.planOnly ? INSPECTION_TOOLS : AUDIT_TOOLS), ...SUBAGENT_MCP_TOOLS];
     const created = await guard.step(
       () =>
         runtimeOverrides.createAgentSession({

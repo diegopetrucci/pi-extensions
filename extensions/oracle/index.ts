@@ -41,7 +41,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type, type TUnsafe } from "typebox";
-import { SUBAGENT_MCP_TOOLS } from "./subagent-mcp.ts";
+import { cliReadTools, SUBAGENT_MCP_TOOLS } from "./subagent-mcp.ts";
 
 // Local helper: pi-ai 1.5 StringEnum no longer returns a TypeBox schema, which breaks Static inference.
 function StringEnum<const T extends readonly string[]>(
@@ -121,8 +121,6 @@ interface OraclePreferences {
   thinkingLevel?: ThinkingLevel;
 }
 
-const READ_ONLY_TOOLS = ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS];
-const READ_ONLY_PLUS_BASH_TOOLS = ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS];
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "xhigh";
 const COLLAPSED_LINE_LIMIT = 8;
 const ORACLE_STATUS_ID = "oracle";
@@ -566,7 +564,7 @@ async function runOracle(
 > {
   const cwd = params.cwd ?? defaultCwd;
   const includeBash = params.includeBash ?? false;
-  const tools = includeBash ? READ_ONLY_PLUS_BASH_TOOLS : READ_ONLY_TOOLS;
+  const tools = cliReadTools(includeBash);
   const startedAt = Date.now();
   const usage = createEmptyUsage();
   let currentText = "";
