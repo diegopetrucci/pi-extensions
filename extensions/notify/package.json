@@ -16,6 +16,9 @@
   },
   "files": [
     "index.ts",
+    "project-trust.ts",
+    "config-layers.ts",
+    "notification-eligibility.ts",
     "README.md",
     "CHANGELOG.md",
     "notify.example.json",

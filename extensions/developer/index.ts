@@ -19,6 +19,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { resolveRunCwd, firstOutsideToolPath } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
+import { BUILTIN_TOOL_NAMES } from "./builtin-tools.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
@@ -46,7 +47,6 @@ const MAX_TURNS = 40;
 const MAX_RUN_MS = 30 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 120;
 const DEFAULT_THINKING_LEVEL = "high";
-const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "grep", "find", "ls", "bash"] as const;
 
 const DeveloperParams = Type.Object({
   task: Type.String({

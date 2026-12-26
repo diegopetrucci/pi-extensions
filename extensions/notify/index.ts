@@ -1,3 +1,4 @@
+import { shouldNotify } from "./notification-eligibility.ts";
 /**
  * Pi Notify Extension
  *
@@ -13,22 +14,23 @@
  * - <cwd>/<pi-config-dir>/notify.json, when the project is trusted
  */
 
+import { loadConfigLayers } from "./config-layers.ts";
+import type { ProjectConfigContext } from "./project-trust.ts";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 
-type TerminalBackend = "auto" | "osc777" | "osc99" | "none";
-type TmuxPassthrough = "auto" | "always" | "never";
-type DesktopBackend = "auto" | "macos" | "linux" | "windows-toast" | "none";
-type SoundBackend = "auto" | "macos" | "linux" | "windows-beep" | "command" | "none";
-
-type ProjectConfigContext = {
-  cwd: string;
-  isProjectTrusted?: () => boolean;
-};
+const CONFIG_ENUMS = {
+  "terminal.backend": ["auto", "osc777", "osc99", "none"],
+  "terminal.tmuxPassthrough": ["auto", "always", "never"],
+  "desktop.backend": ["auto", "macos", "linux", "windows-toast", "none"],
+  "sound.backend": ["auto", "macos", "linux", "windows-beep", "command", "none"],
+} as const;
+type TerminalBackend = (typeof CONFIG_ENUMS)["terminal.backend"][number];
+type TmuxPassthrough = (typeof CONFIG_ENUMS)["terminal.tmuxPassthrough"][number];
+type DesktopBackend = (typeof CONFIG_ENUMS)["desktop.backend"][number];
+type SoundBackend = (typeof CONFIG_ENUMS)["sound.backend"][number];
 
 interface NotifyConfig {
   enabled: boolean;
@@ -86,13 +88,6 @@ const DEFAULT_CONFIG: NotifyConfig = {
   },
 };
 
-const CONFIG_ENUMS: Record<string, readonly string[]> = {
-  "terminal.backend": ["auto", "osc777", "osc99", "none"],
-  "terminal.tmuxPassthrough": ["auto", "always", "never"],
-  "desktop.backend": ["auto", "macos", "linux", "windows-toast", "none"],
-  "sound.backend": ["auto", "macos", "linux", "windows-beep", "command", "none"],
-};
-
 function validateConfig(
   parsed: unknown,
   defaults: object,
@@ -112,13 +107,14 @@ function validateConfig(
     if (!Object.hasOwn(fields, field)) continue;
     const value = fields[field];
     const name = prefix ? `${prefix}.${field}` : field;
+    const allowed: readonly string[] | undefined = CONFIG_ENUMS[name as keyof typeof CONFIG_ENUMS];
     if (typeof defaultValue === "object") {
       config[field] = validateConfig(value, defaultValue, path, name);
     } else if (typeof value !== typeof defaultValue) {
       console.error(`Warning: Invalid config in ${path}: wrong type for ${name}.`);
     } else if (
       (typeof value === "number" && !Number.isFinite(value)) ||
-      (CONFIG_ENUMS[name] && !CONFIG_ENUMS[name].includes(value as string))
+      (allowed && !allowed.includes(value as string))
     ) {
       console.error(`Warning: Invalid config in ${path}: invalid value for ${name}.`);
     } else {
@@ -163,16 +159,8 @@ function mergeConfig(base: NotifyConfig, overrides: Partial<NotifyConfig>): Noti
   };
 }
 
-function canReadProjectConfig(ctx: ProjectConfigContext): boolean {
-  return typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
-
 function loadConfig(ctx: ProjectConfigContext): NotifyConfig {
-  const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "notify.json"));
-  const projectConfig = canReadProjectConfig(ctx)
-    ? readConfigFile(join(ctx.cwd, CONFIG_DIR_NAME, "notify.json"))
-    : {};
-  return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);
+  return loadConfigLayers(ctx, "notify.json", "cwd", DEFAULT_CONFIG, readConfigFile, mergeConfig);
 }
 
 function powershellString(value: string): string {
@@ -339,8 +327,7 @@ async function playSound(
 export default function notifyExtension(pi: ExtensionAPI) {
   pi.on("agent_settled", async (_event, ctx) => {
     const config = loadConfig(ctx);
-    if (!config.enabled) return;
-    if (config.onlyWhenInteractive && !ctx.hasUI) return;
+    if (!shouldNotify(config, ctx.hasUI)) return;
 
     const tasks: Array<Promise<unknown>> = [];
 

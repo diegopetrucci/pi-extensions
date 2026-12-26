@@ -1,3 +1,4 @@
+import { BUILTIN_TOOL_NAMES } from "./builtin-tools.ts";
 import type { ExtensionContext, SessionEntry, ToolInfo } from "@earendil-works/pi-coding-agent";
 import { computeMedian, pairToolCalls, toolCallName } from "./tool-pairing.ts";
 import { getMcpToolKind } from "./mcp-tools.ts";
@@ -9,7 +10,7 @@ const NOISE_FLOOR_TOKENS = 1024;
 // The upstream provider prompt-cache TTL is ~5 minutes; large idle gaps between turns tend
 // to cause cache misses because entries expire. Detection reports idleMs but does not gate on the TTL.
 
-const BUILT_IN_TOOL_NAMES = new Set(["bash", "read", "edit", "write", "grep", "find", "ls"]);
+const BUILT_IN_TOOL_NAMES = new Set<string>(BUILTIN_TOOL_NAMES);
 type TokensAnalysisSessionManager = Pick<
   ExtensionContext["sessionManager"],
   "getEntries" | "getHeader" | "getLeafId" | "getSessionName"

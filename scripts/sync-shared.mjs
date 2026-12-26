@@ -83,6 +83,30 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/footer/git-status.ts",
     destination: "extensions/git-footer/git-status.ts",
   }),
+  ...["notify", "fast", "brrr", "minimal-footer", "git-footer", "review"].map((role) =>
+    Object.freeze({
+      source: "shared/project-trust/project-trust.ts",
+      destination: `extensions/${role}/project-trust.ts`,
+    }),
+  ),
+  ...["notify", "fast", "brrr", "minimal-footer"].map((role) =>
+    Object.freeze({
+      source: "shared/config-layers/config-layers.ts",
+      destination: `extensions/${role}/config-layers.ts`,
+    }),
+  ),
+  ...["brrr", "notify"].map((role) =>
+    Object.freeze({
+      source: "shared/notification-eligibility/notification-eligibility.ts",
+      destination: `extensions/${role}/notification-eligibility.ts`,
+    }),
+  ),
+  ...["quiet-tools", "token-report", "developer"].map((role) =>
+    Object.freeze({
+      source: "shared/builtin-tools/builtin-tools.ts",
+      destination: `extensions/${role}/builtin-tools.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/footer/git-status.ts",
     destination: "extensions/minimal-footer/git-status.ts",

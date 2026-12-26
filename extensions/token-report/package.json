@@ -18,6 +18,7 @@
   "files": [
     "index.ts",
     "report.ts",
+    "builtin-tools.ts",
     "windows-report-open.ts",
     "tokens-analyzer.ts",
     "tool-pairing.ts",

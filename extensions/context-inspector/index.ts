@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { scriptJson } from "./inline-script.ts";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { windowsReportOpenCommand } from "./windows-report-open.ts";
+import { reportOpenCommands } from "./windows-report-open.ts";
 import {
   CONFIG_DIR_NAME,
   type ExtensionAPI,
@@ -1268,9 +1268,7 @@ function buildOpenReportCommand(
   url: string,
   env: NodeJS.ProcessEnv = process.env,
 ): { command: string; args: string[]; cwd?: string } {
-  if (platform === "darwin") return { command: "open", args: [url] };
-  if (platform === "win32") return windowsReportOpenCommand(url, env);
-  return { command: "xdg-open", args: [url] };
+  return reportOpenCommands(url, platform, env, "none")[0];
 }
 
 async function openReport(
