@@ -11,7 +11,7 @@ import {
   isMcpCompatibleVersion,
   isSubagentMcpTool,
 } from "./subagent-mcp.ts";
-import { createEmptyUsage, addUsage } from "./child-usage.ts";
+import { createEmptyUsage, addSessionEventUsage } from "./child-usage.ts";
 
 import type {
   AgentSession,
@@ -373,21 +373,6 @@ function ensureImplementationNote(text: string): string {
   if (!trimmed) return trimmed;
   if (trimmed.toLowerCase().includes(IMPLEMENTATION_NOTE.toLowerCase())) return trimmed;
   return `${trimmed}\n\n---\n${IMPLEMENTATION_NOTE}`;
-}
-
-function addAssistantMessageUsage(total: Usage, message: unknown): void {
-  const assistant = message as AssistantLikeMessage;
-  if (assistant?.role !== "assistant" || !assistant.usage || typeof assistant.usage !== "object")
-    return;
-  addUsage(total, assistant.usage as Usage);
-}
-
-function addSessionEventUsage(total: Usage, event: unknown): void {
-  const sessionEvent = event as { type?: string; message?: unknown; result?: { usage?: Usage } };
-  if (sessionEvent?.type === "message_end")
-    return void addAssistantMessageUsage(total, sessionEvent.message);
-  if (sessionEvent?.type === "compaction_end" && sessionEvent.result?.usage)
-    addUsage(total, sessionEvent.result.usage);
 }
 
 const inspectFinalAssistant = createFinalAssistantInspector("triage_comments");
