@@ -441,8 +441,20 @@ function createReviewUiElement(id) {
     setAttribute(name, value) {
       this[name] = value;
     },
+    focus() {},
+    contains(target) {
+      return target === this || [...controls.values()].includes(target);
+    },
+    removeEventListener(type, listener) {
+      listeners.set(
+        type,
+        (listeners.get(type) ?? []).filter((fn) => fn !== listener),
+      );
+    },
     querySelector(selector) {
-      if (selector !== "textarea" && selector !== "[data-action='delete']") return null;
+      if (selector.startsWith("#")) {
+        if (!this.innerHTML.includes('id="' + selector.slice(1) + '"')) return null;
+      } else if (selector !== "textarea" && selector !== "[data-action='delete']") return null;
       if (!controls.has(selector)) controls.set(selector, createReviewUiElement(selector));
       return controls.get(selector);
     },
@@ -519,6 +531,8 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData, windowOverrides =
     },
   };
   const document = {
+    ...createReviewUiElement("document"),
+    documentElement: { clientWidth: 1024 },
     body: createReviewUiElement("body"),
     getElementById(id) {
       return elements.get(id) ?? null;
@@ -528,7 +542,6 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData, windowOverrides =
       createdElements.push(element);
       return element;
     },
-    addEventListener() {},
     querySelectorAll() {
       return [];
     },
@@ -733,6 +746,98 @@ for (const removed of [false, true]) {
   });
 }
 
+function openReviewNote(ui, kind, value) {
+  ui.elements.get(kind + "-comment-button").click();
+  const popover = ui.document.body.children.at(-1);
+  const field = popover.querySelector("#review-popover-text");
+  field.value = value;
+  field.dispatchEvent({ type: "input" });
+  return popover;
+}
+
+for (const kind of ["overall", "file"]) {
+  test(`Submit keeps an unsaved ${kind} note open and close recovers it as a draft`, async (t) => {
+    const ui = await loadMonacoReview(t);
+    ui.ready();
+    assert.equal(ui.elements.get(kind + "-comment-button").disabled, false);
+    assert.equal(ui.elements.get("submit-button").disabled, false);
+    ui.sentPayloads.length = 0;
+    ui.state.overallComment = "saved";
+    const popover = openReviewNote(ui, kind, "pending");
+    const submit = ui.elements.get("submit-button");
+    ui.document.dispatchEvent({ type: "mousedown", target: submit });
+    submit.click();
+    assert.equal(ui.sentPayloads.length, 0);
+    assert.equal(ui.document.body.children[0], popover);
+    assert.match(popover.querySelector("#review-popover-warning").textContent, /Save or cancel/);
+    ui.unload();
+    assert.equal(ui.sentPayloads.length, 1);
+    const [draft] = ui.sentPayloads;
+    assert.equal(draft.draft, true);
+    assert.equal(draft.overallComment, kind === "overall" ? "pending" : "saved");
+    if (kind === "file") assert.equal(draft.comments[0].body, "pending");
+  });
+}
+
+for (const action of ["cancel", "save"]) {
+  test(`explicit popover ${action} settles edits before Submit`, async (t) => {
+    const ui = await loadMonacoReview(t);
+    ui.ready();
+    assert.equal(ui.elements.get("submit-button").disabled, false);
+    ui.sentPayloads.length = 0;
+    ui.state.overallComment = "old";
+    openReviewNote(ui, "overall", "new")
+      .querySelector("#review-popover-" + action)
+      .click();
+    ui.elements.get("submit-button").click();
+    ui.unload();
+    assert.equal(ui.sentPayloads.length, 1);
+    assert.equal(ui.sentPayloads[0].draft, false);
+    assert.equal(ui.sentPayloads[0].overallComment, action === "save" ? "new" : "old");
+  });
+}
+
+test("close shortcut recovers an unfinished note even without an unload event", async (t) => {
+  const ui = await loadClipboardReview(t);
+  openReviewNote(ui, "overall", "unfinished");
+  const draft = ui.press("w");
+  assert.equal(draft?.draft, true);
+  assert.equal(draft.overallComment, "unfinished");
+  ui.unload();
+  assert.equal(ui.sentPayloads.filter((p) => p.type === "submit").length, 1);
+});
+
+test("recovery keeps the original file target when refresh changes the selected commit", async (t) => {
+  const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+  const wt = {
+    sha: "__tlh_working_tree__",
+    shortSha: "WT",
+    kind: "working-tree",
+    subject: "Uncommitted changes",
+  };
+  const ui = await loadMonacoReview(t, { ...data, files: [], commits: [wt] });
+  ui.ready();
+  ui.window.__reviewReceive({
+    type: "commit-data",
+    sha: wt.sha,
+    requestId: ui.state.commitRequestIds[wt.sha],
+    files: data.files,
+  });
+  ui.elements.get("refresh-review-button").click();
+  assert.equal(ui.elements.get("file-comment-button").disabled, false);
+  openReviewNote(ui, "file", "check target");
+  ui.window.__reviewReceive({
+    ...data,
+    type: "review-data",
+    requestId: ui.state.reviewDataRequestId,
+    commits: [{ sha: "abc", kind: "commit", subject: "other" }],
+  });
+  ui.unload();
+  const draft = ui.sentPayloads.find((p) => p.type === "submit");
+  assert.equal(draft?.comments[0].commitSha, wt.sha);
+  assert.equal(draft.comments[0].beforeRefresh, true);
+});
+
 async function loadClipboardReview(t) {
   const ui = await loadMonacoReview(t);
   ui.ready();
@@ -754,10 +859,6 @@ async function loadClipboardReview(t) {
   const input = t.mock.fn();
   field.addEventListener("input", input);
   ui.document.activeElement = field;
-  let keydown;
-  ui.document.addEventListener = (name, handler) => {
-    if (name === "keydown") keydown = handler;
-  };
   Object.assign(ui.context, {
     HTMLTextAreaElement: Textarea,
     HTMLInputElement: class {},
@@ -768,7 +869,7 @@ async function loadClipboardReview(t) {
   function press(key = "x") {
     const index = ui.sentPayloads.length;
     const event = new Event("keydown", { cancelable: true });
-    keydown(Object.assign(event, { key, metaKey: true }));
+    ui.document.dispatchEvent(Object.assign(event, { key, metaKey: true }));
     assert.ok(event.defaultPrevented);
     return ui.sentPayloads[index];
   }

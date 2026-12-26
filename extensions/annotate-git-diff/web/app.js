@@ -1312,6 +1312,7 @@ function showTextPopover(trigger, options) {
   popover.innerHTML = `
     <div class="mb-1 text-[13px] font-semibold text-review-text">${escapeHtml(options.title)}</div>
     <div class="mb-2 text-[11px] text-review-muted">${escapeHtml(options.description)}</div>
+    <div id="review-popover-warning" role="alert" class="text-[12px] text-[#d29922]"></div>
     <textarea id="review-popover-text" class="scrollbar-thin w-full resize-y rounded-md border border-review-border bg-[#010409] px-2.5 py-1.5 text-[13px] text-review-text outline-none focus:border-review-accent focus:ring-1 focus:ring-review-accent" placeholder="${escapeHtml(options.placeholder ?? "")}">${escapeHtml(options.initialValue ?? "")}</textarea>
     <div class="mt-2 flex items-center justify-between gap-2">
       <div class="text-[10px] text-review-subtle">↵ to save · Esc to close</div>
@@ -1350,7 +1351,12 @@ function showTextPopover(trigger, options) {
     if (activePopover && activePopover.element === popover) activePopover = null;
   };
   const onOutside = (event) => {
-    if (popover.contains(event.target) || trigger.contains(event.target)) return;
+    if (
+      popover.contains(event.target) ||
+      trigger.contains(event.target) ||
+      submitButton.contains(event.target)
+    )
+      return;
     closePopover();
   };
   const onKey = (event) => {
@@ -1368,7 +1374,14 @@ function showTextPopover(trigger, options) {
   document.addEventListener("mousedown", onOutside, true);
   document.addEventListener("keydown", onKey, true);
 
-  activePopover = { trigger, element: popover, dispose: closePopover };
+  activePopover = {
+    trigger,
+    element: popover,
+    dispose: closePopover,
+    save,
+    textarea,
+    hasChanges: () => textarea.value.trim() !== options.initialValue,
+  };
   requestAnimationFrame(() => textarea.focus());
 }
 
@@ -1389,6 +1402,8 @@ function showOverallCommentPopover() {
 function showFileCommentPopover() {
   const file = activeFile();
   if (!file) return;
+  // A refresh can change the selection while the popover is still open.
+  const target = annotateCommentWithCommit({ fileId: file.id, scope: state.currentScope });
   showTextPopover(fileCommentButton, {
     title: `File comment — ${getScopeDisplayPath(file, state.currentScope)}`,
     description: `Applies to the whole file in ${scopeLabel(state.currentScope).toLowerCase()}.`,
@@ -1397,18 +1412,22 @@ function showFileCommentPopover() {
     saveLabel: "Add comment",
     onSave: (value) => {
       if (!value) return;
-      state.comments.push(
-        annotateCommentWithCommit({
-          id: `${Date.now()}:${Math.random().toString(16).slice(2)}`,
-          fileId: file.id,
-          scope: state.currentScope,
-          side: "file",
-          startLine: null,
-          endLine: null,
-          body: value,
-        }),
-      );
-      submitButton.disabled = false;
+      const comment = {
+        ...target,
+        id: `${Date.now()}:${Math.random().toString(16).slice(2)}`,
+        side: "file",
+        startLine: null,
+        endLine: null,
+        body: value,
+      };
+      if (
+        target.commitKind === "working-tree" &&
+        !state.commitFilesBySha[target.commitSha]?.includes(file)
+      ) {
+        preservePreviousComment(comment, file);
+      } else {
+        state.comments.push(comment);
+      }
       updateCommentsUI();
     },
   });
@@ -1910,6 +1929,7 @@ function hasSubmitPayloadContent(payload) {
 
 function submitDraftOnClose() {
   if (suppressAutoSubmitOnClose) return;
+  if (activePopover?.hasChanges()) activePopover.save();
   const payload = buildSubmitPayload();
   if (!hasSubmitPayloadContent(payload)) return;
   suppressAutoSubmitOnClose = true;
@@ -2435,6 +2455,12 @@ window.addEventListener("beforeunload", submitDraftOnClose);
 window.addEventListener("pagehide", submitDraftOnClose);
 
 submitButton.addEventListener("click", () => {
+  if (activePopover?.hasChanges()) {
+    activePopover.element.querySelector("#review-popover-warning").textContent =
+      "Save or cancel this note before submitting your review.";
+    activePopover.textarea.focus();
+    return;
+  }
   const payload = buildSubmitPayload();
   suppressAutoSubmitOnClose = true;
   window.glimpse.send({ ...payload, draft: false });

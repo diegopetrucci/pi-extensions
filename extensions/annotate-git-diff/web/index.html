@@ -927,6 +927,7 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
       const key = e.key.toLowerCase();
       if (key === "w") {
         e.preventDefault();
+        if (typeof submitDraftOnClose === "function") submitDraftOnClose();
         if (window.glimpse && typeof window.glimpse.close === "function") window.glimpse.close();
         else if (typeof window.close === "function") window.close();
         return;
