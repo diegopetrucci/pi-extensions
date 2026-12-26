@@ -184,6 +184,59 @@ test("triage-comments command completes arguments and handles help, no-UI, and c
   assert.deepEqual(harness.execCalls, []);
 });
 
+test("triage-comments filters late REST replies by thread and keeps unmatched replies visible", async () => {
+  const firstPage = Array.from({ length: 100 }, (_, i) => ({
+    id: i + 1,
+    body: "Resolved thread",
+    in_reply_to_id: i ? 1 : undefined,
+  }));
+  const secondPage = [
+    { id: 101, body: "Late resolved reply", in_reply_to_id: 1 },
+    { id: 102, body: "Missing thread", in_reply_to_id: 999 },
+    { id: 103, body: "Late outdated reply", in_reply_to_id: 104 },
+    { id: 104, body: "Outdated thread", node_id: "root-node" },
+  ];
+  const reviewThreads = {
+    nodes: [
+      {
+        isResolved: true,
+        isOutdated: false,
+        comments: { nodes: firstPage.map(({ id }) => ({ databaseId: id })) },
+      },
+      {
+        isResolved: false,
+        isOutdated: true,
+        comments: { nodes: [{ id: "root-node", databaseId: null }] },
+      },
+    ],
+  };
+  const ok = (data) => ({ code: 0, stdout: JSON.stringify(data), stderr: "" });
+  const harness = createExtensionHarness({
+    execImpl(command, args) {
+      if (command === "git" || args[0] === "--version" || args[0] === "auth") return ok("");
+      if (args[0] === "pr") return ok({ number: 7, url: "https://github.com/acme/widgets/pull/7" });
+      if (args.includes("graphql"))
+        return ok({ data: { repository: { pullRequest: { reviewThreads } } } });
+      if (args.at(-1).includes("pulls/7/comments")) return ok([firstPage, secondPage]);
+      return ok([]);
+    },
+  });
+  triageCommentsExtension(harness.pi);
+  const { ctx } = createCommandContext();
+  ctx.ui.select = async (_prompt, options) =>
+    options.includes("Show all fetched comments")
+      ? "Hide resolved and outdated inline review comments"
+      : "Investigate all displayed comments";
+  await getCommand(harness, "triage-comments").handler("pr 7", ctx);
+
+  assert.equal(harness.sentUserMessages.length, 1);
+  const { message } = harness.sentUserMessages[0];
+  assert.match(message, /Hidden 103 inline review comment\(s\) \(101 resolved, 2 outdated\)/);
+  assert.match(message, /"body": "Missing thread"/);
+  assert.match(message, /Inline comments kept without thread metadata: 1/);
+  assert.doesNotMatch(message, /Late resolved reply|Late outdated reply/);
+});
+
 test("triage_comments tool rejects missing model and invalid input before launching triage work", async () => {
   const harness = createTriageHarness();
   triageCommentsExtension(harness.pi);

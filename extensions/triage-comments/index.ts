@@ -897,6 +897,19 @@ function createReviewThreadStateLookup(): ReviewThreadStateLookup {
   return { byDatabaseId: new Map(), byNodeId: new Map() };
 }
 
+// REST replies identify their root by numeric ID. Link roots known only by
+// GraphQL node ID before resolving any replies, regardless of REST page order.
+function indexReviewCommentIds(comments: unknown[], lookup: ReviewThreadStateLookup): void {
+  for (const raw of comments) {
+    const record = asRecord(raw);
+    const databaseId = asFiniteNumber(record?.id);
+    if (databaseId === undefined || lookup.byDatabaseId.has(databaseId)) continue;
+    const nodeId = asTrimmedString(record?.node_id ?? record?.nodeId);
+    const state = nodeId && lookup.byNodeId.get(nodeId);
+    if (state) lookup.byDatabaseId.set(databaseId, state);
+  }
+}
+
 function reviewThreadStateForComment(
   raw: unknown,
   lookup: ReviewThreadStateLookup,
@@ -904,9 +917,14 @@ function reviewThreadStateForComment(
   const record = asRecord(raw);
   const databaseId = asFiniteNumber(record?.id);
   const nodeId = asTrimmedString(record?.node_id ?? record?.nodeId);
+  const rootId = asFiniteNumber(record?.in_reply_to_id ?? record?.inReplyToId);
   return (
     (databaseId !== undefined ? lookup.byDatabaseId.get(databaseId) : undefined) ??
-    (nodeId ? lookup.byNodeId.get(nodeId) : undefined) ?? { metadataAvailable: false }
+    (nodeId ? lookup.byNodeId.get(nodeId) : undefined) ??
+    // Replies beyond GraphQL's first 100 comments share the root's thread state.
+    (rootId !== undefined ? lookup.byDatabaseId.get(rootId) : undefined) ?? {
+      metadataAvailable: false,
+    }
   );
 }
 
@@ -1234,6 +1252,7 @@ async function fetchCommentsForPullRequest(
 
   let sortIndex = 0;
   const comments: CommandComment[] = [];
+  indexReviewCommentIds(reviewComments, reviewThreadLookup);
   for (const raw of reviewComments) {
     const comment = normalizeReviewComment(
       raw,
