@@ -414,23 +414,33 @@ export function parseMcpJson(text: string, env: Record<string, string> = {}): Pa
   return { servers, warnings };
 }
 
+function expandTarget(
+  field: "command" | "url",
+  raw: unknown,
+  env: Record<string, string>,
+  warn: (msg: string) => void,
+): string | null {
+  const expanded = typeof raw === "string" ? expandVars(raw, env) : undefined;
+  if (expanded && !expanded.ok) {
+    warn(
+      `variable "${safeVarName(expanded.missingVar)}" in ${field} is not set and has no default; skipping`,
+    );
+    return null;
+  }
+  if (!expanded?.value) {
+    warn(`${field} must be a non-empty string; skipping`);
+    return null;
+  }
+  return expanded.value;
+}
+
 function parseStdioEntry(
   raw: Record<string, unknown>,
   env: Record<string, string>,
   warn: (msg: string) => void,
 ): McpStdioServerConfig | null {
-  const rawCommand = raw["command"];
-  if (typeof rawCommand !== "string" || rawCommand.length === 0) {
-    warn("command must be a non-empty string; skipping");
-    return null;
-  }
-  const commandExpanded = expandVars(rawCommand, env);
-  if (!commandExpanded.ok) {
-    warn(
-      `variable "${safeVarName(commandExpanded.missingVar)}" in command is not set and has no default; skipping`,
-    );
-    return null;
-  }
+  const command = expandTarget("command", raw["command"], env, warn);
+  if (command === null) return null;
 
   const rawArgs = raw["args"];
   if (rawArgs !== undefined && !isStringArray(rawArgs)) {
@@ -456,6 +466,10 @@ function parseStdioEntry(
   }
   const encodedEnv: Record<string, string> = {};
   if (isRecord(rawEnv)) {
+    if (Object.hasOwn(rawEnv, "__proto__")) {
+      warn('env["__proto__"] is not supported; skipping');
+      return null;
+    }
     for (const [k, v] of Object.entries(rawEnv)) {
       if (typeof v !== "string") {
         warn(`env["${sanitizeStringForWarning(k)}"] must be a string; skipping`);
@@ -495,7 +509,7 @@ function parseStdioEntry(
 
   const config: McpStdioServerConfig = {
     type: "stdio",
-    command: commandExpanded.value,
+    command,
     ...(expandedArgs.length > 0 ? { args: expandedArgs } : {}),
     ...(Object.keys(encodedEnv).length > 0 ? { env: encodedEnv } : {}),
     ...(expandedCwd !== undefined ? { cwd: expandedCwd } : {}),
@@ -510,18 +524,8 @@ function parseHttpEntry(
   env: Record<string, string>,
   warn: (msg: string) => void,
 ): McpHttpServerConfig | null {
-  const rawUrl = raw["url"];
-  if (typeof rawUrl !== "string" || rawUrl.length === 0) {
-    warn("url must be a non-empty string; skipping");
-    return null;
-  }
-  const urlExpanded = expandVars(rawUrl, env);
-  if (!urlExpanded.ok) {
-    warn(
-      `variable "${safeVarName(urlExpanded.missingVar)}" in url is not set and has no default; skipping`,
-    );
-    return null;
-  }
+  const url = expandTarget("url", raw["url"], env, warn);
+  if (url === null) return null;
 
   const rawHeaders = raw["headers"];
   if (rawHeaders !== undefined && !isRecord(rawHeaders)) {
@@ -530,6 +534,10 @@ function parseHttpEntry(
   }
   const encodedHeaders: Record<string, string> = {};
   if (isRecord(rawHeaders)) {
+    if (Object.hasOwn(rawHeaders, "__proto__")) {
+      warn('headers["__proto__"] is not supported; skipping');
+      return null;
+    }
     for (const [k, v] of Object.entries(rawHeaders)) {
       if (typeof v !== "string") {
         warn(`headers["${sanitizeStringForWarning(k)}"] must be a string; skipping`);
@@ -590,8 +598,13 @@ function parseHttpEntry(
 
     const rawCallbackPort = rawOauth["callbackPort"];
     if (rawCallbackPort !== undefined) {
-      if (typeof rawCallbackPort !== "number") {
-        warn("oauth.callbackPort must be a number; skipping");
+      if (
+        typeof rawCallbackPort !== "number" ||
+        !Number.isInteger(rawCallbackPort) ||
+        rawCallbackPort < 1 ||
+        rawCallbackPort > 65535
+      ) {
+        warn("oauth.callbackPort must be an integer from 1 to 65535; skipping");
         return null;
       }
       oauth.callbackPort = rawCallbackPort;
@@ -623,7 +636,7 @@ function parseHttpEntry(
 
   const config: McpHttpServerConfig = {
     type: "http",
-    url: urlExpanded.value,
+    url,
     ...(Object.keys(encodedHeaders).length > 0 ? { headers: encodedHeaders } : {}),
     ...(parsedOauth !== undefined ? { oauth: parsedOauth } : {}),
     ...sharedFields,

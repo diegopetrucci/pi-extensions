@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { createExtensionHarness, loadExtension } from "./extension-test-helpers.mjs";
 
@@ -73,6 +77,48 @@ test("dirty-repo-guard blocks dirty repo session changes when no UI is available
   assert.deepEqual(await beforeSwitch({ reason: "resume" }, { hasUI: false }), { cancel: true });
 });
 
+test("dirty-repo-guard counts an untracked directory as one Git status entry", async (t) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "dirty-repo-guard-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = {
+    PATH: process.env.PATH,
+    HOME: cwd,
+    XDG_CONFIG_HOME: cwd,
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" });
+  git("init", "--quiet");
+  await mkdir(path.join(cwd, "new"));
+  for (const name of ["a", "b", "c"]) await writeFile(path.join(cwd, "new", name), "");
+  assert.equal(git("status", "--porcelain", "--untracked-files=all").trim().split("\n").length, 3);
+
+  const dirtyRepoGuard = await loadExtension("extensions/dirty-repo-guard/index.ts");
+  const { pi, handlers } = createExtensionHarness({
+    async execImpl(command, args) {
+      assert.equal(command, "git");
+      assert.deepEqual(args, ["status", "--porcelain"]);
+      const stdout = git(...args);
+      assert.equal(stdout.trim(), "?? new/");
+      return { stdout, code: 0 };
+    },
+  });
+  dirtyRepoGuard(pi);
+  const prompts = [];
+  await getHandler(handlers, "session_before_fork")(
+    {},
+    {
+      hasUI: true,
+      ui: {
+        async select(prompt) {
+          prompts.push(prompt);
+          return "Yes, proceed anyway";
+        },
+      },
+    },
+  );
+  assert.deepEqual(prompts, ["You have uncommitted changes (1 Git status entry). Fork anyway?"]);
+});
+
 test("dirty-repo-guard prompts for dirty repo actions and respects the user choice", async () => {
   const dirtyRepoGuard = await loadExtension("extensions/dirty-repo-guard/index.ts");
   const prompts = [];
@@ -104,7 +150,7 @@ test("dirty-repo-guard prompts for dirty repo actions and respects the user choi
 
   assert.deepEqual(denied, { cancel: true });
   assert.deepEqual(prompts[0], {
-    prompt: "You have 2 uncommitted file(s). new session anyway?",
+    prompt: "You have uncommitted changes (2 Git status entries). Start a new session anyway?",
     options: ["Yes, proceed anyway", "No, let me commit first"],
     dialogOptions: { blockedKind: "permission" },
   });
@@ -156,12 +202,12 @@ test("dirty-repo-guard prompts for dirty repo actions and respects the user choi
 
   assert.deepEqual(allowPrompts, [
     {
-      prompt: "You have 2 uncommitted file(s). switch session anyway?",
+      prompt: "You have uncommitted changes (2 Git status entries). Switch sessions anyway?",
       options: ["Yes, proceed anyway", "No, let me commit first"],
       dialogOptions: { blockedKind: "permission" },
     },
     {
-      prompt: "You have 2 uncommitted file(s). fork anyway?",
+      prompt: "You have uncommitted changes (2 Git status entries). Fork anyway?",
       options: ["Yes, proceed anyway", "No, let me commit first"],
       dialogOptions: { blockedKind: "permission" },
     },
@@ -228,7 +274,7 @@ test("dirty-repo-guard ignores whitespace-only status output and treats dismisse
   );
   assert.deepEqual(prompts, [
     {
-      prompt: "You have 2 uncommitted file(s). fork anyway?",
+      prompt: "You have uncommitted changes (2 Git status entries). Fork anyway?",
       options: ["Yes, proceed anyway", "No, let me commit first"],
     },
   ]);

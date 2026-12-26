@@ -30,10 +30,11 @@ async function checkDirtyRepo(
     return { cancel: true };
   }
 
-  const changedFiles = stdout.trim().split("\n").filter(Boolean).length;
+  const statusEntries = stdout.trim().split("\n").filter(Boolean).length;
+  const label = statusEntries === 1 ? "Git status entry" : "Git status entries";
 
   const choice = await ctx.ui.select(
-    `You have ${changedFiles} uncommitted file(s). ${action} anyway?`,
+    `You have uncommitted changes (${statusEntries} ${label}). ${action} anyway?`,
     ["Yes, proceed anyway", "No, let me commit first"],
     { blockedKind: "permission" },
   );
@@ -46,11 +47,11 @@ async function checkDirtyRepo(
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_before_switch", async (event, ctx) => {
-    const action = event.reason === "new" ? "new session" : "switch session";
+    const action = event.reason === "new" ? "Start a new session" : "Switch sessions";
     return checkDirtyRepo(pi, ctx, action);
   });
 
   pi.on("session_before_fork", async (_event, ctx) => {
-    return checkDirtyRepo(pi, ctx, "fork");
+    return checkDirtyRepo(pi, ctx, "Fork");
   });
 }

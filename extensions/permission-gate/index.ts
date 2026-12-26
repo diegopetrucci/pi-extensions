@@ -37,7 +37,6 @@ type ConfirmationContext = {
 };
 type NormalizedPath = {
   original: string;
-  displayPath: string;
   segments: string[];
   basename: string;
 };
@@ -53,9 +52,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 type PiCheckResult =
-  | { status: "protected"; resolvedPath: string }
-  | { status: "error" }
-  | { status: "allowed" };
+  | {
+      status: "resolved";
+      protectedTarget?: string;
+      protectedLegacy?: string;
+      protectedFallback?: string;
+    }
+  | { status: "error" };
 
 /**
  * Resolves rawPath to every absolute candidate Pi (1.11 as-written, or <=1.10
@@ -67,14 +70,25 @@ function checkPiResolvedPath(
   cwd: string,
 ): PiCheckResult {
   try {
+    // Windows accepts non-local file URLs as UNC paths. Check the URL even when
+    // only legacy Pi strips @. The URL parser normalizes localhost to an empty host.
+    const urlPath = rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
+    if (urlPath.startsWith("file://") && new URL(urlPath).hostname !== "")
+      return { status: "error" };
+
     const { strict, fallbacks } = toolPathCandidates(toolName, rawPath, cwd);
-    for (const candidate of [...strict, ...fallbacks]) {
+    const [asWritten, ...legacy] = strict;
+    const isProtected = (candidate: string) => {
       const normalized = normalizeToolPath(candidate);
-      if (normalized !== undefined && isProtectedPath(normalized)) {
-        return { status: "protected", resolvedPath: candidate };
-      }
-    }
-    return { status: "allowed" };
+      return normalized !== undefined && isProtectedPath(normalized);
+    };
+    return {
+      status: "resolved",
+      protectedTarget: isProtected(asWritten) ? asWritten : undefined,
+      // Prefer the legacy combination with both @ stripping and space mapping.
+      protectedLegacy: legacy.reverse().find(isProtected),
+      protectedFallback: fallbacks.find(isProtected),
+    };
   } catch {
     return { status: "error" };
   }
@@ -84,8 +98,7 @@ function normalizeToolPath(rawPath: string): NormalizedPath | undefined {
   const trimmed = rawPath.trim();
   if (!trimmed) return undefined;
 
-  // Pi's built-in path tools treat a leading @ as path syntax and strip it
-  // before execution, so inspect the same effective target.
+  // Keep the older Pi spelling for policy checks only. Pi 1.11+ keeps a literal @.
   const withoutPathSigil = trimmed.startsWith("@") ? trimmed.slice(1) : trimmed;
   if (!withoutPathSigil) return undefined;
 
@@ -100,7 +113,6 @@ function normalizeToolPath(rawPath: string): NormalizedPath | undefined {
 
   return {
     original: rawPath,
-    displayPath: withPosixSeparators,
     segments,
     basename,
   };
@@ -190,7 +202,8 @@ function tokenizeShellWords(command: string): ShellToken[] {
   let escaping = false;
 
   const flushCurrent = () => {
-    if (!current) return;
+    // An empty quoted word still occupies an argument and closes the quote.
+    if (!current && !currentQuote) return;
     tokens.push({ text: current, quote: currentQuote });
     current = "";
     currentQuote = undefined;
@@ -673,17 +686,40 @@ async function requestConfirmation(
   }
 }
 
-async function confirmProtectedPathAction(
+// Keep ordinary paths readable and escape ambiguous whitespace and terminal controls.
+function displayToolPath(value: string): string {
+  if (/^[\w./@~:%+-]+$/.test(value)) return value;
+  return JSON.stringify(value).replace(
+    /(?! )[\p{Cc}\p{Cf}\p{Z}]/gu,
+    (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`,
+  );
+}
+
+async function confirmLexicalOrResolvedPath(
   toolName: "write" | "edit",
   normalizedPath: NormalizedPath,
-  ctx: ConfirmationContext,
-  alsoProtected = false,
-  displaySuffix?: string,
+  ctx: ConfirmationContext & { cwd?: string },
 ): Promise<GuardDecision> {
-  if (!alsoProtected && !isProtectedPath(normalizedPath)) return undefined;
-  const displayLabel = displaySuffix
-    ? `${normalizedPath.displayPath}${displaySuffix}`
-    : normalizedPath.displayPath;
+  const piResult = checkPiResolvedPath(toolName, normalizedPath.original, ctx.cwd ?? process.cwd());
+  if (piResult.status === "error") {
+    return {
+      block: true,
+      reason: `Protected path blocked (${toolName} path could not be resolved): ${displayToolPath(normalizedPath.original)}`,
+    };
+  }
+
+  const lexicalProtected = isProtectedPath(normalizedPath);
+  const { protectedTarget, protectedLegacy, protectedFallback } = piResult;
+  if (!lexicalProtected && !protectedTarget && !protectedLegacy && !protectedFallback)
+    return undefined;
+
+  let displayLabel = displayToolPath(normalizedPath.original);
+  if (!lexicalProtected && protectedTarget)
+    displayLabel += ` (resolves to ${displayToolPath(protectedTarget)})`;
+  if (protectedLegacy)
+    displayLabel += ` (legacy Pi resolves to ${displayToolPath(protectedLegacy)})`;
+  if (protectedFallback && !protectedTarget && !protectedLegacy)
+    displayLabel += ` (possible fallback: ${displayToolPath(protectedFallback)})`;
   if (!ctx.hasUI || !ctx.ui) {
     return {
       block: true,
@@ -695,28 +731,6 @@ async function confirmProtectedPathAction(
     `⚠️ Protected path ${toolName} request:\n\n  ${displayLabel}\n\nAllow?`,
     ctx,
   );
-}
-
-async function confirmLexicalOrResolvedPath(
-  toolName: "write" | "edit",
-  normalizedPath: NormalizedPath,
-  ctx: ConfirmationContext & { cwd?: string },
-): Promise<GuardDecision> {
-  // Monotonic hardening: also check via Pi-style path resolution against ctx.cwd.
-  // OR logic: protected if EITHER the lexical check OR the Pi-resolved check matches.
-  // When only the Pi-resolved check catches a path, show the resolved absolute path in
-  // the reason so the user understands why the plain-looking path is protected.
-  const lexicalProtected = isProtectedPath(normalizedPath);
-  const piResult = checkPiResolvedPath(toolName, normalizedPath.original, ctx.cwd ?? process.cwd());
-  const piAlsoProtected = piResult.status === "protected" || piResult.status === "error";
-  const displaySuffix = lexicalProtected
-    ? undefined
-    : piResult.status === "protected"
-      ? ` (resolves to ${piResult.resolvedPath})`
-      : piResult.status === "error"
-        ? " (path could not be resolved)"
-        : undefined;
-  return confirmProtectedPathAction(toolName, normalizedPath, ctx, piAlsoProtected, displaySuffix);
 }
 
 export default function (pi: ExtensionAPI) {
