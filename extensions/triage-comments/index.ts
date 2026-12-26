@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import { pullRequestNumber, currentBranchName } from "./git-references.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -11,7 +12,6 @@ import {
   isMcpCompatibleVersion,
   isSubagentMcpTool,
 } from "./subagent-mcp.ts";
-import { currentBranchName } from "./git-references.ts";
 
 import type {
   AgentSession,
@@ -706,8 +706,8 @@ function parsePullRequestUrl(raw: string): PullRequestUrlParts | undefined {
       .filter(Boolean)
       .map((segment) => decodeURIComponent(segment));
     if (segments.length < 4 || segments[2] !== "pull") return undefined;
-    const number = Number(segments[3]);
-    if (!Number.isInteger(number) || number <= 0) return undefined;
+    const number = pullRequestNumber(segments[3]);
+    if (number === undefined) return undefined;
     return {
       host: url.hostname.replace(/^www\./i, ""),
       owner: segments[0],
@@ -719,15 +719,11 @@ function parsePullRequestUrl(raw: string): PullRequestUrlParts | undefined {
   }
 }
 
-function looksLikePrTarget(value: string): boolean {
-  const trimmed = value.trim();
-  return /^#?\d+$/.test(trimmed) || Boolean(parsePullRequestUrl(trimmed));
-}
-
 function normalizePrTarget(value: string): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) return undefined;
-  if (/^#?\d+$/.test(trimmed)) return trimmed.replace(/^#/, "");
+  const digits = trimmed.replace(/^#/, "");
+  if (pullRequestNumber(digits) !== undefined) return digits;
   if (parsePullRequestUrl(trimmed)) return trimmed;
   return undefined;
 }
@@ -744,7 +740,7 @@ function parseTriageCommandArgs(args: string): ParsedTriageCommandArgs {
     return { help: true };
   if (normalized === "paste") return { mode: "paste", pastePrefill: rest || undefined };
   if (normalized === "pr") return { mode: "pr", target: rest || undefined };
-  if (looksLikePrTarget(trimmed)) return { mode: "pr", target: trimmed };
+  if (normalizePrTarget(trimmed)) return { mode: "pr", target: trimmed };
 
   return { error: `Unknown /triage-comments option: ${first}\n${TRIAGE_COMMAND_USAGE}` };
 }

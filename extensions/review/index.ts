@@ -26,7 +26,7 @@ import {
 } from "@earendil-works/pi-tui";
 import path from "node:path";
 import { promises as fs } from "node:fs";
-import { currentBranchName } from "./git-references.ts";
+import { pullRequestNumber, currentBranchName } from "./git-references.ts";
 
 const GIT_GH_COMMAND_TIMEOUT_MS = 30_000;
 const PR_CHECKOUT_TIMEOUT_MS = 120_000;
@@ -651,10 +651,8 @@ function parsePrReference(ref: string): { prNumber: number; repoUrl?: string } |
   const urlMatch = trimmed.match(
     /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/i,
   );
-  if (!urlMatch && !/^\d+$/.test(trimmed)) return null;
-  const prNumber = Number(urlMatch ? urlMatch[2] : trimmed);
-  if (!Number.isSafeInteger(prNumber) || prNumber <= 0) return null;
-
+  const prNumber = pullRequestNumber(urlMatch ? urlMatch[2] : trimmed);
+  if (prNumber === undefined) return null;
   return urlMatch ? { prNumber, repoUrl: `https://github.com/${urlMatch[1]}` } : { prNumber };
 }
 

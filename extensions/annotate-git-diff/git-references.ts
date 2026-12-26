@@ -8,3 +8,9 @@ export async function currentBranchName(
   const output = await readGit(["branch", "--show-current"]);
   return output.trim() || null;
 }
+
+export function pullRequestNumber(raw: string): number | undefined {
+  if (!/^\d+$/.test(raw)) return undefined;
+  const number = Number(raw);
+  return Number.isSafeInteger(number) && number > 0 ? number : undefined;
+}
