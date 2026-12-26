@@ -9,7 +9,7 @@ const reviewAssetConfig = window.__reviewAssetConfig || {};
 if (!Array.isArray(reviewData.files)) reviewData.files = [];
 if (!Array.isArray(reviewData.commits)) reviewData.commits = [];
 
-const defaultScope = reviewData.files.some((file) => file.inGitDiff)
+const defaultScope = reviewData.files.some((file) => file.gitDiff != null)
   ? "branch"
   : reviewData.commits.length > 0
     ? "commits"
@@ -236,10 +236,6 @@ function selectedCommitInfo() {
   return commitInfoBySha(state.selectedCommitSha);
 }
 
-function selectedCommitKind() {
-  return selectedCommitInfo()?.kind ?? "commit";
-}
-
 function hasRepositoryHead() {
   return reviewData.repositoryHasHead === true;
 }
@@ -334,6 +330,7 @@ function annotateCommentWithCommit(comment) {
   if (comment.scope !== "commits") return comment;
   const info = selectedCommitInfo();
   if (!info) return comment;
+  // Keep the original commit identity even if a refresh replaces the commit list.
   return { ...comment, commitSha: info.sha, commitShort: info.shortSha, commitKind: info.kind };
 }
 
@@ -349,7 +346,7 @@ function activeFileList() {
 function getScopedFiles() {
   switch (state.currentScope) {
     case "branch":
-      return reviewData.files.filter((file) => file.inGitDiff);
+      return reviewData.files.filter((file) => file.gitDiff != null);
     case "commits":
       return activeFileList();
     default:
@@ -431,7 +428,7 @@ function hideBinaryPreview() {
 
 function previewSideLabel(file, side) {
   if (state.currentScope === "commits") {
-    return selectedCommitKind() === "working-tree"
+    return isSelectedWorkingTreeCommit()
       ? side === "original"
         ? workingTreeOriginalLabel()
         : "Working tree"
@@ -669,16 +666,9 @@ function cacheKey(scope, fileId, commitSha = null) {
   return `${scope}:${fileId}`;
 }
 
-function scrollKey(scope, fileId, commitSha = null) {
-  if (scope === "commits") {
-    return `commits:${commitSha ?? state.selectedCommitSha ?? ""}:${fileId}`;
-  }
-  return `${scope}:${fileId}`;
-}
-
 function saveCurrentScrollPosition() {
   if (!diffEditor || !state.activeFileId || activeFileUsesBinaryPreview()) return;
-  const key = scrollKey(state.currentScope, state.activeFileId);
+  const key = cacheKey(state.currentScope, state.activeFileId);
   if (activeFileUsesSingleEditor()) {
     state.scrollPositions[key] = {
       singleTop: singleEditor.getScrollTop(),
@@ -703,7 +693,7 @@ function cancelSingleScroll() {
 
 function restoreFileScrollPosition() {
   if (!diffEditor || !state.activeFileId) return;
-  const scrollState = state.scrollPositions[scrollKey(state.currentScope, state.activeFileId)];
+  const scrollState = state.scrollPositions[cacheKey(state.currentScope, state.activeFileId)];
   if (!scrollState) return;
   if (activeFileUsesSingleEditor()) {
     if (scrollState.singleTop != null) {
@@ -914,7 +904,7 @@ function clearWorkingTreeReviewArtifacts(sha) {
   });
   for (const file of previousFiles) {
     delete state.reviewedFiles[file.id];
-    delete state.scrollPositions[scrollKey("commits", file.id, sha)];
+    delete state.scrollPositions[cacheKey("commits", file.id, sha)];
   }
 }
 
@@ -960,7 +950,7 @@ function reconcileCommitState(nextCommits) {
     const previousFiles = state.commitFilesBySha[sha] ?? [];
     for (const file of previousFiles) {
       delete state.reviewedFiles[file.id];
-      delete state.scrollPositions[scrollKey("commits", file.id, sha)];
+      delete state.scrollPositions[cacheKey("commits", file.id, sha)];
     }
     clearCommitScopedState(sha);
     delete state.commitFilesBySha[sha];
@@ -1122,7 +1112,7 @@ function updateSidebarLayout() {
 
 function updateScopeButtons() {
   const counts = {
-    branch: reviewData.files.filter((file) => file.inGitDiff).length,
+    branch: reviewData.files.filter((file) => file.gitDiff != null).length,
     commits: reviewData.commits.length,
     all: reviewData.files.length,
   };
@@ -1519,9 +1509,9 @@ function canCommentOnSide(file, side) {
   if (!file || file.kind !== "text") return false;
   const comparison = activeComparison();
   if (side === "original") {
-    return comparison?.hasOriginal ?? false;
+    return comparison?.oldPath != null;
   }
-  return comparison != null ? comparison.hasModified : file.hasWorkingTreeFile;
+  return comparison != null ? comparison.newPath != null : file.hasWorkingTreeFile;
 }
 
 function isActiveFileReady() {
@@ -2473,7 +2463,7 @@ function setupMonaco() {
 
 function switchScope(scope) {
   const hasScopeFiles = {
-    branch: reviewData.files.some((file) => file.inGitDiff),
+    branch: reviewData.files.some((file) => file.gitDiff != null),
     commits: reviewData.commits.length > 0,
     all: reviewData.files.length > 0,
   };

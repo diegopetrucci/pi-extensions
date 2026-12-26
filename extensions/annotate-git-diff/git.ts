@@ -9,6 +9,7 @@ import type {
   ReviewFileComparison,
   ReviewFileContents,
   ReviewFileKind,
+  ReviewWindowData,
   ReviewScope,
 } from "./types.js";
 
@@ -32,23 +33,17 @@ interface WorkingTreeStatusInfo {
 
 const GIT_COMMAND_TIMEOUT_MS = 30_000;
 
-const WORKING_TREE_COMMIT_SHA = "__tlh_working_tree__";
-const WORKING_TREE_COMMIT_SHORT_SHA = "WT";
-const WORKING_TREE_COMMIT_SUBJECT = "Uncommitted changes";
+const WORKING_TREE_COMMIT: Readonly<ReviewCommitInfo> = Object.freeze({
+  sha: "__tlh_working_tree__",
+  shortSha: "WT",
+  subject: "Uncommitted changes",
+  authorName: "",
+  authorDate: "",
+  kind: "working-tree",
+});
 
 export function isWorkingTreeCommitSha(sha: string): boolean {
-  return sha === WORKING_TREE_COMMIT_SHA;
-}
-
-function createWorkingTreeCommitInfo(): ReviewCommitInfo {
-  return {
-    sha: WORKING_TREE_COMMIT_SHA,
-    shortSha: WORKING_TREE_COMMIT_SHORT_SHA,
-    subject: WORKING_TREE_COMMIT_SUBJECT,
-    authorName: "",
-    authorDate: "",
-    kind: "working-tree",
-  };
+  return sha === WORKING_TREE_COMMIT.sha;
 }
 
 async function runReviewCommand(
@@ -274,8 +269,6 @@ function toComparison(change: ChangedPath): ReviewFileComparison {
     oldPath: change.oldPath,
     newPath: change.newPath,
     displayPath: toDisplayPath(change),
-    hasOriginal: change.oldPath != null,
-    hasModified: change.newPath != null,
   };
 }
 
@@ -453,7 +446,6 @@ function toReviewFile(change: ChangedPath, commitSha: string | null): ReviewFile
     path,
     worktreeStatus: usesWorkingTree ? change.status : null,
     hasWorkingTreeFile: usesWorkingTree && change.newPath != null,
-    inGitDiff: true,
     gitDiff: comparison,
     kind: meta.kind,
     mimeType: meta.mimeType,
@@ -642,7 +634,6 @@ function toSnapshotReviewFile(repoRoot: string, path: string): ReviewFile {
     path,
     worktreeStatus: null,
     hasWorkingTreeFile: workingTreeFile,
-    inGitDiff: false,
     gitDiff: null,
     kind: meta.kind,
     mimeType: meta.mimeType,
@@ -681,14 +672,7 @@ function compareReviewFiles(a: ReviewFile, b: ReviewFile): number {
 export async function getReviewWindowData(
   pi: ExtensionAPI,
   cwd: string,
-): Promise<{
-  repoRoot: string;
-  files: ReviewFile[];
-  commits: ReviewCommitInfo[];
-  branchBaseRef: string | null;
-  branchMergeBaseSha: string | null;
-  repositoryHasHead: boolean;
-}> {
+): Promise<ReviewWindowData> {
   const repoRoot = await getRepoRoot(pi, cwd);
   const repositoryHasHead = await hasHead(pi, repoRoot);
   const reviewBase = repositoryHasHead ? await findReviewBase(pi, repoRoot) : null;
@@ -708,9 +692,7 @@ export async function getReviewWindowData(
   const commits = reviewBase
     ? await listRangeCommits(pi, repoRoot, `${reviewBase.mergeBase}..HEAD`, 100)
     : [];
-  const workingTreeCommit = workingTreeStatus.hasReviewableChanges
-    ? [createWorkingTreeCommitInfo()]
-    : [];
+  const workingTreeCommit = workingTreeStatus.hasReviewableChanges ? [WORKING_TREE_COMMIT] : [];
   const fallbackCommits =
     repositoryHasHead &&
     branchFiles.length === 0 &&
