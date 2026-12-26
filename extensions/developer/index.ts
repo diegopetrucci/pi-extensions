@@ -17,7 +17,7 @@ import {
 } from "./subagent-thinking.ts";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { resolveRunCwd, resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
+import { resolveRunCwd, firstOutsideToolPath } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
@@ -180,26 +180,13 @@ async function assertMutationPathInsideCwd(
     const lexicalCwd = path.resolve(cwd);
     if (isFilesystemRoot(lexicalCwd) || isFilesystemRoot(root))
       return `${toolName} requires a checkout below the filesystem root.`;
-    const escapes = (resolved: string) =>
-      !isInside(root, resolved) && !isInside(lexicalCwd, resolved);
-    const { strict, fallbacks } = toolPathCandidates(toolName, rawPath, cwd);
-    for (const candidate of strict) {
-      const resolved = await resolveThroughSymlinks(candidate);
-      if (escapes(resolved)) return `${toolName} is limited to the local checkout: ${resolved}`;
-    }
-    for (const variant of fallbacks) {
-      const lexicallyInside = isInside(root, variant) || isInside(lexicalCwd, variant);
-      if (
-        !lexicallyInside &&
-        !(await fs.lstat(variant).then(
-          () => true,
-          () => false,
-        ))
-      )
-        continue;
-      const resolved = await resolveThroughSymlinks(variant);
-      if (escapes(resolved)) return `${toolName} is limited to the local checkout: ${resolved}`;
-    }
+    const resolved = await firstOutsideToolPath(
+      toolName,
+      rawPath,
+      cwd,
+      (p) => isInside(root, p) || isInside(lexicalCwd, p),
+    );
+    if (resolved !== undefined) return `${toolName} is limited to the local checkout: ${resolved}`;
   } catch {
     return `${toolName} path could not be resolved safely.`;
   }
