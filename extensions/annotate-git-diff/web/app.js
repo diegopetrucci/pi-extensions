@@ -1615,7 +1615,13 @@ function getPlaceholderContents(file, scope) {
 }
 
 function getMountedContents(file, scope = state.currentScope) {
-  return getRequestState(file.id, scope).contents || getPlaceholderContents(file, scope);
+  const { contents, error } = getRequestState(file.id, scope);
+  if (!contents || error) return getPlaceholderContents(file, scope);
+  if (scope === "all" && file.kind === "text" && !contents.modifiedExists) {
+    const body = "This file is absent from HEAD.";
+    return { ...contents, originalContent: body, modifiedContent: body };
+  }
+  return contents;
 }
 
 function renderFilePathLabel(path) {

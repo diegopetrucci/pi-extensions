@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
+import fs from "node:fs";
 import fsPromises, { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -92,14 +93,10 @@ test("annotate-git-diff terminates Git revision parsing before diff-tree and tex
   assert.deepEqual(await getCommitFiles(pi, repoRoot, maliciousSha), []);
   await assertSentinelUnchanged(tempRoot, sentinelPath);
 
-  const textContents = await loadReviewFileContents(
-    pi,
-    repoRoot,
-    createReviewFile("text"),
-    "commits",
-    maliciousSha,
+  await assert.rejects(
+    loadReviewFileContents(pi, repoRoot, createReviewFile("text"), "commits", maliciousSha),
+    /git show exited with/,
   );
-  assert.equal(textContents.kind, "text");
   await assertSentinelUnchanged(tempRoot, sentinelPath);
 
   for (const kind of ["binary", "image"]) {
@@ -429,6 +426,97 @@ for (const kind of ["text", "image", "binary"]) {
   });
 }
 
+test("All Files distinguishes committed deletions from empty files and local deletions", async (t) => {
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-deletions-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  for (const name of ["deleted.txt", "local.txt", "empty.txt", "local-empty.txt"]) {
+    await writeFile(path.join(repoDir, name), name.endsWith("empty.txt") ? "" : "base\n");
+  }
+  git(repoDir, "add", ".");
+  git(repoDir, "commit", "-m", "base");
+  git(repoDir, "switch", "-c", "topic");
+  git(repoDir, "rm", "deleted.txt");
+  git(repoDir, "commit", "-m", "remove file");
+  await rm(path.join(repoDir, "local.txt"));
+  await rm(path.join(repoDir, "local-empty.txt"));
+
+  const data = await getReviewWindowData(pi, repoDir);
+  const files = new Map(data.files.map((file) => [file.path, file]));
+  for (const [name, expected] of [
+    ["deleted.txt", null],
+    ["local.txt", "base\n"],
+    ["empty.txt", ""],
+    ["local-empty.txt", ""],
+  ]) {
+    const snapshot = await loadReviewFileContents(pi, repoDir, files.get(name), "all");
+    assert.equal(snapshot.originalExists, expected !== null, name);
+    assert.equal(snapshot.modifiedExists, expected !== null, name);
+    assert.equal(snapshot.modifiedContent, expected ?? "", name);
+  }
+  const diff = await loadReviewFileContents(
+    pi,
+    repoDir,
+    files.get("deleted.txt"),
+    "branch",
+    null,
+    data.branchMergeBaseSha,
+  );
+  assert.equal(diff.originalContent, "base\n");
+  assert.equal(diff.modifiedExists, false);
+});
+
+function denyFileAccess(t, module, method) {
+  const mocked = t.mock.method(module, method, () => {
+    throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+test("unreadable working files report the read error in every text view", async (t) => {
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-denied-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  const pathName = path.join(repoDir, "story.txt");
+  await writeFile(pathName, "before\n");
+  git(repoDir, "add", ".");
+  git(repoDir, "commit", "-m", "base");
+  await writeFile(pathName, "after\n");
+  const { files, commits, branchMergeBaseSha } = await getReviewWindowData(pi, repoDir);
+  const [workingFile] = await getCommitFiles(pi, repoDir, commits[0].sha);
+  denyFileAccess(t, fsPromises, "readFile");
+  for (const [file, scope, sha] of [
+    [files[0], "all", null],
+    [files[0], "branch", null],
+    [workingFile, "commits", commits[0].sha],
+  ]) {
+    await assert.rejects(
+      loadReviewFileContents(pi, repoDir, file, scope, sha, branchMergeBaseSha),
+      { code: "EACCES" },
+    );
+  }
+});
+
+test("a permission failure cannot confirm a reported working-tree deletion", async (t) => {
+  const file = {
+    ...createReviewFile("text"),
+    path: "blocked/story.txt",
+    worktreeStatus: "deleted",
+    gitDiff: { status: "deleted", oldPath: "blocked/story.txt", newPath: null },
+  };
+  const pi = { exec: async () => ({ code: 0, stdout: "" }) };
+  denyFileAccess(t, fs, "lstatSync");
+  for (const scope of ["all", "branch"]) {
+    await assert.rejects(loadReviewFileContents(pi, repoRoot, file, scope, null, "base"), {
+      code: "EACCES",
+    });
+  }
+});
+
 test("reviewing a subdirectory preserves trailing whitespace in the repository root", async (t) => {
   if (process.platform === "win32") return t.skip("Windows restricts these directory names");
   const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-roots-"));
@@ -586,13 +674,18 @@ test("returns the working tree for all file kinds in an unborn repository", asyn
   const { pi, git, repoDir } = await createRepo(scratchDir);
   await writeFile(path.join(repoDir, "unstaged.txt"), "unstaged content\n");
   await writeFile(path.join(repoDir, "staged.txt"), "staged content\n");
-  git(repoDir, "add", "staged.txt");
+  await writeFile(path.join(repoDir, "removed.txt"), "only in the index\n");
+  git(repoDir, "add", "staged.txt", "removed.txt");
+  await rm(path.join(repoDir, "removed.txt"));
   await writeFile(path.join(repoDir, "empty.txt"), "");
   await writeFile(path.join(repoDir, "photo.png"), MINIMAL_PNG);
 
   const data = await getReviewWindowData(pi, repoDir);
   assert.equal(data.repositoryHasHead, false);
   assert.equal(data.branchMergeBaseSha, null);
+  const removed = data.files.find((file) => file.path === "removed.txt");
+  const missing = await loadReviewFileContents(pi, repoDir, removed, "all");
+  assert.equal(missing.modifiedExists, false);
   const branchFiles = data.files.filter((file) => file.inGitDiff);
   const workingTreeFiles = await getCommitFiles(pi, repoDir, "__tlh_working_tree__");
 

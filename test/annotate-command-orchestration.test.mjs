@@ -2598,6 +2598,39 @@ test(
       assert.doesNotMatch(tree.innerHTML, /Failed to add/);
     });
 
+    await t.test(
+      "All Files labels a missing HEAD snapshot and leaves an empty blob blank",
+      async () => {
+        for (const exists of [false, true]) {
+          const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+          const [file] = data.files;
+          file.hasWorkingTreeFile = false;
+          file.worktreeStatus = "deleted";
+          const { elements, sentPayloads, window, context } =
+            await loadAnnotateGitDiffUiFixture(data);
+          elements.get("scope-all-button").click();
+          const request = sentPayloads.find(
+            (payload) => payload.type === "request-file" && payload.scope === "all",
+          );
+          window.__reviewReceive({
+            ...request,
+            type: "file-data",
+            kind: "text",
+            originalContent: "",
+            modifiedContent: "",
+            originalExists: exists,
+            modifiedExists: exists,
+          });
+          const displayed = vm.runInContext(
+            "getMountedContents(activeFile()).modifiedContent",
+            context,
+          );
+          if (exists) assert.equal(displayed, "");
+          else assert.match(displayed, /absent from HEAD/);
+        }
+      },
+    );
+
     await t.test("shows a T badge for a file type change", async () => {
       const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
       data.files[0].gitDiff.status = "type-changed";
