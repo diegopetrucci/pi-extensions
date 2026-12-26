@@ -202,6 +202,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/child-usage.ts`,
     }),
   ),
+  ...["oracle", "contrarian"].map((role) =>
+    Object.freeze({
+      source: "shared/cli-usage/cli-usage.ts",
+      destination: `extensions/${role}/cli-usage.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/read-only-bash/read-only-bash.ts",
     destination: "extensions/code-reviewer/read-only-bash.ts",

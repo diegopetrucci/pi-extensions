@@ -25,6 +25,7 @@
     "model-scope.ts",
     "subagent-thinking.ts",
     "subagent-mcp.ts",
+    "cli-usage.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"
