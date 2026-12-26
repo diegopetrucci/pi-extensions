@@ -666,16 +666,9 @@ function cacheKey(scope, fileId, commitSha = null) {
   return `${scope}:${fileId}`;
 }
 
-function scrollKey(scope, fileId, commitSha = null) {
-  if (scope === "commits") {
-    return `commits:${commitSha ?? state.selectedCommitSha ?? ""}:${fileId}`;
-  }
-  return `${scope}:${fileId}`;
-}
-
 function saveCurrentScrollPosition() {
   if (!diffEditor || !state.activeFileId || activeFileUsesBinaryPreview()) return;
-  const key = scrollKey(state.currentScope, state.activeFileId);
+  const key = cacheKey(state.currentScope, state.activeFileId);
   if (activeFileUsesSingleEditor()) {
     state.scrollPositions[key] = {
       singleTop: singleEditor.getScrollTop(),
@@ -700,7 +693,7 @@ function cancelSingleScroll() {
 
 function restoreFileScrollPosition() {
   if (!diffEditor || !state.activeFileId) return;
-  const scrollState = state.scrollPositions[scrollKey(state.currentScope, state.activeFileId)];
+  const scrollState = state.scrollPositions[cacheKey(state.currentScope, state.activeFileId)];
   if (!scrollState) return;
   if (activeFileUsesSingleEditor()) {
     if (scrollState.singleTop != null) {
@@ -911,7 +904,7 @@ function clearWorkingTreeReviewArtifacts(sha) {
   });
   for (const file of previousFiles) {
     delete state.reviewedFiles[file.id];
-    delete state.scrollPositions[scrollKey("commits", file.id, sha)];
+    delete state.scrollPositions[cacheKey("commits", file.id, sha)];
   }
 }
 
@@ -957,7 +950,7 @@ function reconcileCommitState(nextCommits) {
     const previousFiles = state.commitFilesBySha[sha] ?? [];
     for (const file of previousFiles) {
       delete state.reviewedFiles[file.id];
-      delete state.scrollPositions[scrollKey("commits", file.id, sha)];
+      delete state.scrollPositions[cacheKey("commits", file.id, sha)];
     }
     clearCommitScopedState(sha);
     delete state.commitFilesBySha[sha];

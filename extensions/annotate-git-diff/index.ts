@@ -345,7 +345,8 @@ export default function (pi: ExtensionAPI) {
         commitSha: string | null,
         snapshot: ReviewReadSnapshot,
       ): Promise<ReviewFileContents> => {
-        const cacheKey = `${scope}:${commitSha ?? ""}:${file.id}`;
+        const cacheKey =
+          scope === "commits" ? `commits:${commitSha ?? ""}:${file.id}` : `${scope}:${file.id}`;
         const cached = contentCache.get(cacheKey);
         if (cached != null) return cached;
 
