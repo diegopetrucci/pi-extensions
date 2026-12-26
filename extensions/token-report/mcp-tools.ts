@@ -13,7 +13,8 @@ import type { ToolInfo } from "@earendil-works/pi-coding-agent";
  * Classifies a tool as an MCP proxy, a direct MCP tool, or non-MCP.
  *
  * Returns "proxy" when the tool name is "mcp", "direct" when sourceInfo.source
- * matches /^(npm|git):/ and /mcp/i, and undefined otherwise.
+ * matches /^(npm|git):/ and /mcp/i, or when a native MCP name has no source.
+ * Attribution is an estimate and grants no permission to run a tool.
  */
 export function getMcpToolKind(
   toolName: string,
@@ -23,6 +24,7 @@ export function getMcpToolKind(
     return "proxy";
   }
   const source = toolInfo?.sourceInfo?.source;
+  if (!source && /^mcp__.+/.test(toolName)) return "direct";
   if (typeof source === "string" && /^(npm|git):/.test(source) && /mcp/i.test(source)) {
     return "direct";
   }
