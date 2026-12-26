@@ -17,6 +17,7 @@
   },
   "files": [
     "index.ts",
+    "subagent-thinking.ts",
     "subagent-tool-calls.ts",
     "checkout-path-guard.ts",
     "subagent-mcp.ts",

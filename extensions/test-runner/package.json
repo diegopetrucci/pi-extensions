@@ -17,6 +17,7 @@
   },
   "files": [
     "index.ts",
+    "subagent-thinking.ts",
     "subagent-tool-calls.ts",
     "subagent-mcp.ts",
     "pi-tool-paths.ts",

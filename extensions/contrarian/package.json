@@ -17,6 +17,7 @@
   },
   "files": [
     "index.ts",
+    "subagent-thinking.ts",
     "subagent-mcp.ts",
     "README.md",
     "CHANGELOG.md",

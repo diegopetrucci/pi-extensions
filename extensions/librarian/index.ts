@@ -1,3 +1,11 @@
+import {
+  type ThinkingLevel,
+  type ThinkingLevelMap,
+  THINKING_LEVELS,
+  parseThinkingLevel,
+  clampThinkingLevel as resolveThinkingLevel,
+  parseModelPreference as splitModelPreference,
+} from "./subagent-thinking.ts";
 import { randomUUID } from "node:crypto";
 import type { Dirent, Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -52,8 +60,6 @@ const CLEANUP_LOCK_MAX_LEASE_MS = 24 * 60 * 60 * 1000;
 type LibrarianStatus = "running" | "done" | "error" | "aborted";
 
 type CacheMode = "disabled" | "enabled";
-type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-type ThinkingLevelMap = Partial<Record<ThinkingLevel, unknown | null>>;
 type PiModel = {
   provider: string;
   id: string;
@@ -99,7 +105,6 @@ function getModelRuntimeOption(ctx: {
 
 const DEFAULT_CACHE_MODE: CacheMode = "disabled";
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "low";
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 // Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
 async function disposeSubagentSession(
@@ -681,55 +686,13 @@ function parseCacheMode(value: unknown): CacheMode | undefined {
   return undefined;
 }
 
-function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
-  if (typeof value !== "string") return undefined;
-  const normalized = value.trim().toLowerCase();
-  return (THINKING_LEVELS as readonly string[]).includes(normalized)
-    ? (normalized as ThinkingLevel)
-    : undefined;
-}
-
-function isThinkingLevelSupported(model: PiModel, level: ThinkingLevel): boolean {
-  if (!model.reasoning) return level === "off";
-  const map = model.thinkingLevelMap;
-  if (level === "xhigh" || level === "max") {
-    return !!map && Object.prototype.hasOwnProperty.call(map, level) && map[level] != null;
-  }
-  return map?.[level] !== null;
-}
-
-function resolveThinkingLevel(model: PiModel, requested: ThinkingLevel): ThinkingLevel {
-  if (isThinkingLevelSupported(model, requested)) return requested;
-  const requestedIndex = THINKING_LEVELS.indexOf(requested);
-  for (let index = requestedIndex + 1; index < THINKING_LEVELS.length; index += 1) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-  for (let index = requestedIndex - 1; index >= 0; index -= 1) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-  return "off";
-}
-
-function normalizeModelPreference(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  const normalized = trimmed.toLowerCase();
-  if (!trimmed || normalized === "auto" || normalized === "current") return undefined;
-  return trimmed;
-}
-
 function parseModelPreference(value: unknown): { model?: string; thinkingLevel?: ThinkingLevel } {
-  const model = normalizeModelPreference(value);
-  if (!model) return {};
-  const match = model.match(/^(.*):(off|minimal|low|medium|high|xhigh|max)$/i);
-  if (!match?.[1]) return { model };
-  const baseModel = match[1].trim();
-  if (!baseModel || baseModel.toLowerCase() === "auto" || baseModel.toLowerCase() === "current") {
-    return { thinkingLevel: parseThinkingLevel(match[2]) };
+  const preference = splitModelPreference(value);
+  const model = preference.model?.trim();
+  if (!model || model.toLowerCase() === "auto" || model.toLowerCase() === "current") {
+    return preference.thinkingLevel ? { thinkingLevel: preference.thinkingLevel } : {};
   }
-  return { model: baseModel, thinkingLevel: parseThinkingLevel(match[2]) };
+  return { ...preference, model };
 }
 
 async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
@@ -1593,7 +1556,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
 
       notifyCommand(
         ctx,
-        "Usage: /librarian-config status | model <provider/model|auto> | thinking <off|minimal|low|medium|high|xhigh|max|auto> | clear [all|model|thinking]",
+        `Usage: /librarian-config status | model <provider/model|auto> | thinking <${THINKING_LEVELS.join("|")}|auto> | clear [all|model|thinking]`,
         "warning",
       );
     },

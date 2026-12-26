@@ -1,3 +1,14 @@
+import {
+  type ThinkingLevel,
+  type ThinkingLevelMap,
+  THINKING_LEVELS,
+  parseThinkingLevel,
+  parseModelPreference,
+  withThinking,
+  resolveThinking,
+  selectionThinking,
+  appendThinkingLevelClampReason,
+} from "./subagent-thinking.ts";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -27,9 +38,6 @@ function StringEnum<const T extends readonly string[]>(
     ...(options.default !== undefined && { default: options.default }),
   });
 }
-
-type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-type ThinkingLevelMap = Partial<Record<ThinkingLevel, unknown | null>>;
 
 type PiModel = {
   provider: string;
@@ -122,7 +130,6 @@ interface ContrarianPreferences {
 const READ_ONLY_TOOLS = ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS];
 const READ_ONLY_PLUS_BASH_TOOLS = ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS];
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "high";
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const COLLAPSED_LINE_LIMIT = 8;
 const CONTRARIAN_STATUS_ID = "contrarian";
 const CONTRARIAN_WIDGET_ID = "contrarian";
@@ -949,28 +956,6 @@ function getContrarianConfigPath(): string {
   return path.join(getAgentDir(), "extensions", CONTRARIAN_CONFIG_FILE);
 }
 
-function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
-  if (typeof value !== "string") return undefined;
-  const normalized = value.trim().toLowerCase();
-  return (THINKING_LEVELS as readonly string[]).includes(normalized)
-    ? (normalized as ThinkingLevel)
-    : undefined;
-}
-
-function normalizeModelPreference(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : undefined;
-}
-
-function parseModelPreference(value: unknown): { model?: string; thinkingLevel?: ThinkingLevel } {
-  const model = normalizeModelPreference(value);
-  if (!model) return {};
-  const match = model.match(/^(.*):(off|minimal|low|medium|high|xhigh|max)$/i);
-  if (!match?.[1]) return { model };
-  return { model: match[1], thinkingLevel: parseThinkingLevel(match[2]) };
-}
-
 async function readContrarianPreferences(): Promise<ContrarianPreferences> {
   try {
     const raw = await fs.readFile(getContrarianConfigPath(), "utf8");
@@ -1211,53 +1196,8 @@ function getPiInvocation(args: string[]): { command: string; args: string[] } {
   return { command: "pi", args };
 }
 
-function withThinking(modelRef: string, thinkingLevel: ThinkingLevel): string {
-  if (/(?:^|\/)[^:]+:(off|minimal|low|medium|high|xhigh|max)$/i.test(modelRef)) return modelRef;
-  return `${modelRef}:${thinkingLevel}`;
-}
-
-// Keep these local so the extension stays compatible with older pi peer installs that do not export clamp helpers.
-function isThinkingLevelSupported(model: PiModel, level: ThinkingLevel): boolean {
-  if (!model.reasoning) return level === "off";
-
-  const map = model.thinkingLevelMap;
-  if (level === "xhigh" || level === "max") {
-    return !!map && Object.prototype.hasOwnProperty.call(map, level) && map[level] != null;
-  }
-  return map?.[level] !== null;
-}
-
-function clampThinkingLevel(model: PiModel, requested: ThinkingLevel): ThinkingLevel {
-  if (isThinkingLevelSupported(model, requested)) return requested;
-
-  const requestedIndex = THINKING_LEVELS.indexOf(requested);
-  for (let index = requestedIndex + 1; index < THINKING_LEVELS.length; index++) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-  for (let index = requestedIndex - 1; index >= 0; index--) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-
-  return "off";
-}
-
-function resolveThinkingLevel(
-  model: PiModel | undefined,
-  override: ThinkingLevel | undefined,
-): { requested: ThinkingLevel; effective: ThinkingLevel; clamped: boolean } {
-  const requested = override ?? (model?.reasoning ? DEFAULT_THINKING_LEVEL : "off");
-  const effective = model ? clampThinkingLevel(model, requested) : requested;
-  return { requested, effective, clamped: effective !== requested };
-}
-
-function appendThinkingLevelClampReason(
-  reason: string,
-  resolution: { requested: ThinkingLevel; effective: ThinkingLevel; clamped: boolean },
-): string {
-  if (!resolution.clamped) return reason;
-  return `${reason} Requested thinking level ${resolution.requested} was clamped to ${resolution.effective} based on the matched model's capabilities.`;
+function resolveThinkingLevel(model: PiModel | undefined, override: ThinkingLevel | undefined) {
+  return resolveThinking(model, override, DEFAULT_THINKING_LEVEL);
 }
 
 async function findAvailableModel(
@@ -1305,10 +1245,7 @@ function toContrarianSelection(
     provider: model.provider,
     modelId: model.id,
     modelName: model.name,
-    thinkingLevel: thinking.effective,
-    ...(thinking.clamped
-      ? { requestedThinkingLevel: thinking.requested, thinkingLevelClamped: true }
-      : {}),
+    ...selectionThinking(thinking),
     autoSelected: true,
     selectionReason: appendThinkingLevelClampReason(reason, thinking),
   };
@@ -1925,7 +1862,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
 
       notifyCommand(
         ctx,
-        "Usage: /contrarian status | model <provider/model|auto> | thinking <off|minimal|low|medium|high|xhigh|max|auto> | clear [all|model|thinking]",
+        `Usage: /contrarian status | model <provider/model|auto> | thinking <${THINKING_LEVELS.join("|")}|auto> | clear [all|model|thinking]`,
         "warning",
       );
     },
@@ -2055,10 +1992,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
             provider,
             modelId,
             modelName: matched?.name,
-            thinkingLevel: thinking.effective,
-            ...(matched && thinking.clamped
-              ? { requestedThinkingLevel: thinking.requested, thinkingLevelClamped: true }
-              : {}),
+            ...selectionThinking(thinking),
             autoSelected: false,
             selectionReason,
           });

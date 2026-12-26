@@ -1,3 +1,11 @@
+import {
+  type ThinkingLevel,
+  type ThinkingLevelMap,
+  type ModelAttemptDetails,
+  applyModelAttemptDetails,
+  resolveThinkingWithNote,
+  normalizeThinkingLevel,
+} from "./subagent-thinking.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
@@ -27,10 +35,7 @@ const MAX_TURNS = 8;
 const MAX_RUN_MS = 8 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const DEFAULT_THINKING_LEVEL = "high";
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-type ThinkingLevel = (typeof THINKING_LEVELS)[number];
-type ThinkingLevelMap = Partial<Record<ThinkingLevel, unknown | null>>;
 const CODE_REVIEWER_MODEL_PREFERENCES = [
   "openai/gpt-6.3-astra ",
   "openai/gpt-6.2-astra ",
@@ -613,7 +618,7 @@ type ToolCall = {
 
 type ReviewStatus = "running" | "done" | "error" | "aborted";
 
-type ReviewDetails = {
+type ReviewDetails = ModelAttemptDetails & {
   status: ReviewStatus;
   cwd: string;
   task: string;
@@ -623,12 +628,6 @@ type ReviewDetails = {
   startedAt: number;
   endedAt?: number;
   error?: string;
-  modelRef?: string;
-  modelName?: string;
-  requestedThinkingLevel?: ThinkingLevel;
-  effectiveThinkingLevel?: ThinkingLevel;
-  thinkingLevelClamped?: boolean;
-  thinkingLevelNote?: string;
 };
 
 type PiModel = {
@@ -870,78 +869,8 @@ async function selectCodeReviewerModel(
   return { ok: true, selection: ordered[0], ordered };
 }
 
-function normalizeThinkingLevel(value: unknown): ThinkingLevel | undefined {
-  return typeof value === "string" && THINKING_LEVELS.includes(value as ThinkingLevel)
-    ? (value as ThinkingLevel)
-    : undefined;
-}
-
-// Keep these local so the extension stays compatible with older pi peer installs that do not export clamp helpers.
-function isThinkingLevelSupported(model: PiModel, level: ThinkingLevel): boolean {
-  if (!model.reasoning) return level === "off";
-
-  const map = model.thinkingLevelMap;
-  if (level === "xhigh" || level === "max") {
-    return !!map && Object.prototype.hasOwnProperty.call(map, level) && map[level] != null;
-  }
-  return map?.[level] !== null;
-}
-
-function clampThinkingLevel(model: PiModel, requested: ThinkingLevel): ThinkingLevel {
-  if (isThinkingLevelSupported(model, requested)) return requested;
-
-  const requestedIndex = THINKING_LEVELS.indexOf(requested);
-  for (let index = requestedIndex + 1; index < THINKING_LEVELS.length; index += 1) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-  for (let index = requestedIndex - 1; index >= 0; index -= 1) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-
-  return "off";
-}
-
-function resolveThinkingLevel(
-  model: PiModel | undefined,
-  requestedThinkingLevel: ThinkingLevel | undefined,
-): { requested: ThinkingLevel; effective: ThinkingLevel; clamped: boolean; note: string } {
-  const requested = requestedThinkingLevel ?? (model?.reasoning ? DEFAULT_THINKING_LEVEL : "off");
-  const effective = model ? clampThinkingLevel(model, requested) : requested;
-  const clamped = effective !== requested;
-  if (clamped) {
-    return {
-      requested,
-      effective,
-      clamped,
-      note: `requested ${requested}; clamped to ${effective}`,
-    };
-  }
-  if (requestedThinkingLevel) {
-    return { requested, effective, clamped, note: `requested ${requested}` };
-  }
-  return {
-    requested,
-    effective,
-    clamped,
-    note: model?.reasoning
-      ? `defaulted to ${effective}`
-      : `defaulted to off for non-reasoning model`,
-  };
-}
-
-function applyModelAttemptDetails(
-  details: ReviewDetails,
-  model: PiModel,
-  thinking: ReturnType<typeof resolveThinkingLevel>,
-): void {
-  details.modelRef = `${model.provider}/${model.id}`;
-  details.modelName = model.name;
-  details.requestedThinkingLevel = thinking.requested;
-  details.effectiveThinkingLevel = thinking.effective;
-  details.thinkingLevelClamped = thinking.clamped || undefined;
-  details.thinkingLevelNote = thinking.note;
+function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
+  return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
 }
 
 function createEmptyUsage(): Usage {
