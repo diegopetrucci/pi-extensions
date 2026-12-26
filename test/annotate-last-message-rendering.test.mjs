@@ -154,9 +154,22 @@ test("inline links preserve nested, adjacent, and escaped labels", () => {
   ]);
 });
 
-test("large unmatched and balanced bracket runs preserve literal tokens within a generous bound", () => {
+test("unmatched backtick runs stay literal and later independent code spans still match", () => {
+  const { tokenizeLine } = loadRenderer();
+  assert.deepEqual(jsonValue(tokenizeLine("x ``a`b`")), [
+    { type: "text", text: "x ``a" },
+    { type: "code", text: "b" },
+  ]);
+  assert.deepEqual(jsonValue(tokenizeLine("x `a``b`")), [
+    { type: "text", text: "x " },
+    { type: "code", text: "a``b" },
+  ]);
+});
+
+test("large delimiter runs preserve literal tokens within a generous bound", () => {
   const { tokenizeLine } = loadRenderer();
   const cases = [
+    { name: "unmatched backticks", text: "x " + "`".repeat(80_000) },
     { name: "unmatched brackets", text: "[".repeat(80_000) },
     {
       name: "balanced nested brackets without a destination",
@@ -173,7 +186,7 @@ test("large unmatched and balanced bracket runs preserve literal tokens within a
   }
 
   const elapsed = performance.now() - started;
-  assert.ok(elapsed < 5_000, `bracket matching took ${elapsed.toFixed(1)}ms`);
+  assert.ok(elapsed < 5_000, `delimiter matching took ${elapsed.toFixed(1)}ms`);
 });
 
 test("full-message fence metadata preserves rows, coordinates, and section context across blank lines", () => {

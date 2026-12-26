@@ -162,10 +162,10 @@
   }
 
   /**
-   * Try to parse an inline code span starting at position i.
-   * Returns { codeText, end } on success, null on failure.
+   * An unmatched run is literal in its entirety. Retrying each suffix can
+   * invent a shorter opener and repeatedly rescan the same characters.
    */
-  function tryParseCodeSpan(text, i) {
+  function readCodeSpan(text, i) {
     // Count opening backtick run.
     let tickCount = 0;
     while (i + tickCount < text.length && text[i + tickCount] === "`") tickCount++;
@@ -185,7 +185,7 @@
       }
       j += runLen;
     }
-    return null;
+    return { codeText: null, end: contentStart };
   }
 
   /**
@@ -313,15 +313,14 @@
 
       // Inline code span.
       if (ch === "`") {
-        const result = tryParseCodeSpan(text, i);
-        if (result) {
+        const { codeText, end } = readCodeSpan(text, i);
+        if (codeText === null) {
+          buf += text.slice(i, end);
+        } else {
           flush();
-          tokens.push({ type: "code", text: result.codeText });
-          i = result.end;
-          continue;
+          tokens.push({ type: "code", text: codeText });
         }
-        buf += ch;
-        i++;
+        i = end;
         continue;
       }
 
