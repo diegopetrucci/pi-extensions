@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -122,7 +122,7 @@ test("owner emails are derived from range commits, not hardcoded", async () => {
   assert.deepEqual(unresolved, []);
 });
 
-test("Cursor Agent co-author is non-human and needs no Contributors entry", async () => {
+test("Cursor Agent co-author is non-human and needs no Contributors entry", async (t) => {
   const log =
     "abc123\x1fowner@private.example\x1fchange\n\nCo-authored-by: Cursor Agent <cursoragent@cursor.com>\n\x1e";
   const run = async (file, args) => {
@@ -130,6 +130,7 @@ test("Cursor Agent co-author is non-human and needs no Contributors entry", asyn
     return metadata(args);
   };
   const dir = await mkdtemp(path.join(tmpdir(), "contributors-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, "body.md");
   await writeFile(file, doc(""));
   const errors = [];
