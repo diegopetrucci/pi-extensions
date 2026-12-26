@@ -1,4 +1,5 @@
 import type { SessionEntry, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
+import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 
 import type {
   LastAssistantMessageData,
@@ -32,14 +33,7 @@ function assistantMessageText(
   }
   return {
     kind: "assistant",
-    text: message.content
-      .filter(
-        (part): part is { type: "text"; text: string } =>
-          part.type === "text" && typeof part.text === "string",
-      )
-      .map((part) => part.text)
-      .join("\n")
-      .replace(/\r\n?/g, "\n"),
+    text: joinAssistantText(message.content, "\n").replace(/\r\n?/g, "\n"),
   };
 }
 
@@ -78,15 +72,11 @@ function buildSections(lines: string[]): LastAssistantMessageSection[] {
 }
 
 export function findLastAssistantMessage(branch: SessionEntry[]): LastAssistantMessageLookupResult {
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const entry = branch[index];
-    if (entry.type !== "message") {
-      continue;
-    }
-    const extracted = assistantMessageText(entry);
-    if (extracted == null) {
-      continue;
-    }
+  const entry = latestAssistant(branch, (item) =>
+    item.type === "message" ? item.message : undefined,
+  );
+  const extracted = entry?.type === "message" ? assistantMessageText(entry) : null;
+  if (entry && extracted) {
     if (extracted.kind === "incomplete") {
       return {
         ok: false,

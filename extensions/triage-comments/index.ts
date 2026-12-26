@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import { pullRequestNumber, currentBranchName } from "./git-references.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -705,8 +706,8 @@ function parsePullRequestUrl(raw: string): PullRequestUrlParts | undefined {
       .filter(Boolean)
       .map((segment) => decodeURIComponent(segment));
     if (segments.length < 4 || segments[2] !== "pull") return undefined;
-    const number = Number(segments[3]);
-    if (!Number.isInteger(number) || number <= 0) return undefined;
+    const number = pullRequestNumber(segments[3]);
+    if (number === undefined) return undefined;
     return {
       host: url.hostname.replace(/^www\./i, ""),
       owner: segments[0],
@@ -718,15 +719,11 @@ function parsePullRequestUrl(raw: string): PullRequestUrlParts | undefined {
   }
 }
 
-function looksLikePrTarget(value: string): boolean {
-  const trimmed = value.trim();
-  return /^#?\d+$/.test(trimmed) || Boolean(parsePullRequestUrl(trimmed));
-}
-
 function normalizePrTarget(value: string): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) return undefined;
-  if (/^#?\d+$/.test(trimmed)) return trimmed.replace(/^#/, "");
+  const digits = trimmed.replace(/^#/, "");
+  if (pullRequestNumber(digits) !== undefined) return digits;
   if (parsePullRequestUrl(trimmed)) return trimmed;
   return undefined;
 }
@@ -743,7 +740,7 @@ function parseTriageCommandArgs(args: string): ParsedTriageCommandArgs {
     return { help: true };
   if (normalized === "paste") return { mode: "paste", pastePrefill: rest || undefined };
   if (normalized === "pr") return { mode: "pr", target: rest || undefined };
-  if (looksLikePrTarget(trimmed)) return { mode: "pr", target: trimmed };
+  if (normalizePrTarget(trimmed)) return { mode: "pr", target: trimmed };
 
   return { error: `Unknown /triage-comments option: ${first}\n${TRIAGE_COMMAND_USAGE}` };
 }
@@ -1056,12 +1053,6 @@ function normalizeReviewComment(
       host: pr.host,
       databaseId,
       nodeId,
-      reviewThread: compactRecord({
-        threadId: reviewThread.threadId,
-        isResolved: reviewThread.isResolved,
-        isOutdated: reviewThread.isOutdated,
-        metadataAvailable: reviewThread.metadataAvailable,
-      }),
       pullRequestReviewId: asFiniteNumber(
         record.pull_request_review_id ?? record.pullRequestReviewId,
       ),
@@ -1174,7 +1165,6 @@ function assignDisplayNumbers(comments: CommandComment[]): CommandComment[] {
   return comments.map((comment, index) => ({
     ...comment,
     displayNumber: index + 1,
-    metadata: compactRecord({ ...comment.metadata, displayNumber: index + 1 }),
   }));
 }
 
@@ -1204,14 +1194,14 @@ async function detectCurrentBranchPullRequest(
   ctx: ExtensionCommandContext,
 ): Promise<PullRequestContext | undefined> {
   try {
-    const branch = await pi.exec("git", ["branch", "--show-current"], {
-      cwd: ctx.cwd,
-      signal: ctx.signal,
-      timeout: GH_COMMAND_TIMEOUT_MS,
+    const branchName = await currentBranchName(async (args) => {
+      const branch = await pi.exec("git", args, {
+        cwd: ctx.cwd,
+        signal: ctx.signal,
+        timeout: GH_COMMAND_TIMEOUT_MS,
+      });
+      return !branch.killed && branch.code === 0 ? branch.stdout : "";
     });
-    if (branch.killed || branch.code !== 0) return undefined;
-
-    const branchName = branch.stdout.trim();
     if (!branchName || branchName === "main") return undefined;
 
     return await fetchPullRequestMetadata(pi, ctx, "Detecting current branch PR with gh");
@@ -1592,7 +1582,6 @@ function createPastedComment(body: string): CommandComment {
     body,
     metadata: {
       source: "pasted_feedback",
-      displayNumber: 1,
       capturedBy: "/triage-comments",
     },
     sourceLabel: "pasted feedback",
@@ -1613,7 +1602,11 @@ function toPayloadComment(comment: CommandComment): Record<string, unknown> {
     author: comment.author,
     url: comment.url,
     createdAt: comment.createdAt,
-    metadata: comment.metadata,
+    metadata: compactRecord({
+      ...comment.metadata,
+      displayNumber: comment.displayNumber,
+      reviewThread: comment.reviewThread && compactRecord({ ...comment.reviewThread }),
+    }),
   });
 }
 

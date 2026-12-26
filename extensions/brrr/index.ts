@@ -20,6 +20,7 @@ import {
   type ExtensionCommandContext,
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -169,36 +170,12 @@ function formatTemplate(template: string, cwd: string): string {
 }
 
 function extractTextContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-
-  const parts: string[] = [];
-  for (const part of content) {
-    if (typeof part === "string") {
-      parts.push(part);
-      continue;
-    }
-    if (typeof part !== "object" || part === null) continue;
-
-    const typedPart = part as { type?: unknown; text?: unknown };
-    if (typedPart.type !== undefined && typedPart.type !== "text") continue;
-    if (typeof typedPart.text === "string") parts.push(typedPart.text);
-  }
-
-  return parts.join("\n");
+  return typeof content === "string" ? content : joinAssistantText(content, "\n", "loose");
 }
 
 function lastAssistantMessage(messages: readonly unknown[]): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (typeof message !== "object" || message === null) continue;
-    if ((message as { role?: unknown }).role !== "assistant") continue;
-
-    const text = extractTextContent((message as { content?: unknown }).content).trim();
-    return text || undefined;
-  }
-
-  return undefined;
+  const last = latestAssistant(messages, (item) => item) as { content?: unknown } | undefined;
+  return extractTextContent(last?.content).trim() || undefined;
 }
 
 type SessionMessageSource = {

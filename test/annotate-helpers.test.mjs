@@ -46,9 +46,7 @@ const {
   readSystemClipboard,
   writeSystemClipboard,
 } = await importTsModule("extensions/annotate-git-diff/clipboard.ts");
-const { __testing: gitTesting, getCommitFiles } = await importTsModule(
-  "extensions/annotate-git-diff/git.ts",
-);
+import { __testing as gitTesting, getCommitFiles } from "../extensions/annotate-git-diff/git.ts";
 const { composeReviewPrompt } = await importTsModule("extensions/annotate-git-diff/prompt.ts");
 const { __testing: watchTesting } = await importTsModule("extensions/annotate-git-diff/watch.ts");
 

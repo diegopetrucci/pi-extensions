@@ -12,6 +12,7 @@ import type {
   ReviewWindowData,
   ReviewScope,
 } from "./types.js";
+import { currentBranchName } from "./git-references.ts";
 
 interface ChangedPath {
   status: ChangeStatus;
@@ -101,7 +102,7 @@ async function hasHead(pi: ExtensionAPI, repoRoot: string): Promise<boolean> {
 }
 
 async function getReviewUpstreamRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
-  const branch = (await runGitAllowFailure(pi, repoRoot, ["branch", "--show-current"])).trim();
+  const branch = await currentBranchName((args) => runGitAllowFailure(pi, repoRoot, args));
   if (!branch) return null;
 
   // Both remote and branch names can contain slashes. Let Git identify the tracked branch.

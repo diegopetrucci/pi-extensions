@@ -63,6 +63,31 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/footer/git-status.ts",
     destination: "extensions/minimal-footer/git-status.ts",
   }),
+  ...["review", "annotate-git-diff", "triage-comments"].map((role) =>
+    Object.freeze({
+      source: "shared/git-references/git-references.ts",
+      destination: `extensions/${role}/git-references.ts`,
+    }),
+  ),
+  ...[
+    "agent-workflow-audit",
+    "code-reviewer",
+    "developer",
+    "diff-summarizer",
+    "librarian",
+    "repo-scout",
+    "test-runner",
+    "triage-comments",
+    "web-scout",
+    "review",
+    "brrr",
+    "annotate-last-message",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/assistant-message/assistant-message.ts",
+      destination: `extensions/${role}/assistant-message.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/glimpse/quiet-glimpse.ts",
     destination: "extensions/annotate-git-diff/quiet-glimpse.ts",

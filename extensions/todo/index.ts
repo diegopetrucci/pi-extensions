@@ -126,6 +126,16 @@ export default function (pi: ExtensionAPI) {
   let todos: Todo[] = [];
   let nextId = 1;
 
+  const snapshot = (action: TodoDetails["action"], error?: string): TodoDetails => ({
+    action,
+    todos: cloneTodos(todos),
+    nextId,
+    ...(error ? { error } : {}),
+  });
+  const resetTodos = () => {
+    todos = [];
+    nextId = 1;
+  };
   const reconstructState = (ctx: ExtensionContext) => {
     const branch = ctx.sessionManager.getBranch();
     for (let i = branch.length - 1; i >= 0; i--) {
@@ -139,8 +149,7 @@ export default function (pi: ExtensionAPI) {
       nextId = msg.details.nextId;
       return;
     }
-    todos = [];
-    nextId = 1;
+    resetTodos();
   };
 
   pi.on("session_start", async (_event, ctx) => reconstructState(ctx));
@@ -164,7 +173,7 @@ export default function (pi: ExtensionAPI) {
                   : "No todos",
               },
             ],
-            details: { action: "list", todos: cloneTodos(todos), nextId } as TodoDetails,
+            details: snapshot("list"),
           };
 
         case "add": {
@@ -172,19 +181,14 @@ export default function (pi: ExtensionAPI) {
             return {
               isError: true,
               content: [{ type: "text", text: "Error: text required for add" }],
-              details: {
-                action: "add",
-                todos: cloneTodos(todos),
-                nextId,
-                error: "text required",
-              } as TodoDetails,
+              details: snapshot("add", "text required"),
             };
           }
           const newTodo: Todo = { id: nextId++, text: params.text, done: false };
           todos = [...todos, newTodo];
           return {
             content: [{ type: "text", text: `Added todo #${newTodo.id}: ${newTodo.text}` }],
-            details: { action: "add", todos: cloneTodos(todos), nextId } as TodoDetails,
+            details: snapshot("add"),
           };
         }
 
@@ -193,12 +197,7 @@ export default function (pi: ExtensionAPI) {
             return {
               isError: true,
               content: [{ type: "text", text: "Error: id required for toggle" }],
-              details: {
-                action: "toggle",
-                todos: cloneTodos(todos),
-                nextId,
-                error: "id required",
-              } as TodoDetails,
+              details: snapshot("toggle", "id required"),
             };
           }
           const targetId = params.id;
@@ -207,12 +206,7 @@ export default function (pi: ExtensionAPI) {
             return {
               isError: true,
               content: [{ type: "text", text: `Todo #${targetId} not found` }],
-              details: {
-                action: "toggle",
-                todos: cloneTodos(todos),
-                nextId,
-                error: `#${targetId} not found`,
-              } as TodoDetails,
+              details: snapshot("toggle", `#${targetId} not found`),
             };
           }
           todos = todos.map((t) => (t.id === targetId ? { ...t, done: !t.done } : t));
@@ -224,17 +218,16 @@ export default function (pi: ExtensionAPI) {
                 text: `Todo #${updated.id} ${updated.done ? "completed" : "uncompleted"}`,
               },
             ],
-            details: { action: "toggle", todos: cloneTodos(todos), nextId } as TodoDetails,
+            details: snapshot("toggle"),
           };
         }
 
         case "clear": {
           const count = todos.length;
-          todos = [];
-          nextId = 1;
+          resetTodos();
           return {
             content: [{ type: "text", text: `Cleared ${count} todos` }],
-            details: { action: "clear", todos: [], nextId: 1 } as TodoDetails,
+            details: snapshot("clear"),
           };
         }
 
@@ -242,12 +235,7 @@ export default function (pi: ExtensionAPI) {
           return {
             isError: true,
             content: [{ type: "text", text: `Unknown action: ${params.action}` }],
-            details: {
-              action: "list",
-              todos: cloneTodos(todos),
-              nextId,
-              error: `unknown action: ${params.action}`,
-            } as TodoDetails,
+            details: snapshot("list", `unknown action: ${params.action}`),
           };
       }
     },

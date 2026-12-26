@@ -612,3 +612,11 @@ test("triage-comments git branch guard uses a strict read-only flag allowlist", 
     assert.equal(getBlockedBashReason(command), undefined, command);
   }
 });
+
+test("triage accepts enterprise hosts and # references but rejects invalid PR numbers", async () => {
+  const { parseTriageCommandArgs: parse } = await loadTriageTestUtils();
+  for (const target of ["#7", "https://git.example/acme/app/pull/42"])
+    assert.equal(parse(target).mode, "pr");
+  for (const target of ["#0", "9007199254740992", "https://git.example/acme/app/pull/1e3"])
+    assert.ok(parse(target).error);
+});

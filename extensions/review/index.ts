@@ -26,6 +26,8 @@ import {
 } from "@earendil-works/pi-tui";
 import path from "node:path";
 import { promises as fs } from "node:fs";
+import { pullRequestNumber, currentBranchName } from "./git-references.ts";
+import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 
 const GIT_GH_COMMAND_TIMEOUT_MS = 30_000;
 const PR_CHECKOUT_TIMEOUT_MS = 120_000;
@@ -108,38 +110,35 @@ function setReviewWidget(ctx: ExtensionContext, active: boolean) {
   });
 }
 
-function getReviewState(ctx: ExtensionContext): ReviewSessionState | undefined {
-  let state: ReviewSessionState | undefined;
-  for (const entry of ctx.sessionManager.getBranch()) {
-    if (entry.type === "custom" && entry.customType === REVIEW_STATE_TYPE) {
-      state = entry.data as ReviewSessionState | undefined;
-    }
+function latestReviewEntry<T>(
+  entries: ReturnType<ExtensionContext["sessionManager"]["getEntries"]>,
+  customType: string,
+): T | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.type === "custom" && entry.customType === customType)
+      return entry.data as T | undefined;
   }
+  return undefined;
+}
 
-  return state;
+function getReviewState(ctx: ExtensionContext) {
+  return latestReviewEntry<ReviewSessionState>(ctx.sessionManager.getBranch(), REVIEW_STATE_TYPE);
 }
 
 function applyReviewState(ctx: ExtensionContext) {
   const state = getReviewState(ctx);
 
-  if (state?.active && state.originId) {
-    reviewOriginId = state.originId;
-    setReviewWidget(ctx, true);
-    return;
-  }
-
-  reviewOriginId = undefined;
-  setReviewWidget(ctx, false);
+  reviewOriginId = state?.active && state.originId ? state.originId : undefined;
+  setReviewWidget(ctx, Boolean(reviewOriginId));
 }
 
-function getReviewSettings(ctx: ExtensionContext): ReviewSettingsState {
-  let state: ReviewSettingsState | undefined;
-  for (const entry of ctx.sessionManager.getEntries()) {
-    if (entry.type === "custom" && entry.customType === REVIEW_SETTINGS_TYPE) {
-      state = entry.data as ReviewSettingsState | undefined;
-    }
-  }
-
+// Settings apply across branches, while activity follows the current branch.
+function getReviewSettings(ctx: ExtensionContext) {
+  const state = latestReviewEntry<ReviewSettingsState>(
+    ctx.sessionManager.getEntries(),
+    REVIEW_SETTINGS_TYPE,
+  );
   return {
     loopFixingEnabled: state?.loopFixingEnabled === true,
     customInstructions: state?.customInstructions?.trim() || undefined,
@@ -148,8 +147,8 @@ function getReviewSettings(ctx: ExtensionContext): ReviewSettingsState {
 
 function applyReviewSettings(ctx: ExtensionContext) {
   const state = getReviewSettings(ctx);
-  reviewLoopFixingEnabled = state.loopFixingEnabled === true;
-  reviewCustomInstructions = state.customInstructions?.trim() || undefined;
+  reviewLoopFixingEnabled = state.loopFixingEnabled;
+  reviewCustomInstructions = state.customInstructions;
 }
 
 function reviewLines(messageText: string): string[] {
@@ -621,13 +620,14 @@ async function getRecentCommits(
 
 async function readGitStatus(
   pi: ExtensionAPI,
-): Promise<{ stdout: string } | { error: GitReadFailure }> {
+): Promise<{ dirty: boolean; tracked: boolean } | { error: GitReadFailure }> {
   const result = await pi.exec("git", ["status", "--porcelain"], {
     timeout: GIT_GH_COMMAND_TIMEOUT_MS,
   });
   const interruption = commandInterruption(result);
   if (interruption || result.code !== 0) return { error: interruption ?? "failed" };
-  return { stdout: result.stdout };
+  const entries = result.stdout.split("\n").filter((line) => line.trim());
+  return { dirty: entries.length > 0, tracked: entries.some((line) => !line.startsWith("??")) };
 }
 
 // Tracked staged/unstaged changes block branch switches. Untracked files (??) do not.
@@ -641,12 +641,7 @@ async function hasPendingChanges(pi: ExtensionAPI, ctx: ExtensionContext): Promi
     return null;
   }
 
-  const lines = status.stdout
-    .trim()
-    .split("\n")
-    .filter((line) => line.trim());
-  const trackedChanges = lines.filter((line) => !line.startsWith("??"));
-  return trackedChanges.length > 0;
+  return status.tracked;
 }
 
 function parsePrReference(ref: string): { prNumber: number; repoUrl?: string } | null {
@@ -654,10 +649,8 @@ function parsePrReference(ref: string): { prNumber: number; repoUrl?: string } |
   const urlMatch = trimmed.match(
     /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/i,
   );
-  if (!urlMatch && !/^\d+$/.test(trimmed)) return null;
-  const prNumber = Number(urlMatch ? urlMatch[2] : trimmed);
-  if (!Number.isSafeInteger(prNumber) || prNumber <= 0) return null;
-
+  const prNumber = pullRequestNumber(urlMatch ? urlMatch[2] : trimmed);
+  if (prNumber === undefined) return null;
   return urlMatch ? { prNumber, repoUrl: `https://github.com/${urlMatch[1]}` } : { prNumber };
 }
 
@@ -782,14 +775,13 @@ async function checkoutPullRequest(
   };
 }
 
-async function getCurrentBranch(pi: ExtensionAPI): Promise<string | null> {
-  const { stdout, code, killed } = await pi.exec("git", ["branch", "--show-current"], {
-    timeout: GIT_GH_COMMAND_TIMEOUT_MS,
+function getCurrentBranch(pi: ExtensionAPI) {
+  return currentBranchName(async (args) => {
+    const { stdout, code, killed } = await pi.exec("git", args, {
+      timeout: GIT_GH_COMMAND_TIMEOUT_MS,
+    });
+    return !killed && code === 0 ? stdout : "";
   });
-  if (!killed && code === 0 && stdout.trim()) {
-    return stdout.trim();
-  }
-  return null;
 }
 
 async function getDefaultBranch(pi: ExtensionAPI): Promise<string> {
@@ -910,37 +902,47 @@ type AssistantSnapshot = {
   stopReason?: string;
 };
 
-function extractAssistantTextContent(content: unknown): string {
-  if (typeof content === "string") {
-    return content.trim();
+function extractAssistantTextContent(content: unknown) {
+  return (typeof content === "string" ? content : joinAssistantText(content, "\n")).trim();
+}
+
+function completedLoopTurn(
+  ctx: ExtensionContext,
+  baselineId: string | undefined,
+  pass: "review" | "fix pass",
+) {
+  const snapshot = getLastAssistantSnapshot(ctx);
+  if (!snapshot || snapshot.id === baselineId) {
+    ctx.ui.notify(`Loop fixing stopped: could not read the ${pass} result.`, "warning");
+    return;
   }
 
-  if (!Array.isArray(content)) {
-    return "";
+  if (snapshot.stopReason === "aborted") {
+    ctx.ui.notify(`Loop fixing stopped: ${pass} was aborted.`, "warning");
+    return;
   }
 
-  const textParts = content
-    .filter((part): part is { type: "text"; text: string } =>
-      Boolean(
-        part &&
-        typeof part === "object" &&
-        "type" in part &&
-        part.type === "text" &&
-        "text" in part,
-      ),
-    )
-    .map((part) => part.text);
-  return textParts.join("\n").trim();
+  if (snapshot.stopReason === "error") {
+    ctx.ui.notify(`Loop fixing stopped: ${pass} failed with an error.`, "error");
+    return;
+  }
+
+  if (snapshot.stopReason === "length") {
+    ctx.ui.notify(
+      `Loop fixing stopped: ${pass} output was truncated (stopReason=length).`,
+      "warning",
+    );
+    return;
+  }
+
+  return snapshot;
 }
 
 function getLastAssistantSnapshot(ctx: ExtensionContext): AssistantSnapshot | null {
-  const entries = ctx.sessionManager.getBranch();
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry.type !== "message" || entry.message.role !== "assistant") {
-      continue;
-    }
-
+  const entry = latestAssistant(ctx.sessionManager.getBranch(), (entry) =>
+    entry.type === "message" ? entry.message : undefined,
+  );
+  if (entry?.type === "message") {
     const assistantMessage = entry.message as { content?: unknown; stopReason?: string };
     return {
       id: entry.id,
@@ -1113,7 +1115,7 @@ const REVIEW_PRESETS = [
   { value: "commit", label: "Review a commit", description: "" },
   { value: "pullRequest", label: "Review a pull request", description: "(GitHub PR)" },
   { value: "folder", label: "Review a folder (or more)", description: "(snapshot, not diff)" },
-] as const;
+] as const satisfies readonly { value: ReviewTarget["type"]; label: string; description: string }[];
 
 const TOGGLE_LOOP_FIXING_VALUE = "toggleLoopFixing" as const;
 const TOGGLE_CUSTOM_INSTRUCTIONS_VALUE = "toggleCustomInstructions" as const;
@@ -1218,7 +1220,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
       );
       return "uncommitted";
     }
-    if (status.stdout.trim()) {
+    if (status.dirty) {
       return "uncommitted";
     }
 
@@ -1234,11 +1236,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
   async function showReviewSelector(ctx: ExtensionContext): Promise<ReviewTarget | null> {
     // Determine smart default (but keep the list order stable)
     const smartDefault = await getSmartDefault(ctx);
-    const presetItems: SelectItem[] = REVIEW_PRESETS.map((preset) => ({
-      value: preset.value,
-      label: preset.label,
-      description: preset.description,
-    }));
+    const presetItems: SelectItem[] = [...REVIEW_PRESETS];
     const smartDefaultIndex = presetItems.findIndex((item) => item.value === smartDefault);
 
     while (true) {
@@ -1708,29 +1706,8 @@ export default function reviewExtension(pi: ExtensionAPI) {
 
         await ctx.waitForIdle();
 
-        const reviewSnapshot = getLastAssistantSnapshot(ctx);
-        if (!reviewSnapshot || reviewSnapshot.id === reviewBaselineAssistantId) {
-          ctx.ui.notify("Loop fixing stopped: could not read the review result.", "warning");
-          return;
-        }
-
-        if (reviewSnapshot.stopReason === "aborted") {
-          ctx.ui.notify("Loop fixing stopped: review was aborted.", "warning");
-          return;
-        }
-
-        if (reviewSnapshot.stopReason === "error") {
-          ctx.ui.notify("Loop fixing stopped: review failed with an error.", "error");
-          return;
-        }
-
-        if (reviewSnapshot.stopReason === "length") {
-          ctx.ui.notify(
-            "Loop fixing stopped: review output was truncated (stopReason=length).",
-            "warning",
-          );
-          return;
-        }
+        const reviewSnapshot = completedLoopTurn(ctx, reviewBaselineAssistantId, "review");
+        if (!reviewSnapshot) return;
 
         if (!reviewSnapshot.text) {
           ctx.ui.notify(
@@ -1782,26 +1759,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
 
         await ctx.waitForIdle();
 
-        const fixSnapshot = getLastAssistantSnapshot(ctx);
-        if (!fixSnapshot || fixSnapshot.id === fixBaselineAssistantId) {
-          ctx.ui.notify("Loop fixing stopped: could not read the fix pass result.", "warning");
-          return;
-        }
-        if (fixSnapshot.stopReason === "aborted") {
-          ctx.ui.notify("Loop fixing stopped: fix pass was aborted.", "warning");
-          return;
-        }
-        if (fixSnapshot.stopReason === "error") {
-          ctx.ui.notify("Loop fixing stopped: fix pass failed with an error.", "error");
-          return;
-        }
-        if (fixSnapshot.stopReason === "length") {
-          ctx.ui.notify(
-            "Loop fixing stopped: fix pass output was truncated (stopReason=length).",
-            "warning",
-          );
-          return;
-        }
+        if (!completedLoopTurn(ctx, fixBaselineAssistantId, "fix pass")) return;
       }
 
       ctx.ui.notify(
