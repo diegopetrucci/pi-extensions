@@ -20,10 +20,16 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-type TerminalBackend = "auto" | "osc777" | "osc99" | "none";
-type TmuxPassthrough = "auto" | "always" | "never";
-type DesktopBackend = "auto" | "macos" | "linux" | "windows-toast" | "none";
-type SoundBackend = "auto" | "macos" | "linux" | "windows-beep" | "command" | "none";
+const CONFIG_ENUMS = {
+  "terminal.backend": ["auto", "osc777", "osc99", "none"],
+  "terminal.tmuxPassthrough": ["auto", "always", "never"],
+  "desktop.backend": ["auto", "macos", "linux", "windows-toast", "none"],
+  "sound.backend": ["auto", "macos", "linux", "windows-beep", "command", "none"],
+} as const;
+type TerminalBackend = (typeof CONFIG_ENUMS)["terminal.backend"][number];
+type TmuxPassthrough = (typeof CONFIG_ENUMS)["terminal.tmuxPassthrough"][number];
+type DesktopBackend = (typeof CONFIG_ENUMS)["desktop.backend"][number];
+type SoundBackend = (typeof CONFIG_ENUMS)["sound.backend"][number];
 
 interface NotifyConfig {
   enabled: boolean;
@@ -81,13 +87,6 @@ const DEFAULT_CONFIG: NotifyConfig = {
   },
 };
 
-const CONFIG_ENUMS: Record<string, readonly string[]> = {
-  "terminal.backend": ["auto", "osc777", "osc99", "none"],
-  "terminal.tmuxPassthrough": ["auto", "always", "never"],
-  "desktop.backend": ["auto", "macos", "linux", "windows-toast", "none"],
-  "sound.backend": ["auto", "macos", "linux", "windows-beep", "command", "none"],
-};
-
 function validateConfig(
   parsed: unknown,
   defaults: object,
@@ -107,13 +106,14 @@ function validateConfig(
     if (!Object.hasOwn(fields, field)) continue;
     const value = fields[field];
     const name = prefix ? `${prefix}.${field}` : field;
+    const allowed: readonly string[] | undefined = CONFIG_ENUMS[name as keyof typeof CONFIG_ENUMS];
     if (typeof defaultValue === "object") {
       config[field] = validateConfig(value, defaultValue, path, name);
     } else if (typeof value !== typeof defaultValue) {
       console.error(`Warning: Invalid config in ${path}: wrong type for ${name}.`);
     } else if (
       (typeof value === "number" && !Number.isFinite(value)) ||
-      (CONFIG_ENUMS[name] && !CONFIG_ENUMS[name].includes(value as string))
+      (allowed && !allowed.includes(value as string))
     ) {
       console.error(`Warning: Invalid config in ${path}: invalid value for ${name}.`);
     } else {
