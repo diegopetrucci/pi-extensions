@@ -1592,7 +1592,7 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 			? (routedModel ? 'virtual selection → latest routed physical response' : 'virtual selection; routed physical model unavailable')
 			: (data.model.thinkingLevel ? 'thinking: ' + data.model.thinkingLevel : '');
 		const cardData = [
-			['Context used', usage.tokens == null ? fmt(ds.stats.tokens) : fmt(usage.tokens), usage.percent == null ? 'Footer percent is currently unknown.' : pct(usage.percent) + ' of ' + fmt(usage.contextWindow) + ' tokens'],
+			['Context used', fmt(usage.tokens ?? data.datasets.current.stats.tokens), usage.tokens == null ? 'Estimated from the current context.' : usage.percent == null ? 'Footer percent is currently unknown.' : pct(usage.percent) + ' of ' + fmt(usage.contextWindow) + ' tokens'],
 			['Dataset total', fmt(ds.stats.tokens), ds.id === 'current' ? 'Reconciled to pi footer when available.' : 'Full branch is shown as raw local estimates.'],
 			['Biggest bucket', ds.stats.categories[0]?.label || '—', ds.stats.categories[0] ? fmt(ds.stats.categories[0].displayTokens) + ' tokens' : 'No context-bearing entries found.'],
 			['Model', model, modelHint],
@@ -1739,6 +1739,7 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 }
 
 export const __testing = {
+  buildHtml,
   analyzeEntries,
   buildOpenReportCommand,
   buildReportData,

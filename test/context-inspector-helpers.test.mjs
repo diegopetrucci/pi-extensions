@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -901,4 +902,63 @@ test("context-inspector notes fullOutputError on tool results", () => {
   );
   const seg = segments.find((s) => s.category === "toolResults");
   assert.match(seg.note, /Full output not saved: disk full/);
+});
+
+function renderReport(data) {
+  const html = contextInspectorModule.__testing.buildHtml(data);
+  const elements = new Map();
+  function createElement(tag) {
+    return {
+      tag,
+      value: "",
+      style: {},
+      children: [],
+      classList: { toggle() {} },
+      replaceChildren(...children) {
+        this.children = children;
+      },
+      append(child) {
+        this.children.push(child);
+      },
+      addEventListener(type, handler) {
+        this[type] = () => handler({ target: this });
+      },
+      setAttribute(key, value) {
+        this[key] = value;
+      },
+    };
+  }
+  for (const [, tag, id] of html.matchAll(/<(\w+)[^>]*\sid="([^"]+)"/g))
+    elements.set(id, createElement(tag));
+  const getElementById = (id) => elements.get(id);
+  getElementById("report-data").textContent = html.match(
+    /<script id="report-data"[^>]*>([\s\S]*?)<\/script>/,
+  )[1];
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
+    document: { createElement, getElementById },
+  });
+  return getElementById;
+}
+
+function userEntry(content) {
+  return { type: "message", message: { role: "user", content } };
+}
+
+test("the context card stays on the current estimate while viewing full history", () => {
+  const currentEntries = [userEntry("abcd")];
+  const branchEntries = [userEntry("earlier text"), ...currentEntries];
+  for (const tokens of [null, 8]) {
+    const data = buildReportData(
+      createPi(),
+      createContext({ currentEntries, branchEntries, usage: { tokens } }),
+      { defaultDataset: "full" },
+    );
+    const get = renderReport(data);
+    const [context, full] = get("cards").children;
+    assert.equal(full.children[1].textContent, "4");
+    assert.equal(context.children[1].textContent, String(tokens ?? 1));
+    if (tokens === null) assert.match(context.children[2].textContent, /estimat/i);
+    get("dataset-current").click();
+    assert.equal(get("cards").children[0].children[1].textContent, String(tokens ?? 1));
+  }
 });
