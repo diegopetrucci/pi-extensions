@@ -204,6 +204,29 @@ test("agent-workflow-audit records child usage per provider/model once via appen
   assert.equal(calls.find((c) => c.provider === "p2").usage.input, 10);
 });
 
+test("agent-workflow-audit preserves provider billing only for fully billed model totals", async () => {
+  const { createUsageRecorder } = await loadAuditTestUtils();
+  const recorder = createUsageRecorder({ provider: "p", model: "billed" });
+  const billed = { ...usageA, cost: { ...usageA.cost, total: 1.75, totalFromProvider: true } };
+  const estimated = { ...usageA, cost: { ...usageA.cost, totalFromProvider: false } };
+  recorder.handleEvent(assistantEnd("p", "single", billed));
+  recorder.handleEvent(assistantEnd("p", "billed", billed));
+  recorder.handleEvent({ type: "compaction_end", result: { usage: billed } });
+  recorder.handleEvent(assistantEnd("p", "mixed", billed));
+  recorder.handleEvent(assistantEnd("p", "mixed", estimated));
+  recorder.handleEvent(assistantEnd("p", "unspecified", usageA));
+  recorder.handleEvent(assistantEnd("p", "unspecified", billed));
+
+  const costs = {};
+  recorder.flush({ appendUsage: ({ model, usage }) => (costs[model] = usage.cost) });
+  assert.equal(costs.single.total, 1.75);
+  assert.equal(costs.single.totalFromProvider, true);
+  assert.equal(costs.billed.total, 3.5);
+  assert.equal(costs.billed.totalFromProvider, true);
+  assert.equal("totalFromProvider" in costs.mixed, false);
+  assert.equal("totalFromProvider" in costs.unspecified, false);
+});
+
 test("agent-workflow-audit records partial usage on failure and skips zero usage", async () => {
   const { createUsageRecorder } = await loadAuditTestUtils();
   const calls = [];

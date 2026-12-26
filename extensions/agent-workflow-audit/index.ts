@@ -1396,7 +1396,14 @@ type UsageRecord = {
   cacheWrite1h?: number;
   reasoning?: number;
   totalTokens: number;
-  cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+  cost: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    total: number;
+    totalFromProvider?: boolean;
+  };
 };
 
 // Test seam: lets tests substitute the child session factory and run timeout.
@@ -1429,7 +1436,14 @@ function createUsageRecorder(fallback?: { provider?: string; model?: string }) {
           cacheRead: 0,
           cacheWrite: 0,
           totalTokens: 0,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          cost: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0,
+            totalFromProvider: true,
+          },
         },
       };
       totals.set(key, entry);
@@ -1447,6 +1461,8 @@ function createUsageRecorder(fallback?: { provider?: string; model?: string }) {
     t.cost.cacheRead += num(u.cost?.cacheRead);
     t.cost.cacheWrite += num(u.cost?.cacheWrite);
     t.cost.total += num(u.cost?.total);
+    // A model total is provider-billed only if every contributing record is.
+    if (u.cost?.totalFromProvider !== true) delete t.cost.totalFromProvider;
   }
 
   return {
