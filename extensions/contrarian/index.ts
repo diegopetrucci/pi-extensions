@@ -1266,13 +1266,17 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
       );
     },
 
-    renderResult(result, { expanded }, theme, context) {
+    renderResult(result, { expanded, isPartial }, theme, context) {
       const details = result.details as ContrarianDetails | undefined;
       const body = result.content[0]?.type === "text" ? result.content[0].text : "(no output)";
       if (!details) return new Text(body, 0, 0);
 
-      const isError = (details.exitCode ?? 0) !== 0;
-      const icon = isError ? theme.fg("error", "✗") : theme.fg("success", "✓");
+      const isError = !isPartial && (details.exitCode ?? 0) !== 0;
+      const icon = isPartial
+        ? theme.fg("warning", "⏳")
+        : isError
+          ? theme.fg("error", "✗")
+          : theme.fg("success", "✓");
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("contrarian "))}${theme.fg("accent", details.modelRef || "(auto)")}`;
       const subheader = [
         details.thinkingLevel !== "off" ? details.thinkingLevel : undefined,
