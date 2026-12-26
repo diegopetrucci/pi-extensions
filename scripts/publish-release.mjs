@@ -26,9 +26,8 @@ const PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS = 5_000;
 // npm accepted pi-context-cap@0.1.11 during v0.1.66 and pi-inline-bash@0.1.16
 // during v0.1.86 but kept returning 404 for longer than the earlier windows
 // (the latter became visible about 14 minutes after npm accepted the publish).
-// 301 attempts means 300 sleeps of 5s, a 25-minute bound that stays within the
-// 45-minute publish job timeout before an idempotent rerun.
-const PUBLISHED_VISIBILITY_RETRY_ATTEMPTS = 301;
+// Each accepted package has one deadline for all registry reads and retry waits.
+const PUBLISHED_VISIBILITY_TIMEOUT_MS = 25 * 60_000;
 const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const RELEASE_VERSION_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
@@ -459,24 +458,23 @@ function defaultSleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function verifyPublishedWithRetry(
-  pkg,
-  version,
-  expectedPack,
-  run,
-  root,
-  sleep,
-  attempts = PUBLISHED_VISIBILITY_RETRY_ATTEMPTS,
-) {
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    // Only an exact not-found is propagation delay. Integrity mismatches and other registry errors throw from checkPublishedVersion.
-    if (await checkPublishedVersion(pkg, version, expectedPack, run, root)) {
-      await checkLatestTag(pkg, version, run, root);
-      return;
-    }
-    if (attempt < attempts) await sleep(PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS);
+async function verifyPublishedWithRetry(pkg, version, expectedPack, run, root, sleep, now) {
+  const deadline = now() + PUBLISHED_VISIBILITY_TIMEOUT_MS;
+  function remainingTime() {
+    const remaining = Math.floor(deadline - now());
+    if (remaining <= 0)
+      throw new Error(`Published package did not become visible: ${pkg.name}@${version}`);
+    return remaining;
   }
-  throw new Error(`Published package did not become visible: ${pkg.name}@${version}`);
+  const readBeforeDeadline = (file, args, options) =>
+    run(file, args, { ...options, timeout: Math.min(REGISTRY_READ_TIMEOUT_MS, remainingTime()) });
+
+  // Only an exact not-found is propagation delay. Other registry errors throw immediately.
+  while (!(await checkPublishedVersion(pkg, version, expectedPack, readBeforeDeadline, root))) {
+    await sleep(Math.min(PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS, remainingTime()));
+  }
+  await checkLatestTag(pkg, version, readBeforeDeadline, root);
+  remainingTime();
 }
 
 export async function defaultCreateTagSnapshot(root, tag, run = defaultRun) {
@@ -512,6 +510,7 @@ export async function publishRelease({
   run = defaultRun,
   createTagSnapshot = defaultCreateTagSnapshot,
   sleep = defaultSleep,
+  now = () => performance.now(),
   env = process.env,
   log = (line) => console.error(line),
 } = {}) {
@@ -678,6 +677,7 @@ export async function publishRelease({
           npmRun,
           root,
           sleep,
+          now,
         );
         log(`publish-release: published ${label}`);
       }

@@ -128,6 +128,7 @@ function mockRunner({
   registryDistOverrides = {},
   registryPackPayloadOverrides = {},
   registryPackDirectories = [],
+  onRegistryRead = (timeout) => assert.equal(timeout, 60_000),
   packOverrides = {},
   releaseOverrides = {},
   remoteTag = "deadbeef",
@@ -138,7 +139,8 @@ function mockRunner({
   return async (file, args, options = {}) => {
     const registryRead =
       file === "npm" && (args[0] === "view" || (args[0] === "pack" && !args[1].startsWith("-")));
-    assert.equal(options.timeout, registryRead ? 60_000 : undefined);
+    if (registryRead) onRegistryRead(options.timeout);
+    else assert.equal(options.timeout, undefined);
     calls.push({
       file,
       args: [...args],
@@ -455,9 +457,10 @@ test("GitHub OIDC live mode skips exact published versions, publishes verified t
   assert.ok(publishCalls.every(({ env }) => !env.NPM_TOKEN && !env.NODE_AUTH_TOKEN));
 });
 
-test("GitHub OIDC live mode gives post-publish propagation a bounded 25-minute window", async (t) => {
+test("post-publish verification shares the remaining time across dist, tarball and latest reads", async (t) => {
   const { root, snapshot } = await fixture(t);
-  const sleeps = [];
+  let elapsed = 0;
+  const timeouts = [];
   const result = await publishRelease({
     cwd: root,
     version: "v1.2.3",
@@ -467,37 +470,65 @@ test("GitHub OIDC live mode gives post-publish propagation a bounded 25-minute w
       root,
       snapshot,
       publishedSpecs: new Set(["plain-addon@1.2.3"]),
-      postPublishVisibilityMisses: { "@example/feature@1.2.3": 300 },
+      postPublishVisibilityMisses: { "@example/feature@1.2.3": 299 },
+      registryDistOverrides: {
+        "@example/feature@1.2.3": { shasum: "other", integrity: "sha512-other" },
+      },
+      onRegistryRead(timeout) {
+        timeouts.push(timeout);
+        if (elapsed >= 1_495_000) elapsed += 1_000;
+      },
     }),
-    sleep: async (milliseconds) => sleeps.push(milliseconds),
+    now: () => elapsed,
+    sleep: async (milliseconds) => {
+      elapsed += milliseconds;
+    },
     createTagSnapshot: async () => cloneSnapshot(snapshot),
   });
 
   assert.deepEqual(result.published, ["@example/feature@1.2.3", "@example/umbrella@1.2.3"]);
-  assert.equal(sleeps.length, 300);
-  assert.ok(sleeps.every((milliseconds) => milliseconds === 5_000));
+  // The next package gets its own deadline.
+  assert.deepEqual(timeouts.slice(-5), [5_000, 4_000, 3_000, 60_000, 60_000]);
+});
 
-  const { root: timeoutRoot, snapshot: timeoutSnapshot } = await fixture(t);
-  const timeoutSleeps = [];
+test("post-publish visibility stops after 25 minutes including slow exact 404 responses", async (t) => {
+  const { root, snapshot } = await fixture(t);
+  const publishedSpecs = new Set(["plain-addon@1.2.3"]);
+  const sleeps = [];
+  let elapsed = 0;
+  let reads = 0;
   await assert.rejects(
     publishRelease({
-      cwd: timeoutRoot,
+      cwd: root,
       version: "v1.2.3",
       githubActions: true,
       env: githubEnv(),
       run: mockRunner({
-        root: timeoutRoot,
-        snapshot: timeoutSnapshot,
-        publishedSpecs: new Set(["plain-addon@1.2.3"]),
+        root,
+        snapshot,
+        publishedSpecs,
         postPublishVisibilityMisses: { "@example/feature@1.2.3": 301 },
+        onRegistryRead() {
+          if (publishedSpecs.has("@example/feature@1.2.3")) {
+            elapsed += 5_001;
+            reads++;
+          }
+        },
       }),
-      sleep: async (milliseconds) => timeoutSleeps.push(milliseconds),
-      createTagSnapshot: async () => cloneSnapshot(timeoutSnapshot),
+      now: () => elapsed,
+      sleep: async (milliseconds) => {
+        elapsed += milliseconds;
+        sleeps.push(milliseconds);
+      },
+      createTagSnapshot: async () => cloneSnapshot(snapshot),
     }),
     /Published package did not become visible: @example\/feature@1\.2\.3/,
   );
-  assert.equal(timeoutSleeps.length, 300);
-  assert.ok(timeoutSleeps.every((milliseconds) => milliseconds === 5_000));
+  assert.equal(elapsed, 25 * 60_000);
+  assert.equal(reads, 150);
+  assert.equal(sleeps.length, 150);
+  assert.ok(sleeps.slice(0, -1).every((milliseconds) => milliseconds === 5_000));
+  assert.equal(sleeps.at(-1), 4_850);
 });
 
 test("killed registry views fail immediately even with partial not-found output", async (t) => {
