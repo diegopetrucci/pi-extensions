@@ -215,6 +215,56 @@ test("librarian bash blocks command substitution and unsafe command spellings", 
   }
 });
 
+test("librarian distinguishes quoted clone searches from checkouts", async () => {
+  const { createLibrarianRuntimeGuardExtension } = (
+    await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
+  ).__test__;
+  for (const cacheEnabled of [false, true]) {
+    const { pi, handlers } = createExtensionHarness();
+    createLibrarianRuntimeGuardExtension({
+      maxTurns: 5,
+      workspace: "/tmp/librarian-workspace",
+      cacheRoot: "/tmp/librarian-cache",
+      cacheEnabled,
+    })(pi);
+    const bash = (command) => handlers.get("tool_call")({ toolName: "bash", input: { command } });
+    for (const command of [
+      "gh search code 'git status' --limit 5",
+      "gh search code 'git clone' --limit 5",
+      "gh search code 'git clone' --limit 5\n",
+      "gh search code 'git' 'clone'",
+      "gh search code git 'clone'",
+      'gh search code "gh repo clone"',
+      'gh issue list --search "how to git clone"',
+      "rg -F 'gh repo clone' repos",
+      'grep "git clone" repos/proof',
+    ]) {
+      assert.equal(await bash(command), undefined, command);
+    }
+    for (const command of [
+      "git clone owner/repo",
+      "gh repo clone owner/repo",
+      'command git "clone" owner/repo',
+      "X=1 'gh' repo clone owner/repo",
+      "gh search code 'git clone' && git clone owner/repo",
+      "gh search code 'x' | gh repo clone owner/repo",
+      "ls .\ngit cl\\\none owner/repo",
+    ]) {
+      const result = await bash(command);
+      if (cacheEnabled) assert.equal(result, undefined, command);
+      else assert.match(result?.reason, /cache is disabled/, command);
+    }
+    for (const command of [
+      'gh search code "$(git clone owner/repo)"',
+      "gh search code 'git clone' && rm file",
+      "sh -c 'git clone owner/repo'",
+      "gh search code 'git clone' /etc/passwd",
+    ]) {
+      assert.equal((await bash(command))?.block, true, command);
+    }
+  }
+});
+
 test("librarian bash defaults and clamps timeouts", async () => {
   const { createLibrarianRuntimeGuardExtension } = (
     await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)

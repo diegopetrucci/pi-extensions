@@ -1026,6 +1026,17 @@ function getBlockedBashReason(
     .split(options.workspace)
     .join("<WORKSPACE>");
   if (options.cacheEnabled) scan = scan.split(options.cacheRoot).join("<CACHE>");
+  if (!options.cacheEnabled) {
+    const clone = /\b(?:git\s+clone|gh\s+repo\s+clone)\b/;
+    // Quoted phrases are data in direct searches. Keep the raw check for
+    // compound commands and commands that can interpret strings as scripts.
+    const directSearch =
+      /^\s*(?:gh\s+(?:search|(?:issue|pr)\s+list)|rg|grep|git\s+grep)\s/.test(scan) &&
+      !/[\\\r\n;&|()]/.test(scan.trim());
+    if (!directSearch && (clone.test(scan) || clone.test(command))) {
+      return "Local repo checkout cache is disabled for this Librarian call.";
+    }
+  }
   if (/(^|[\n;&|()])\s*\//.test(scan)) return "Librarian bash blocks absolute-path executables.";
 
   const destructiveLocal =
@@ -1165,13 +1176,6 @@ function createLibrarianRuntimeGuardExtension(options: {
           );
 
         const command = typeof input.command === "string" ? input.command : "";
-        if (!options.cacheEnabled && /\b(?:git\s+clone|gh\s+repo\s+clone)\b/.test(command)) {
-          return {
-            block: true,
-            reason: "Local repo checkout cache is disabled for this Librarian call.",
-          };
-        }
-
         const blockedReason = getBlockedBashReason(command, options);
         if (blockedReason) return { block: true, reason: blockedReason };
       }
