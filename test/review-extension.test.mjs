@@ -1721,6 +1721,27 @@ for (const [name, initialBranch] of [
   });
 }
 
+for (const [name, content] of [
+  ["empty", []],
+  ["whitespace-only", [{ type: "text", text: " \n\t " }]],
+  ["thinking-only", [{ type: "thinking", thinking: "pending" }]],
+]) {
+  test(`loop fixing leaves ${name} reviews open as inconclusive`, async () => {
+    const session = await runLoopScenario({
+      initialBranch: ORIGIN_BRANCH,
+      replies: [{ content, stopReason: "stop" }],
+    });
+
+    assert.equal(session.sent.length, 1);
+    assert.deepEqual(session.navigations, ["u1"]);
+    assert.ok(!session.notifications.some(({ message }) => /Loop fixing complete/.test(message)));
+    assert.equal(session.notifications.at(-1).level, "warning");
+    assert.match(session.notifications.at(-1).message, /inconclusive/i);
+    assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, "a-origin");
+    assert.equal(reviewTestApi.getReviewRuntimeState().reviewLoopInProgress, false);
+  });
+}
+
 test(
   "loop fixing stops with a warning when end-review cancellation arrives too late",
   { concurrency: false },

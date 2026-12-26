@@ -1714,6 +1714,14 @@ export default function reviewExtension(pi: ExtensionAPI) {
           return;
         }
 
+        if (!reviewSnapshot.text) {
+          ctx.ui.notify(
+            "Loop fixing stopped because the review returned no visible text. The result is inconclusive.",
+            "warning",
+          );
+          return;
+        }
+
         if (!hasBlockingReviewFindings(reviewSnapshot.text)) {
           const finalized = await executeEndReviewAction(ctx, "returnAndSummarize", {
             showSummaryLoader: true,
