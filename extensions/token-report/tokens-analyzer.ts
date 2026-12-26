@@ -1,5 +1,5 @@
 import type { ExtensionContext, SessionEntry, ToolInfo } from "@earendil-works/pi-coding-agent";
-import { computeMedian, pairToolCalls } from "./tool-pairing.ts";
+import { computeMedian, pairToolCalls, toolCallName } from "./tool-pairing.ts";
 import { getMcpToolKind } from "./mcp-tools.ts";
 
 // Cache-miss detection ported from pi-coding-agent@0.80.6 core/cache-stats.
@@ -365,8 +365,6 @@ export function analyzeSessionEntries(
   let currentTurn: MutableTurn | undefined;
   let totalToolResults = 0;
   let totalToolErrors = 0;
-  let mcpProxyCalls = 0;
-  let mcpDirectCalls = 0;
 
   // Cache-miss detection is kept separate so the session aggregation below only coordinates it.
   const cacheMissAnalyzer = createCacheMissAnalyzer(priceSource);
@@ -498,24 +496,16 @@ export function analyzeSessionEntries(
 
       if (Array.isArray(message.content)) {
         for (const block of message.content) {
-          if (block?.type !== "toolCall" || typeof block.name !== "string") {
-            continue;
-          }
-
-          const tool = getToolUsage(block.name);
+          if (block?.type !== "toolCall") continue;
+          const name = toolCallName(block);
+          if (name === undefined) continue;
+          const tool = getToolUsage(name);
           tool.callCount += 1;
           tool.approxTokens += Math.ceil(safeArgChars(block.arguments) / CHARS_PER_TOKEN);
 
           turn.toolCalls.total += 1;
-          turn.toolCallCounts.set(block.name, (turn.toolCallCounts.get(block.name) ?? 0) + 1);
-          if (tool.mcp) {
-            turn.toolCalls.mcp += 1;
-            if (tool.source.kind === "mcp-proxy") {
-              mcpProxyCalls += 1;
-            } else {
-              mcpDirectCalls += 1;
-            }
-          }
+          turn.toolCallCounts.set(name, (turn.toolCallCounts.get(name) ?? 0) + 1);
+          if (tool.mcp) turn.toolCalls.mcp += 1;
         }
       }
       continue;
@@ -607,6 +597,11 @@ export function analyzeSessionEntries(
       left.toolName.localeCompare(right.toolName),
   );
 
+  const bySource = groupToolsBySource(byTool);
+  const callsFor = (kind: ToolSourceEstimate["kind"]) =>
+    bySource.find((group) => group.source.kind === kind)?.callCount ?? 0;
+  const mcpProxyCalls = callsFor("mcp-proxy");
+  const mcpDirectCalls = callsFor("mcp-direct");
   return {
     cacheMisses: cacheMissAnalyzer.summarize(),
     session: {
@@ -654,7 +649,7 @@ export function analyzeSessionEntries(
       byTool,
       mcpApproxTokens: byTool.reduce((sum, tool) => (tool.mcp ? sum + tool.approxTokens : sum), 0),
       totalToolApproxTokens: byTool.reduce((sum, tool) => sum + tool.approxTokens, 0),
-      bySource: groupToolsBySource(byTool),
+      bySource,
     },
     caveats: [
       "Primary token and cost totals use provider-reported assistant usage plus session usage entries (cache_warm and other kinds) and compaction/branch-summary spend; usage entries are not assistant messages or turns.",
