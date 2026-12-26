@@ -20,6 +20,7 @@
     "token-estimate.ts",
     "session-branch.ts",
     "session-projection.ts",
+    "read-range.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

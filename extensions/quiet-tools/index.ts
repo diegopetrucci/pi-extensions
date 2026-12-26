@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { lastReadLine } from "./read-range.ts";
 
 import {
   keyHint,
@@ -177,7 +178,7 @@ function formatReadLineRange(args: unknown, theme: RenderTheme): string {
   if (limit == null) return theme.fg("warning", `:${startLine}`);
   const count = parseReadLineNumber(limit);
   if (count === undefined) return "";
-  const endLine = startLine + count - 1;
+  const endLine = lastReadLine(startLine, count);
   return theme.fg("warning", `:${startLine}${endLine ? `-${endLine}` : ""}`);
 }
 
