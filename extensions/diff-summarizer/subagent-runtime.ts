@@ -324,3 +324,15 @@ export async function disposeSubagentSession(
   }
   session.dispose();
 }
+
+// Use the run budget across fallback sessions, while respecting the host turn index.
+export function createTurnGuard(options: { maxTurns: number; turnsUsed?: () => number }) {
+  let index = 0;
+  return {
+    start(turnIndex: number) {
+      index = Math.max(turnIndex, options.turnsUsed?.() ?? 0);
+    },
+    isFinal: () => index >= options.maxTurns - 1,
+    label: () => `${Math.min(index + 1, options.maxTurns)}/${options.maxTurns}`,
+  };
+}

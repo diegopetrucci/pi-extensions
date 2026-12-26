@@ -1,5 +1,6 @@
 import { isModelAvailabilityError } from "./model-errors.ts";
 import {
+  createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -480,10 +481,10 @@ function createCodeReviewerRuntimeGuardExtension(options: {
   maxTurns: number;
 }): ExtensionFactory {
   return (pi) => {
-    let currentTurn = 0;
+    const turn = createTurnGuard(options);
 
     pi.on("turn_start", async (event) => {
-      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
+      turn.start(event.turnIndex);
     });
 
     pi.on("tool_call", async (event) => {
@@ -494,7 +495,7 @@ function createCodeReviewerRuntimeGuardExtension(options: {
         };
       }
 
-      if (currentTurn >= options.maxTurns - 1) {
+      if (turn.isFinal()) {
         return {
           block: true,
           reason: `Tool use is disabled on final code_reviewer turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
@@ -552,7 +553,7 @@ function createCodeReviewerRuntimeGuardExtension(options: {
         ...(event.content ?? []),
         {
           type: "text",
-          text: `\n\n[code_reviewer turn budget] turn ${Math.min(currentTurn + 1, options.maxTurns)}/${options.maxTurns}`,
+          text: `\n\n[code_reviewer turn budget] turn ${turn.label()}`,
         },
       ],
     }));

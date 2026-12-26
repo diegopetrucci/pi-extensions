@@ -1,5 +1,6 @@
 import { isModelAvailabilityError } from "./model-errors.ts";
 import {
+  createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -980,14 +981,14 @@ function createLibrarianRuntimeGuardExtension(options: {
   cacheEnabled: boolean;
 }): ExtensionFactory {
   return (pi) => {
-    let currentTurn = 0;
+    const turn = createTurnGuard(options);
 
     pi.on("turn_start", async (event) => {
-      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
+      turn.start(event.turnIndex);
     });
 
     pi.on("tool_call", async (event) => {
-      if (currentTurn >= options.maxTurns - 1) {
+      if (turn.isFinal()) {
         return {
           block: true,
           reason: `Tool use is disabled on final Librarian turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
@@ -1067,7 +1068,7 @@ function createLibrarianRuntimeGuardExtension(options: {
         ...(event.content ?? []),
         {
           type: "text",
-          text: `\n\n[librarian turn budget] turn ${Math.min(currentTurn + 1, options.maxTurns)}/${options.maxTurns}`,
+          text: `\n\n[librarian turn budget] turn ${turn.label()}`,
         },
       ],
     }));

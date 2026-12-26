@@ -1,4 +1,5 @@
 import {
+  createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -171,10 +172,10 @@ function createTestRunnerRuntimeGuardExtension(options: {
   maxTurns: number;
 }): ExtensionFactory {
   return (pi) => {
-    let currentTurn = 0;
+    const turn = createTurnGuard(options);
 
     pi.on("turn_start", async (event) => {
-      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
+      turn.start(event.turnIndex);
     });
 
     pi.on("tool_call", async (event) => {
@@ -188,7 +189,7 @@ function createTestRunnerRuntimeGuardExtension(options: {
         };
       }
 
-      if (currentTurn >= options.maxTurns - 1) {
+      if (turn.isFinal()) {
         return {
           block: true,
           reason: `Tool use is disabled on final test-runner turn ${options.maxTurns}/${options.maxTurns}. Report the PASS/FAIL results so far and any skipped steps now.`,
@@ -208,7 +209,7 @@ function createTestRunnerRuntimeGuardExtension(options: {
         ...(event.content ?? []),
         {
           type: "text",
-          text: `\n\n[test-runner turn budget] turn ${Math.min(currentTurn + 1, options.maxTurns)}/${options.maxTurns}`,
+          text: `\n\n[test-runner turn budget] turn ${turn.label()}`,
         },
       ],
     }));
