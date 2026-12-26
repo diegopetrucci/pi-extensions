@@ -287,7 +287,7 @@ async function safeReadDir(dir: string): Promise<Dirent[]> {
 
 function parseLastUsedAt(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string") {
+  if (typeof value === "string" && value.trim()) {
     const numeric = Number(value);
     if (Number.isFinite(numeric)) return numeric;
     const parsed = Date.parse(value);
@@ -297,6 +297,8 @@ function parseLastUsedAt(value: unknown): number | undefined {
 }
 
 async function getRepoLastUsedAt(repoDir: string): Promise<number | undefined> {
+  // The scout touches the marker independently of any existing JSON metadata.
+  const timestamps: number[] = [];
   const metadataPath = path.join(repoDir, CACHE_METADATA_FILE);
   try {
     const raw = await fs.readFile(metadataPath, "utf8");
@@ -305,29 +307,23 @@ async function getRepoLastUsedAt(repoDir: string): Promise<number | undefined> {
       updatedAt?: unknown;
       createdAt?: unknown;
     };
-    const fromMetadata =
-      parseLastUsedAt(parsed.lastUsedAt) ??
-      parseLastUsedAt(parsed.updatedAt) ??
-      parseLastUsedAt(parsed.createdAt);
-    if (fromMetadata !== undefined) return fromMetadata;
-  } catch {
-    // Fall through to marker mtime for older managed caches.
+    for (const value of [parsed?.lastUsedAt, parsed?.updatedAt, parsed?.createdAt]) {
+      const timestamp = parseLastUsedAt(value);
+      if (timestamp !== undefined) timestamps.push(timestamp);
+    }
+  } catch (error) {
+    // Missing or malformed metadata can fall back to the marker. I/O errors skip cleanup.
+    if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT")
+      throw error;
   }
 
   const markerPath = path.join(repoDir, CACHE_MARKER_FILE);
   try {
-    return (await fs.stat(markerPath)).mtimeMs;
-  } catch {
-    return undefined;
+    timestamps.push((await fs.stat(markerPath)).mtimeMs);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-}
-
-async function isManagedRepoCache(repoDir: string): Promise<boolean> {
-  return (
-    (await pathExists(path.join(repoDir, ".git"))) &&
-    ((await pathExists(path.join(repoDir, CACHE_METADATA_FILE))) ||
-      (await pathExists(path.join(repoDir, CACHE_MARKER_FILE))))
-  );
+  return timestamps.length ? Math.max(...timestamps) : undefined;
 }
 
 type CleanupLockOwner = {
@@ -543,7 +539,7 @@ async function cleanupExpiredRepos(
         if (!isInside(root, repoDir)) continue;
 
         try {
-          if (!(await isManagedRepoCache(repoDir))) continue;
+          if (!(await pathExists(path.join(repoDir, ".git")))) continue;
           const lastUsedAt = await getRepoLastUsedAt(repoDir);
           if (lastUsedAt === undefined || now - lastUsedAt <= CACHE_TTL_MS) continue;
           const ownershipBeforeDelete = await cleanupLockOwnershipError(
