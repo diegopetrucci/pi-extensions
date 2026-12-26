@@ -656,14 +656,9 @@ export function identifySimulatedRanges(
  *   recurringSaving    = r * (rangeTokens - summaryTokens)
  *   realizedNetBenefit = actualRemainingCalls * recurringSaving - oneTimeCost
  *
- * `cacheBustPenalty` and the ratio-scaled `recurringSaving` reuse the exact
- * same `computeCacheCostModel` the runtime cost model uses (just fed
- * `rangeTokens - summaryTokens` as the "tokensRemoved" term instead of a
- * single decision's savings) -- summarizer cost is modelled as an ADDITIONAL
- * one-time cost on top of the cache-bust penalty, not folded into it, per
- * the ticket's cost model. This is a simplification: it prices the
- * summarizer call at `summarizerCostMult`x the main model's per-token price
- * and ignores summarizer latency/availability entirely.
+ * The runtime helper models removals only. Pass the magnitude to get the same
+ * cache penalty and price scaling, then restore the sign for a growing range.
+ * The summarizer adds a one-time cost and we ignore latency and availability.
  */
 export function buildSimulatedCandidate(
   range,
@@ -675,18 +670,24 @@ export function buildSimulatedCandidate(
   },
 ) {
   const summaryTokens = Math.max(fraction * range.rangeTokens, summaryMinTokens);
+  const tokensRemoved = range.rangeTokens - summaryTokens;
   const byRatio = {};
   for (const ratio of ratios) {
     const cost = computeCacheCostModel({
       tailTokensAfterEarliestChange: range.tailTokensAfterEarliestChange,
-      tokensRemoved: range.rangeTokens - summaryTokens,
+      tokensRemoved: Math.abs(tokensRemoved),
       cachedPriceRatio: ratio,
     });
     const summarizerCost = summarizerCostMult * (range.rangeTokens + summaryTokens);
     const oneTimeCost = cost.penalty + summarizerCost;
-    const recurringSaving = cost.recurringSaving;
+    const recurringSaving =
+      tokensRemoved < 0 && cost.recurringSaving > 0 ? -cost.recurringSaving : cost.recurringSaving;
     const breakEvenCalls =
-      recurringSaving > 0 ? oneTimeCost / recurringSaving : oneTimeCost > 0 ? Infinity : 0;
+      recurringSaving > 0
+        ? oneTimeCost / recurringSaving
+        : oneTimeCost > 0 || recurringSaving < 0
+          ? Infinity
+          : 0;
     const realizedNetBenefit = range.actualRemainingCalls * recurringSaving - oneTimeCost;
     byRatio[ratio] = {
       ratio,

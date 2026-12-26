@@ -375,6 +375,9 @@ recurringSaving     = r * (rangeTokens - summaryTokens)
 realizedNetBenefit  = actualRemainingCalls * recurringSaving - oneTimeCost
 ```
 
+If the summary floor exceeds the range size, each remaining call pays for the
+extra tokens. A negative recurring saving can never break even.
+
 Each distinct range is recorded once, at the earliest call boundary where it
 first exists and meets `--sim-min-range-tokens`; ranges never overlap. The
 same auto-expanding break-even threshold sweep as the deterministic

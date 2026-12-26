@@ -871,6 +871,22 @@ test("buildSimulatedCandidate: a higher summarizer cost multiplier strictly incr
   assert.ok(expensive.realizedNetBenefit < cheap.realizedNetBenefit);
 });
 
+test("expanding summaries incur a cost on every call even with a free summarizer", () => {
+  const range = { rangeTokens: 100, tailTokensAfterEarliestChange: 150, actualRemainingCalls: 3 };
+  const { byRatio } = buildSimulatedCandidate(range, {
+    fraction: 0.1,
+    summaryMinTokens: 200,
+    summarizerCostMult: 0,
+    ratios: [0.1, 1],
+  });
+  assert.equal(byRatio[0.1].recurringSaving, -10);
+  assert.equal(byRatio[0.1].realizedNetBenefit, -135 - 3 * 10);
+  assert.equal(byRatio[0.1].breakEvenCalls, Infinity);
+  assert.equal(byRatio[1].oneTimeCost, 0);
+  assert.equal(byRatio[1].breakEvenCalls, Infinity);
+  assert.equal(byRatio[1].realizedNetBenefit, -300);
+});
+
 test("computeSimulatedAggregate: distinct --sim-summary-fraction values produce distinct populations/totals", () => {
   const ranges = [
     {
