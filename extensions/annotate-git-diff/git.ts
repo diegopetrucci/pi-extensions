@@ -735,30 +735,22 @@ async function listRangeCommits(
   range: string,
   limit: number,
 ): Promise<ReviewCommitInfo[]> {
-  const sep = "\x1f";
-  const format = ["%H", "%h", "%s", "%an", "%aI"].join(sep);
+  // Use NUL between fields and records. Empty subjects still occupy one field.
+  const columns = ["%H", "%h", "%s", "%an", "%aI"];
   const output = await runGitAllowFailure(pi, repoRoot, [
     "log",
     `-${limit}`,
-    `--format=${format}`,
+    "-z",
+    `--format=${columns.join("%x00")}`,
     range,
   ]);
-  return output
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd())
-    .filter((line) => line.length > 0)
-    .map((line) => {
-      const [sha, shortSha, subject, authorName, authorDate] = line.split(sep);
-      return {
-        sha: sha ?? "",
-        shortSha: shortSha ?? (sha ?? "").slice(0, 7),
-        subject: subject ?? "",
-        authorName: authorName ?? "",
-        authorDate: authorDate ?? "",
-        kind: "commit",
-      } satisfies ReviewCommitInfo;
-    })
-    .filter((commit) => commit.sha.length > 0);
+  const fields = output.split("\0");
+  const commits: ReviewCommitInfo[] = [];
+  for (let i = 0; i + columns.length <= fields.length; i += columns.length) {
+    const [sha, shortSha, subject, authorName, authorDate] = fields.slice(i, i + columns.length);
+    commits.push({ sha, shortSha, subject, authorName, authorDate, kind: "commit" });
+  }
+  return commits;
 }
 
 export async function getCommitFiles(

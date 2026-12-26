@@ -1001,6 +1001,36 @@ test("compares an octopus merge with its first parent", async (t) => {
   }
 });
 
+test("commit metadata preserves unit separators and empty subjects", async (t) => {
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-log-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  const commit = (...args) => git(repoDir, "commit", "--allow-empty", ...args);
+  commit("-m", "base");
+  git(repoDir, "switch", "-qc", "topic");
+  commit("-m", "one\x1ftwo");
+  commit("--allow-empty-message", "-m", "");
+  commit("--author=Ada\x1fLovelace <ada@example.invalid>", "-m", "last");
+
+  const { commits } = await getReviewWindowData(pi, repoDir);
+  assert.deepEqual(
+    commits.map(({ subject, authorName }) => [subject, authorName]),
+    [
+      ["last", "Ada\x1fLovelace"],
+      ["", "Diagnostic"],
+      ["one\x1ftwo", "Diagnostic"],
+    ],
+  );
+  assert.deepEqual(
+    commits.map((commit) => commit.authorDate),
+    git(repoDir, "log", "--format=%aI", "main..HEAD").split(/\r?\n/),
+  );
+
+  git(repoDir, "branch", "-d", "main");
+  const fallback = await getReviewWindowData(pi, repoDir);
+  assert.deepEqual(fallback.commits.slice(0, 3), commits);
+});
+
 test("retains root and single-parent commit comparisons", async (t) => {
   const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-commit-boundaries-"));
   t.after(() => rm(scratchDir, { recursive: true, force: true }));
