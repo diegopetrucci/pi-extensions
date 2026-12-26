@@ -41,7 +41,7 @@ There is no runtime setting or toggle for submit behavior. To restore the prior 
 - Run inside a git repository.
 - Local desktop support for opening a native [Glimpse](https://github.com/mariozechner/glimpse) window.
 - Packaged Monaco and Tailwind assets from this npm package.
-- POSIX shell utilities (`bash`, `mktemp`, `base64`, and `tr`) for some git snapshot/binary-file paths.
+- `bash`, `mktemp`, and `base64` for working-tree snapshots and image previews.
 
 ## Troubleshooting
 

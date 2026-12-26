@@ -312,23 +312,36 @@ async function getRevisionContent(
   ]);
 }
 
+async function getRevisionEntry(
+  pi: ExtensionAPI,
+  repoRoot: string,
+  revision: string,
+  path: string,
+): Promise<{ mode: string; type: string; id: string } | null> {
+  const entry = await runRequiredCommand(pi, repoRoot, "git", [
+    "ls-tree",
+    "-z",
+    "--end-of-options",
+    revision,
+    "--",
+    `:(literal)${path}`,
+  ]);
+  if (!entry) return null;
+  const object = /^([0-7]+) (blob|commit|tree) ([0-9a-f]+)\t/.exec(entry);
+  if (!object) throw new Error(`Unexpected git ls-tree output for ${path}`);
+  const [, mode, type, id] = object;
+  return { mode, type, id };
+}
+
 async function getHeadSnapshot(
   pi: ExtensionAPI,
   repoRoot: string,
   path: string,
 ): Promise<string | null> {
   // A local deletion still has a HEAD blob. A committed deletion may have none.
-  const entry = await runRequiredCommand(pi, repoRoot, "git", [
-    "ls-tree",
-    "-z",
-    "HEAD",
-    "--",
-    `:(literal)${path}`,
-  ]);
+  const entry = await getRevisionEntry(pi, repoRoot, "HEAD", path);
   if (!entry) return null;
-  const object = /^[0-7]+ (blob|commit|tree) ([0-9a-f]+)\t/.exec(entry);
-  if (!object) throw new Error(`Unexpected git ls-tree output for ${path}`);
-  const [, type, id] = object;
+  const { type, id } = entry;
   if (type === "commit") return `Subproject commit ${id}\n`;
   if (type === "tree") return "[directory in HEAD]\n";
   return runRequiredCommand(pi, repoRoot, "git", ["cat-file", "blob", id]);
@@ -380,41 +393,8 @@ async function getWorkingTreeContent(repoRoot: string, path: string): Promise<st
   return readFile(entry.absolutePath, "utf8");
 }
 
-async function getWorkingTreeBytes(repoRoot: string, path: string): Promise<Buffer | null> {
-  const entry = inspectWorkingTreePath(repoRoot, path);
-  if (entry.kind !== "file") return null;
-  try {
-    return await readFile(entry.absolutePath);
-  } catch {
-    return null;
-  }
-}
-
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-async function getRevisionBytes(
-  pi: ExtensionAPI,
-  repoRoot: string,
-  revision: string,
-  path: string,
-): Promise<Buffer | null> {
-  const spec = shellQuote(`${revision}:${path}`);
-  const result = await runReviewCommand(
-    pi,
-    repoRoot,
-    "bash",
-    ["-lc", `git show --end-of-options ${spec} | base64 | tr -d '\\n'`],
-    `git show ${revision}:${path} (image)`,
-  );
-  if (result.code !== 0) return null;
-  const encoded = (result.stdout ?? "").trim();
-  try {
-    return Buffer.from(encoded, "base64");
-  } catch {
-    return null;
-  }
 }
 
 const imageMimeTypes = new Map<string, string>([
@@ -474,7 +454,8 @@ function isIncludedReviewPath(path: string): boolean {
   return fileName.length > 0;
 }
 
-function bufferToDataUrl(buffer: Buffer, mimeType: string): string {
+function bufferToDataUrl(buffer: Buffer, mimeType: string): string | null {
+  if (buffer.length === 0) return null;
   return `data:${mimeType};base64,${buffer.toString("base64")}`;
 }
 
@@ -507,8 +488,7 @@ async function loadBinarySideFromWorkingTree(
   if (entry.kind === "symlink") return { exists: true, previewUrl: null };
   if (entry.kind !== "file") return { exists: false, previewUrl: null };
   if (!mimeType) return { exists: true, previewUrl: null };
-  const bytes = await getWorkingTreeBytes(repoRoot, path);
-  if (bytes == null) return { exists: false, previewUrl: null };
+  const bytes = await readFile(entry.absolutePath);
   return { exists: true, previewUrl: bufferToDataUrl(bytes, mimeType) };
 }
 
@@ -529,9 +509,17 @@ async function loadBinarySideFromRevision(
     ]);
     return { exists: result.code === 0, previewUrl: null };
   }
-  const bytes = await getRevisionBytes(pi, repoRoot, revision, path);
-  if (bytes == null) return { exists: false, previewUrl: null };
-  return { exists: true, previewUrl: bufferToDataUrl(bytes, mimeType) };
+  const entry = await getRevisionEntry(pi, repoRoot, revision, path);
+  if (!entry) return { exists: false, previewUrl: null };
+  if (entry.type !== "blob" || entry.mode === "120000") return { exists: true, previewUrl: null };
+  const encoded = await runRequiredCommand(
+    pi,
+    repoRoot,
+    "bash",
+    ["-lc", `set -o pipefail; git cat-file blob ${entry.id} | base64`],
+    `Image preview for ${revision}:${path}`,
+  );
+  return { exists: true, previewUrl: bufferToDataUrl(Buffer.from(encoded, "base64"), mimeType) };
 }
 
 function mergeChangedPaths(...groups: ChangedPath[][]): ChangedPath[] {
@@ -891,6 +879,15 @@ export async function loadReviewFileContents(
     modifiedPreviewUrl: null,
   };
 
+  if (
+    scope === "all" &&
+    !file.hasWorkingTreeFile &&
+    !branchMergeBaseSha &&
+    !(await hasHead(pi, repoRoot))
+  ) {
+    return emptyContents;
+  }
+
   if (file.kind !== "text") {
     if (scope === "all") {
       const path = file.path;
@@ -1004,7 +1001,6 @@ export async function loadReviewFileContents(
       const content = await getWorkingTreeContent(repoRoot, file.path);
       return textContents(content, content);
     }
-    if (!branchMergeBaseSha && !(await hasHead(pi, repoRoot))) return emptyContents;
     const content = await getHeadSnapshot(pi, repoRoot, file.path);
     return textContents(content, content);
   }
