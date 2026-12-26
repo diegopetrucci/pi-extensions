@@ -66,7 +66,8 @@ Packages except `illustrations-to-explain-things`, `claude-fast`, and `openai-fa
 
 ## Install
 
-If you use Node 26, upgrade to 26.15.1 or later and restart Pi before installing.
+Use [Node.js 24.24.0](https://nodejs.org/en/blog/vulnerability/december-2026-security-releases) or later in the 24.x line, or [Node.js 26.15.1](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability) or later.
+If you're on Node 22 or 25, upgrade to a supported version. After upgrading Node, fully restart Pi before installing.
 `/reload` refreshes extensions inside the existing process and keeps its Node version.
 
 Full collection:
