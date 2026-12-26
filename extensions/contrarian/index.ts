@@ -26,6 +26,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
   getAgentDir,
+  getPackageDir,
   getMarkdownTheme,
   type AgentToolResult,
   type ExtensionAPI,
@@ -283,6 +284,17 @@ async function readContrarianPreferences(): Promise<ContrarianPreferences> {
       thinkingLevel?: unknown;
       defaultThinkingLevel?: unknown;
     };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Expected a JSON object.");
+    }
+    for (const key of ["model", "defaultModel"] as const) {
+      if (parsed[key] !== undefined && !parseModelPreference(parsed[key]).model)
+        throw new Error(`Invalid ${key}.`);
+    }
+    for (const key of ["thinkingLevel", "defaultThinkingLevel"] as const) {
+      if (parsed[key] !== undefined && !parseThinkingLevel(parsed[key]))
+        throw new Error(`Invalid ${key}.`);
+    }
     return {
       model:
         parseModelPreference(parsed.model).model ?? parseModelPreference(parsed.defaultModel).model,
@@ -292,8 +304,9 @@ async function readContrarianPreferences(): Promise<ContrarianPreferences> {
         parseModelPreference(parsed.model).thinkingLevel ??
         parseModelPreference(parsed.defaultModel).thinkingLevel,
     };
-  } catch {
-    return {};
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
   }
 }
 
@@ -316,6 +329,7 @@ function formatContrarianPreferences(preferences: ContrarianPreferences): string
 
 function notifyCommand(ctx: any, message: string, kind = "info"): void {
   if (ctx.hasUI && ctx.ui) ctx.ui.notify(message, kind);
+  else if (kind === "error") console.error(message);
   else console.log(message);
 }
 
@@ -372,12 +386,17 @@ function isTransientErrorMessage(message: string): boolean {
 // access-gated tiers). These are NOT transient: the same model keeps failing,
 // so callers should fall back to a different model instead of retrying it.
 const MODEL_AVAILABILITY_ERROR_PATTERN =
-  /\b(?:404|403|not[_ ]?found(?:[_ ]?error)?|model[_ ]?not[_ ]?found(?:[_ ]?error)?|no such model|unknown model|does not exist|is not available|not available|model[_ ]?not[_ ]?available|unsupported model|invalid model|forbidden|access[ _-]?denied|permission[ _-]?denied|not[ _-]?entitled|do(?:es)? not have access)\b/i;
+  /\b(?:404|403|(?:model_)?not_found(?:_error)?|model_not_available|no such model|unknown model|unsupported model|invalid model)\b/i;
+const MODEL_ACCESS_PATTERN =
+  /\b(?:not found|does not exist|not available|unavailable|forbidden|access[ _-]?denied|permission[ _-]?denied|not[ _-]?entitled|do(?:es)? not have access)\b/i;
 
 function isModelAvailabilityError(message: string | undefined): boolean {
   if (!message) return false;
   if (isTransientErrorMessage(message)) return false;
-  return MODEL_AVAILABILITY_ERROR_PATTERN.test(message);
+  return (
+    MODEL_AVAILABILITY_ERROR_PATTERN.test(message) ||
+    (/\bmodel\b/i.test(message) && MODEL_ACCESS_PATTERN.test(message))
+  );
 }
 
 function formatContrarianModelError(
@@ -400,16 +419,18 @@ function shorten(text: string, max: number): string {
 }
 
 function getPiInvocation(args: string[]): { command: string; args: string[] } {
-  const currentScript = process.argv[1];
-  const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
-  if (currentScript && !isBunVirtualScript && existsSync(currentScript)) {
-    return { command: process.execPath, args: [currentScript, ...args] };
+  const execName = path.basename(process.execPath).toLowerCase();
+  if (/^pi(\.exe)?$/.test(execName) || process.argv[1]?.startsWith("/$bunfs/root/")) {
+    return { command: process.execPath, args };
   }
 
-  const execName = path.basename(process.execPath).toLowerCase();
-  const isGenericRuntime = /^(node|bun)(\.exe)?$/.test(execName);
-  if (!isGenericRuntime) {
-    return { command: process.execPath, args };
+  // In an SDK host argv[1] belongs to the embedding app. Use Pi's installed entry point.
+  if (/^(node(?:js)?|bun)(\.exe)?$/.test(execName)) {
+    const packageDir = getPackageDir();
+    for (const entry of ["dist/bundle/cli.js", "dist/cli.js"]) {
+      const cli = path.join(packageDir, entry);
+      if (existsSync(cli)) return { command: process.execPath, args: [cli, ...args] };
+    }
   }
 
   return { command: "pi", args };
@@ -570,7 +591,7 @@ async function runContrarian(
   spawnImpl: typeof spawn = spawn,
 ): Promise<
   | { ok: true; output: string; details: ContrarianDetails }
-  | { ok: false; error: string; details: ContrarianDetails }
+  | { ok: false; error: string; details: ContrarianDetails; modelUnavailable?: boolean }
 > {
   const cwd = params.cwd ?? defaultCwd;
   const includeBash = params.includeBash ?? false;
@@ -640,11 +661,15 @@ async function runContrarian(
         return;
       }
 
+      if (!event || typeof event !== "object" || Array.isArray(event)) return;
+
       if (event.type === "message_start" && event.message?.role === "assistant") {
         // A later assistant turn supersedes any earlier tool/intermediate answer.
         // Keep only the current message so a tool-only final turn cannot return stale text.
         currentText = "";
         finalOutput = "";
+        lastStopReason = undefined;
+        lastErrorMessage = undefined;
         emit();
         return;
       }
@@ -764,6 +789,7 @@ async function runContrarian(
     return {
       ok: false,
       error: formatContrarianModelError(lastStopReason, lastErrorMessage),
+      modelUnavailable: lastStopReason === "error" && isModelAvailabilityError(lastErrorMessage),
       details,
     };
   }
@@ -847,9 +873,28 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
   const spawnImpl = deps.spawnImpl ?? spawn;
   const activeRuns = new Map<string, ContrarianUiRun>();
   let preferences: ContrarianPreferences = {};
+  let preferenceError: string | undefined;
+  let processOnly = false;
 
   pi.on("session_start", async (_event, ctx) => {
-    preferences = await readContrarianPreferences();
+    preferenceError = undefined;
+    processOnly = false;
+    try {
+      preferences = await readContrarianPreferences();
+    } catch (error) {
+      const detail =
+        error instanceof SyntaxError
+          ? "Invalid JSON."
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      const message = `Could not read Contrarian preferences at ${getContrarianConfigPath()}: ${detail} Fix the configuration and reload.`;
+      // A non-directory parent means no file can exist. Keep process-only settings usable.
+      processOnly = (error as NodeJS.ErrnoException).code === "ENOTDIR";
+      if (processOnly) preferences = {};
+      else preferenceError = message;
+      notifyCommand(ctx, message, "error");
+    }
     activeRuns.clear();
     updateContrarianUi(ctx, activeRuns);
   });
@@ -858,28 +903,26 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
     description:
       "Configure Contrarian default model and thinking level for future contrarian tool calls",
     getArgumentCompletions: (prefix) => {
-      const parts = prefix.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const first = parts[0] ?? "";
-      if (parts.length <= 1) {
-        const commands = ["status", "model", "thinking", "clear"];
-        const matches = commands.filter((command) => command.startsWith(first));
-        return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
-      }
-      if (parts[0] === "thinking") {
-        const query = parts[1] ?? "";
-        const values = ["auto", ...THINKING_LEVELS];
-        const matches = values.filter((value) => value.startsWith(query));
-        return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
-      }
-      if (parts[0] === "clear") {
-        const query = parts[1] ?? "";
-        const values = ["all", "model", "thinking"];
-        const matches = values.filter((value) => value.startsWith(query));
-        return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
-      }
-      return null;
+      // Pi replaces the entire argument prefix, including the action and trailing space.
+      const [action, query, extra] = prefix.trimStart().toLowerCase().split(/\s+/);
+      if (extra !== undefined) return null;
+      let values: readonly string[];
+      if (query === undefined) values = ["status", "model", "thinking", "clear"];
+      else if (action === "thinking") values = ["auto", ...THINKING_LEVELS];
+      else if (action === "clear") values = ["all", "model", "thinking"];
+      else if (action === "model") values = ["auto"];
+      else return null;
+
+      const matches = values.filter((value) => value.startsWith(query ?? action));
+      return matches.length > 0
+        ? matches.map((label) => ({
+            label,
+            value: query === undefined ? label : `${action} ${label}`,
+          }))
+        : null;
     },
     handler: async (args, ctx) => {
+      if (preferenceError) return notifyCommand(ctx, preferenceError, "error");
       const raw = args.trim();
       const tokens = raw ? raw.split(/\s+/) : [];
       const [command = "status", ...rest] = tokens;
@@ -888,6 +931,8 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
 
       const save = async (next: ContrarianPreferences): Promise<string | undefined> => {
         preferences = next;
+        if (processOnly)
+          return `Preference changed for this process, but could not save ${configPath}. Fix the configuration directory and reload.`;
         try {
           await writeContrarianPreferences(preferences);
           return undefined;
@@ -1005,6 +1050,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
   pi.registerCommand("contrarian-model", {
     description: "Show which model the contrarian would use right now",
     handler: async (_args, ctx) => {
+      if (preferenceError) return notifyCommand(ctx, preferenceError, "error");
       const defaultModel = parseModelPreference(preferences.model);
       if (defaultModel.model) {
         const matched = await findAvailableModel(ctx, defaultModel.model);
@@ -1064,6 +1110,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
       const task = typeof rawTask === "string" ? rawTask.trim() : "";
       if (!task) throw new Error("Invalid parameters: expected task to be a non-empty string.");
 
+      if (preferenceError) throw new Error(preferenceError);
       const explicitModel = parseModelPreference(params.model);
       const defaultModel = parseModelPreference(preferences.model);
       const configuredModel = explicitModel.model ?? defaultModel.model;
@@ -1078,9 +1125,8 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
         startedAt: Date.now(),
       };
       activeRuns.set(toolCallId, uiRun);
-      updateContrarianUi(ctx, activeRuns);
-
       try {
+        updateContrarianUi(ctx, activeRuns);
         const attempts: ContrarianSelection[] = [];
         const seen = new Set<string>();
         const aggregateUsage = createEmptyUsage();
@@ -1190,7 +1236,8 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
             });
           }
 
-          const canFallBack = index < attempts.length - 1 && isModelAvailabilityError(result.error);
+          const canFallBack =
+            index < attempts.length - 1 && result.modelUnavailable && !signal?.aborted;
           if (!canFallBack) {
             return finalizeResult({
               content: [{ type: "text", text: result.error }],
@@ -1205,7 +1252,8 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
     },
 
     renderCall(args, theme) {
-      const task = args.task.length > 90 ? `${args.task.slice(0, 90)}...` : args.task;
+      const rawTask = typeof args.task === "string" && args.task ? args.task : "Waiting for task…";
+      const task = rawTask.length > 90 ? `${rawTask.slice(0, 90)}...` : rawTask;
       const mode = args.includeBash ? "read-only+bash" : "read-only";
       const override = args.model ? ` ${theme.fg("muted", `[${args.model}]`)}` : "";
       const thinking = args.thinkingLevel
@@ -1218,13 +1266,17 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
       );
     },
 
-    renderResult(result, { expanded }, theme, context) {
+    renderResult(result, { expanded, isPartial }, theme, context) {
       const details = result.details as ContrarianDetails | undefined;
       const body = result.content[0]?.type === "text" ? result.content[0].text : "(no output)";
       if (!details) return new Text(body, 0, 0);
 
-      const isError = (details.exitCode ?? 0) !== 0;
-      const icon = isError ? theme.fg("error", "✗") : theme.fg("success", "✓");
+      const isError = !isPartial && (details.exitCode ?? 0) !== 0;
+      const icon = isPartial
+        ? theme.fg("warning", "⏳")
+        : isError
+          ? theme.fg("error", "✗")
+          : theme.fg("success", "✓");
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("contrarian "))}${theme.fg("accent", details.modelRef || "(auto)")}`;
       const subheader = [
         details.thinkingLevel !== "off" ? details.thinkingLevel : undefined,
