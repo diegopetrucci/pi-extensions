@@ -118,20 +118,30 @@ test("workflow audit displays and saves all starts even after dropping its histo
 
 for (const role of ["code-reviewer", "librarian"]) {
   test(`${role} counts starts across model fallback`, async (t) => {
-    const { run } = await createRun(t, role, [
+    const { run, tool } = await createRun(t, role, [
       failedReads(1, 1, "same-id"),
       fauxAssistantMessage([], { stopReason: "error", errorMessage: "model not found" }),
       failedReads(2, 1, "same-id"),
       fauxAssistantMessage("done"),
     ]);
-    const { details } = await run();
+    const result = await run();
+    const { details } = result;
     assert.equal(details.status, "done", details.error);
     assert.deepEqual(
       details.toolCalls.map((call) => call.args.path),
       ["missing-1.txt", "missing-2.txt"],
     );
     assert.equal(details.toolCallCount, 2);
-    if (role === "librarian") assert.ok(details.toolCalls.every((call) => call.isError));
+    if (role === "librarian") {
+      assert.ok(details.toolCalls.every((call) => call.isError));
+      const rendered = tool
+        .renderResult(result, { expanded: true, isPartial: false }, theme, {})
+        .render(200)
+        .join("\n");
+      assert.match(rendered, /4 turns • 2 tools/);
+      assert.match(rendered, /Tools:/);
+      assert.doesNotMatch(rendered, /Recent tools:/);
+    }
   });
 }
 

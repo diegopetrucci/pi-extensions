@@ -241,3 +241,29 @@ for (const fixture of PROVIDER_POLICY_CONTRACT.availabilityErrorCases) {
     }
   });
 }
+
+test("fallback ranking retains the version separators each role recognizes", async () => {
+  const { orderModels } = await import("../shared/model-selection/model-ranking.ts");
+  const candidates = ["model-5-6", "model-5.8"].map((id) => ({ id, provider: "custom" }));
+  for (const role of ["oracle", "contrarian", "code-reviewer"]) {
+    const { modelPreferences } = await loadRoleTestUtils(role);
+    const { preferred, orderedModels } = orderModels(candidates, modelPreferences, "custom");
+    assert.equal(preferred, undefined);
+    assert.equal(orderedModels[0].id, role === "code-reviewer" ? "model-5.8" : "model-5-6");
+  }
+});
+
+test("model scope ignores case and preserves registry order while explicit picks can use the full catalog", async () => {
+  const { findAvailableModel, getAutoSelectableModels, isModelInScope } =
+    await import("../shared/model-selection/model-scope.ts");
+  const models = ["Family/A", "Family/B", "Family/C"].map((id) => ({ provider: "Custom", id }));
+  const ctx = createModelSelectionContext({
+    model: models[1],
+    available: models,
+    scopedModels: ["family/c", "family/a"].map((id) => ({ model: { provider: "CUSTOM", id } })),
+  });
+  assert.deepEqual(await getAutoSelectableModels(ctx), [models[0], models[2]]);
+  assert.equal(isModelInScope(ctx, models[1]), false);
+  assert.equal(await findAvailableModel(ctx, "custom/family/b"), models[1]);
+  assert.deepEqual(await getAutoSelectableModels({ ...ctx, scopedModels: [] }), models);
+});

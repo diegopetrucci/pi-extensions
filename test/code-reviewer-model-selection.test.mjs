@@ -201,13 +201,23 @@ test("code_reviewer selects the refreshed frontier model on providers it newly c
   }
 });
 
-test("code_reviewer trailing-space preference patterns match only the model id", async () => {
-  const { matchesPreferencePattern } = await loadCodeReviewerTestUtils();
-  assert.equal(matchesPreferencePattern("gpt-6-astra gpt-6 astra", "gpt-6-astra "), true);
-  assert.equal(matchesPreferencePattern("gpt-6-astra", "gpt-6-astra "), true);
-  assert.equal(matchesPreferencePattern("gpt-6-astra:batch gpt-6 astra", "gpt-6-astra "), false);
-  assert.equal(matchesPreferencePattern("gpt-6-astra-fast gpt-6 astra", "gpt-6-astra "), false);
-  assert.equal(matchesPreferencePattern("gpt-6-astra-fast gpt-6 astra", "gpt-6-astra"), true);
+test("code_reviewer suffix preferences match only the model id", async () => {
+  const { orderModels } = await import("../extensions/code-reviewer/model-ranking.ts");
+  function matchesPreferencePattern(model, pattern) {
+    const policy = { providers: { custom: [pattern] }, versionSeparators: "dots" };
+    return orderModels([model], policy, "Custom").preferred === model;
+  }
+  const suffix = { idSuffix: "gpt-6-astra" };
+  assert.equal(matchesPreferencePattern({ id: "gpt-6-astra", name: "gpt-6 astra" }, suffix), true);
+  assert.equal(matchesPreferencePattern({ id: "gpt-6-astra" }, suffix), true);
+  assert.equal(matchesPreferencePattern({ id: "OpenAI/GPT-6-ASTRA" }, suffix), true);
+  assert.equal(
+    matchesPreferencePattern({ id: "gpt-6-astra:batch", name: "gpt-6-astra" }, suffix),
+    false,
+  );
+  assert.equal(matchesPreferencePattern({ id: "gpt-6-astra-fast" }, suffix), false);
+  assert.equal(matchesPreferencePattern({ id: "gpt-6-astra-fast" }, "gpt-6-astra"), true);
+  assert.equal(matchesPreferencePattern({ id: "other", name: "GPT-6-ASTRA" }, "gpt-6-astra"), true);
 });
 
 test("code_reviewer auto-selection prefers an opposite provider and model family when available", async () => {

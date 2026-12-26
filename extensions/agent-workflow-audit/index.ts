@@ -2,6 +2,7 @@ import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.
 import * as path from "node:path";
 import { assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { readFinalAssistant } from "./subagent-answer.ts";
+import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
   SUBAGENT_MCP_TOOLS,
@@ -277,7 +278,7 @@ function appendRunBoundary(report: string, details: AuditDetails): string {
     "---",
     "## Audit run boundary",
     `- Ran in an isolated in-memory Agent Workflow Audit subagent; intermediate tool transcript, raw command output, errors, retries, and search path were not added to the main session.`,
-    `- Child run: ${details.turns} turn(s), ${details.toolCallCount ?? details.toolCalls.length} tool call(s), ${duration}.`,
+    `- Child run: ${details.turns} turn(s), ${totalToolCalls(details)} tool call(s), ${duration}.`,
   ];
 
   if (details.initialGitStatus !== undefined || details.finalGitStatus !== undefined) {
@@ -1373,13 +1374,13 @@ function updateAuditUi(
   const elapsed = formatDuration(Date.now() - details.startedAt);
   ctx.ui.setStatus(
     STATUS_ID,
-    `${theme.fg("accent", "🧭 workflow audit")} ${theme.fg("dim", `${details.mode} · ${details.turns} turns · ${details.toolCallCount} tools · ${elapsed}`)}`,
+    `${theme.fg("accent", "🧭 workflow audit")} ${theme.fg("dim", `${details.mode} · ${details.turns} turns · ${totalToolCalls(details)} tools · ${elapsed}`)}`,
   );
 
   const lastTool = details.toolCalls[details.toolCalls.length - 1];
   const lines = [
     "🧭 Agent Workflow Audit",
-    `${details.mode} · ${details.turns} turn(s) · ${details.toolCallCount} tool call(s) · ${elapsed}`,
+    `${details.mode} · ${details.turns} turn(s) · ${totalToolCalls(details)} tool call(s) · ${elapsed}`,
   ];
   if (details.cancelHint) lines.push("Esc twice to cancel");
   if (lastTool) lines.push(`last tool: ${formatToolCall(lastTool)}`);
@@ -1498,7 +1499,7 @@ function createUsageRecorder(fallback?: { provider?: string; model?: string }) {
 function toParentDetails(details: AuditDetails): AuditDetails {
   return {
     ...details,
-    toolCallCount: details.toolCallCount ?? details.toolCalls.length,
+    toolCallCount: totalToolCalls(details),
     toolCalls: [],
     initialGitStatus: undefined,
     finalGitStatus: undefined,
@@ -1728,16 +1729,16 @@ async function runAudit(
           emit();
           break;
         case "tool_execution_start":
-          details.toolCallCount += 1;
-          details.toolCalls.push({
-            id: event.toolCallId,
-            name: event.toolName,
-            args: event.args,
-            startedAt: Date.now(),
-          });
-          if (details.toolCalls.length > MAX_TOOL_CALLS_TO_KEEP) {
-            details.toolCalls.splice(0, details.toolCalls.length - MAX_TOOL_CALLS_TO_KEEP);
-          }
+          recordToolCall(
+            details,
+            {
+              id: event.toolCallId,
+              name: event.toolName,
+              args: event.args,
+              startedAt: Date.now(),
+            },
+            MAX_TOOL_CALLS_TO_KEEP,
+          );
           emit();
           break;
         case "tool_execution_end": {

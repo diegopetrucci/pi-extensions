@@ -204,8 +204,8 @@ type CacheMissAnalysisState = {
 
 type CacheMissAnalyzer = {
   reset(): void;
-  record(message: CacheMissMessage, timestamp: string): void;
-  recordCacheWarm(message: CacheMissMessage, timestamp: string): void;
+  record(message: CacheMissMessage, timestamp: string, usage: UsageTotals): void;
+  recordCacheWarm(message: CacheMissMessage, timestamp: string, usage: UsageTotals): void;
   summarize(): CacheMisses;
 };
 
@@ -434,14 +434,11 @@ export function analyzeSessionEntries(
           });
         }
       }
-      if (isCacheWarm) {
+      if (isCacheWarm && usage) {
         // Pi's native warmer is the previous provider request for cache-miss
         // purposes. It must replace the prior assistant baseline without advancing
         // the assistant turn index. Other kinds do not touch the cache baseline.
-        cacheMissAnalyzer.recordCacheWarm(
-          { usage: entry.usage, provider: entry.provider, model: entry.model },
-          entry.timestamp,
-        );
+        cacheMissAnalyzer.recordCacheWarm(entry, entry.timestamp, usage);
       }
       continue;
     }
@@ -468,7 +465,7 @@ export function analyzeSessionEntries(
       }
 
       // Cache-miss detection is primary-session-only.
-      cacheMissAnalyzer.record(message, entry.timestamp);
+      cacheMissAnalyzer.record(message, entry.timestamp, turnUsage);
 
       const activeBranch = true;
       const turn: MutableTurn = {
@@ -678,24 +675,14 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
   const updatePreviousFromUsage = (
     message: CacheMissMessage,
     timestamp: string,
+    usage: UsageTotals,
     reportedCache: boolean,
   ): void => {
-    const rawMsgUsage = isRecord(message.usage) ? message.usage : undefined;
-    const cmInput = numberFromUnknown(rawMsgUsage?.input ?? rawMsgUsage?.inputTokens) ?? 0;
-    const cmCacheRead =
-      numberFromUnknown(
-        rawMsgUsage?.cacheRead ??
-          rawMsgUsage?.cacheReadTokens ??
-          rawMsgUsage?.cache_read_input_tokens ??
-          rawMsgUsage?.cacheReadInputTokens,
-      ) ?? 0;
-    const cmCacheWrite =
-      numberFromUnknown(
-        rawMsgUsage?.cacheWrite ??
-          rawMsgUsage?.cacheWriteTokens ??
-          rawMsgUsage?.cache_creation_input_tokens ??
-          rawMsgUsage?.cacheWriteInputTokens,
-      ) ?? 0;
+    const {
+      inputTokens: cmInput,
+      cacheReadTokens: cmCacheRead,
+      cacheWriteTokens: cmCacheWrite,
+    } = usage;
     const cmPromptTokens = cmInput + cmCacheRead + cmCacheWrite;
     if (cmPromptTokens <= 0) return;
 
@@ -715,26 +702,16 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
       // Compaction and branch_summary legitimately change context, so clear the previous baseline.
       state.previous = undefined;
     },
-    record(message, timestamp) {
+    record(message, timestamp, usage) {
       // Cache-miss detection is ported from pi-coding-agent@0.80.6 core/cache-stats.
       // Raw per-message cost breakdown is read directly here; normalizeUsage collapses
       // cost to a single total and is NOT sufficient for the per-component rate math.
       const rawMsgUsage = isRecord(message.usage) ? message.usage : undefined;
-      const cmInput = numberFromUnknown(rawMsgUsage?.input ?? rawMsgUsage?.inputTokens) ?? 0;
-      const cmCacheRead =
-        numberFromUnknown(
-          rawMsgUsage?.cacheRead ??
-            rawMsgUsage?.cacheReadTokens ??
-            rawMsgUsage?.cache_read_input_tokens ??
-            rawMsgUsage?.cacheReadInputTokens,
-        ) ?? 0;
-      const cmCacheWrite =
-        numberFromUnknown(
-          rawMsgUsage?.cacheWrite ??
-            rawMsgUsage?.cacheWriteTokens ??
-            rawMsgUsage?.cache_creation_input_tokens ??
-            rawMsgUsage?.cacheWriteInputTokens,
-        ) ?? 0;
+      const {
+        inputTokens: cmInput,
+        cacheReadTokens: cmCacheRead,
+        cacheWriteTokens: cmCacheWrite,
+      } = usage;
       const cmPromptTokens = cmInput + cmCacheRead + cmCacheWrite;
 
       const rawCost = isRecord(rawMsgUsage?.cost) ? rawMsgUsage.cost : undefined;
@@ -779,14 +756,14 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
       }
 
       // Update prev for next iteration (only when promptTokens > 0).
-      updatePreviousFromUsage(message, timestamp, previous?.reportedCache ?? false);
+      updatePreviousFromUsage(message, timestamp, usage, previous?.reportedCache ?? false);
       state.assistantTurnIndex += 1;
     },
-    recordCacheWarm(message, timestamp) {
+    recordCacheWarm(message, timestamp, usage) {
       // Pi's cache warmer appends a usage entry for a provider request that is
       // newer than the last assistant message. It is a new cache baseline, not
       // an assistant turn and therefore does not advance assistantTurnIndex.
-      updatePreviousFromUsage(message, timestamp, true);
+      updatePreviousFromUsage(message, timestamp, usage, true);
     },
     summarize() {
       const worstMisses = [...state.events]
@@ -846,40 +823,37 @@ function normalizeUsage(value: unknown): UsageTotals | undefined {
     return undefined;
   }
 
-  const inputTokens = numberFromUnknown(value.input ?? value.inputTokens) ?? 0;
-  const outputTokens = numberFromUnknown(value.output ?? value.outputTokens) ?? 0;
+  // Check presence while selecting the first non-null alias. Explicit zeroes count.
+  let hasAnyUsageField = false;
+  const read = (...names: string[]): unknown => {
+    for (const name of names) {
+      if (!(name in value)) continue;
+      hasAnyUsageField = true;
+      if (value[name] != null) return value[name];
+    }
+    return undefined;
+  };
+
+  const inputTokens = numberFromUnknown(read("input", "inputTokens")) ?? 0;
+  const outputTokens = numberFromUnknown(read("output", "outputTokens")) ?? 0;
   const cacheReadTokens =
     numberFromUnknown(
-      value.cacheRead ??
-        value.cacheReadTokens ??
-        value.cache_read_input_tokens ??
-        value.cacheReadInputTokens,
+      read("cacheRead", "cacheReadTokens", "cache_read_input_tokens", "cacheReadInputTokens"),
     ) ?? 0;
   const cacheWriteTokens =
     numberFromUnknown(
-      value.cacheWrite ??
-        value.cacheWriteTokens ??
-        value.cache_creation_input_tokens ??
-        value.cacheWriteInputTokens,
+      read(
+        "cacheWrite",
+        "cacheWriteTokens",
+        "cache_creation_input_tokens",
+        "cacheWriteInputTokens",
+      ),
     ) ?? 0;
-  const costUsd = costFromUnknown(value.cost) ?? numberFromUnknown(value.costUsd) ?? 0;
+  const costUsd = costFromUnknown(read("cost")) ?? numberFromUnknown(read("costUsd")) ?? 0;
+  if (!hasAnyUsageField) return undefined;
+
   const turns = numberFromUnknown(value.turns) ?? 0;
   const assistantMessages = numberFromUnknown(value.assistantMessages) ?? turns;
-  const hasAnyUsageField =
-    "input" in value ||
-    "inputTokens" in value ||
-    "output" in value ||
-    "outputTokens" in value ||
-    "cacheRead" in value ||
-    "cacheReadTokens" in value ||
-    "cacheWrite" in value ||
-    "cacheWriteTokens" in value ||
-    "cache_read_input_tokens" in value ||
-    "cache_creation_input_tokens" in value ||
-    "cost" in value;
-  if (!hasAnyUsageField) {
-    return undefined;
-  }
 
   return {
     inputTokens,

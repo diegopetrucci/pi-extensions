@@ -2,6 +2,7 @@ import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
+import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -31,7 +32,6 @@ import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 const MAX_COMMENTS = 50;
-const MAX_TOOL_CALLS_TO_KEEP = 80;
 const MAX_TURNS = 8;
 const MAX_RUN_MS = 8 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
@@ -1991,15 +1991,11 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
               emit();
               break;
             case "tool_execution_start":
-              details.toolCallCount += 1;
-              details.toolCalls.push({
+              recordToolCall(details, {
                 id: event.toolCallId,
                 name: event.toolName,
                 args: event.args,
               });
-              if (details.toolCalls.length > MAX_TOOL_CALLS_TO_KEEP) {
-                details.toolCalls.splice(0, details.toolCalls.length - MAX_TOOL_CALLS_TO_KEEP);
-              }
               emit();
               break;
             case "tool_execution_end": {
@@ -2100,7 +2096,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
             : status === "aborted"
               ? theme.fg("warning", "◼")
               : theme.fg("warning", "⏳");
-      const toolCount = details.toolCallCount ?? details.toolCalls.length;
+      const toolCount = totalToolCalls(details);
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("triage_comments "))}${theme.fg(
         "dim",
         `${details.commentCount} comments • ${details.turns} turns • ${toolCount} tools`,

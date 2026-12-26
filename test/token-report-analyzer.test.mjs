@@ -12,7 +12,51 @@ import {
 import {
   analyzeCurrentSessionUsage,
   analyzeSessionEntries,
+  normalizeUsage,
 } from "../extensions/token-report/tokens-analyzer.ts";
+
+test("each recognized usage field counts on its own, including explicit zeroes", () => {
+  const aliases = {
+    inputTokens: ["input", "inputTokens"],
+    outputTokens: ["output", "outputTokens"],
+    cacheReadTokens: [
+      "cacheRead",
+      "cacheReadTokens",
+      "cache_read_input_tokens",
+      "cacheReadInputTokens",
+    ],
+    cacheWriteTokens: [
+      "cacheWrite",
+      "cacheWriteTokens",
+      "cache_creation_input_tokens",
+      "cacheWriteInputTokens",
+    ],
+    costUsd: ["cost", "costUsd"],
+  };
+  for (const [field, names] of Object.entries(aliases)) {
+    for (const name of names) {
+      for (const value of [0, 10]) {
+        const usage = normalizeUsage({ [name]: value });
+        assert.equal(usage?.[field], value, name);
+        assert.equal(usage.totalTokens, field === "costUsd" ? 0 : value);
+      }
+    }
+  }
+  assert.equal(normalizeUsage({ totalTokens: 10, turns: 1 }), undefined);
+  assert.equal(normalizeUsage({ cacheRead: 0, cacheReadInputTokens: 10 }).cacheReadTokens, 0);
+  assert.equal(normalizeUsage({ cost: { total: 0 }, costUsd: 1 }).costUsd, 0);
+});
+
+test("alias-only assistant records contribute to coverage, cache totals and cost", () => {
+  const report = analyzeSessionEntries([
+    assistantEntry("a", null, "2026-06-15T14:00:00Z", { usage: { cacheReadInputTokens: 10 } }),
+    assistantEntry("b", "a", "2026-06-15T14:00:01Z", { usage: { cacheWriteInputTokens: 2 } }),
+    assistantEntry("c", "b", "2026-06-15T14:00:02Z", { usage: { costUsd: 0.25 } }),
+  ]);
+  assert.equal(report.primaryAssistant.usageCoverage.withUsage, 3);
+  assert.equal(report.totals.combined.totalTokens, 12);
+  assert.equal(report.totals.combined.costUsd, 0.25);
+});
 
 test("direct MCP tools count toward estimated MCP attribution when the current tool catalog identifies them", () => {
   const entries = [

@@ -747,3 +747,28 @@ test("esc: parent session_shutdown awaits an in-flight deferred teardown after t
   assert.deepEqual(order, ["shutdown-start", "shutdown-end", "dispose"]);
   assert.equal(session.disposed, 1);
 });
+
+test("the audit reports every tool start even after its recent history fills", async () => {
+  const session = fakeSession({
+    onPrompt: async (s) => {
+      for (let i = 0; i < 121; i++) {
+        const toolCallId = String(i);
+        s.emit({ type: "tool_execution_start", toolCallId, toolName: "read", args: {} });
+        s.emit({ type: "tool_execution_end", toolCallId, isError: false });
+      }
+      s.state.messages = [assistant("ok")];
+    },
+  });
+  const {
+    result: { details, report },
+  } = await run(session);
+  const utils = await loadUtils();
+  assert.equal(details.toolCallCount, 121);
+  assert.equal(details.toolCalls.length, 120);
+  assert.equal(details.toolCalls[0].id, "1");
+  assert.equal(details.toolCalls.at(-1).id, "120");
+  assert.match(utils.appendRunBoundary(report, details), /121 tool call/);
+  const saved = utils.toParentDetails(details);
+  assert.equal(saved.toolCallCount, 121);
+  assert.deepEqual(saved.toolCalls, []);
+});

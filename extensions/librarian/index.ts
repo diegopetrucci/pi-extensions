@@ -1,4 +1,19 @@
 import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import {
+  type ModelSelectionContext as SelectionContext,
+  hasModelScope,
+  getAutoSelectableModels,
+  isModelInScope,
+  findAvailableModel,
+} from "./model-scope.ts";
+import {
+  type ThinkingLevel,
+  type ThinkingLevelMap,
+  THINKING_LEVELS,
+  parseThinkingLevel,
+  clampThinkingLevel as resolveThinkingLevel,
+  parseModelPreference as splitModelPreference,
+} from "./subagent-thinking.ts";
 import { randomUUID } from "node:crypto";
 import type { Dirent, Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -8,6 +23,7 @@ import * as path from "node:path";
 import { resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { readFinalAssistant, type AssistantLikeMessage } from "./subagent-answer.ts";
+import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
   SUBAGENT_MCP_TOOLS,
@@ -35,7 +51,6 @@ import { Type } from "typebox";
 const DEFAULT_MAX_SEARCH_RESULTS = 30;
 const MAX_SEARCH_RESULTS = 100;
 const MAX_TURNS = 10;
-const MAX_TOOL_CALLS_TO_KEEP = 80;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 60;
 const MAX_BASH_TIMEOUT_SECONDS = 300;
 const MAX_RUN_MS = 10 * 60 * 1000;
@@ -53,8 +68,6 @@ const CLEANUP_LOCK_MAX_LEASE_MS = 24 * 60 * 60 * 1000;
 type LibrarianStatus = "running" | "done" | "error" | "aborted";
 
 type CacheMode = "disabled" | "enabled";
-type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-type ThinkingLevelMap = Partial<Record<ThinkingLevel, unknown | null>>;
 type PiModel = {
   provider: string;
   id: string;
@@ -62,30 +75,7 @@ type PiModel = {
   thinkingLevelMap?: ThinkingLevelMap;
 };
 
-type ModelSelectionContext = {
-  model?: any;
-  modelRegistry: { getAvailable(): any[] | Promise<any[]> };
-  scopedModels?: ReadonlyArray<{ model: any; thinkingLevel?: ThinkingLevel }>;
-};
-
-function modelKey(model: any): string {
-  return `${model.provider}/${model.id}`.toLowerCase();
-}
-
-function hasModelScope(ctx: ModelSelectionContext): boolean {
-  return Array.isArray(ctx.scopedModels) && ctx.scopedModels.length > 0;
-}
-
-function isModelInScope(ctx: ModelSelectionContext, model: any): boolean {
-  if (!hasModelScope(ctx)) return true;
-  const key = modelKey(model);
-  return ctx.scopedModels!.some((entry) => modelKey(entry.model) === key);
-}
-
-async function getAutoSelectableModels(ctx: ModelSelectionContext): Promise<any[]> {
-  const available = await ctx.modelRegistry.getAvailable();
-  return hasModelScope(ctx) ? available.filter((model) => isModelInScope(ctx, model)) : available;
-}
+type ModelSelectionContext = SelectionContext<PiModel>;
 
 type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
 
@@ -100,7 +90,6 @@ function getModelRuntimeOption(ctx: {
 
 const DEFAULT_CACHE_MODE: CacheMode = "disabled";
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "low";
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 // Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
 async function disposeSubagentSession(
@@ -690,55 +679,13 @@ function parseCacheMode(value: unknown): CacheMode | undefined {
   return undefined;
 }
 
-function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
-  if (typeof value !== "string") return undefined;
-  const normalized = value.trim().toLowerCase();
-  return (THINKING_LEVELS as readonly string[]).includes(normalized)
-    ? (normalized as ThinkingLevel)
-    : undefined;
-}
-
-function isThinkingLevelSupported(model: PiModel, level: ThinkingLevel): boolean {
-  if (!model.reasoning) return level === "off";
-  const map = model.thinkingLevelMap;
-  if (level === "xhigh" || level === "max") {
-    return !!map && Object.prototype.hasOwnProperty.call(map, level) && map[level] != null;
-  }
-  return map?.[level] !== null;
-}
-
-function resolveThinkingLevel(model: PiModel, requested: ThinkingLevel): ThinkingLevel {
-  if (isThinkingLevelSupported(model, requested)) return requested;
-  const requestedIndex = THINKING_LEVELS.indexOf(requested);
-  for (let index = requestedIndex + 1; index < THINKING_LEVELS.length; index += 1) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-  for (let index = requestedIndex - 1; index >= 0; index -= 1) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-  return "off";
-}
-
-function normalizeModelPreference(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  const normalized = trimmed.toLowerCase();
-  if (!trimmed || normalized === "auto" || normalized === "current") return undefined;
-  return trimmed;
-}
-
 function parseModelPreference(value: unknown): { model?: string; thinkingLevel?: ThinkingLevel } {
-  const model = normalizeModelPreference(value);
-  if (!model) return {};
-  const match = model.match(/^(.*):(off|minimal|low|medium|high|xhigh|max)$/i);
-  if (!match?.[1]) return { model };
-  const baseModel = match[1].trim();
-  if (!baseModel || baseModel.toLowerCase() === "auto" || baseModel.toLowerCase() === "current") {
-    return { thinkingLevel: parseThinkingLevel(match[2]) };
+  const preference = splitModelPreference(value);
+  const model = preference.model?.trim();
+  if (!model || model.toLowerCase() === "auto" || model.toLowerCase() === "current") {
+    return preference.thinkingLevel ? { thinkingLevel: preference.thinkingLevel } : {};
   }
-  return { model: baseModel, thinkingLevel: parseThinkingLevel(match[2]) };
+  return { ...preference, model };
 }
 
 async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
@@ -854,40 +801,6 @@ function rankPreferredFastLibrarianModel(model: any): number {
   const patternIndex = PREFERRED_FAST_MODEL_PATTERNS.findIndex((pattern) => pattern.test(text));
   if (patternIndex >= 0) score += patternIndex * 100;
   return score;
-}
-
-async function findAvailableModel(
-  ctx: ModelSelectionContext,
-  modelPreference: string,
-): Promise<any | undefined> {
-  const available = await ctx.modelRegistry.getAvailable();
-  const trimmed = modelPreference.trim();
-  const provider = trimmed.includes("/")
-    ? trimmed.split("/")[0].toLowerCase()
-    : ctx.model?.provider?.toLowerCase();
-  const id = trimmed.includes("/")
-    ? trimmed.split("/").slice(1).join("/").toLowerCase()
-    : trimmed.toLowerCase();
-
-  const exact = available.find(
-    (model) =>
-      model.id.toLowerCase() === id && (!provider || model.provider.toLowerCase() === provider),
-  );
-  if (exact) return exact;
-
-  const partial = available.find(
-    (model) =>
-      model.id.toLowerCase().includes(id) &&
-      (!provider || model.provider.toLowerCase() === provider),
-  );
-  if (partial) return partial;
-
-  if (!provider) {
-    const uniqueById = available.filter((model) => model.id.toLowerCase() === id);
-    if (uniqueById.length === 1) return uniqueById[0];
-  }
-
-  return undefined;
 }
 
 // A model the catalog advertises but the active provider/subscription cannot
@@ -1378,7 +1291,7 @@ function describeNoAnswerReason(message: AssistantLikeMessage | undefined, turns
 function formatInternalFailure(details: LibrarianDetails, reason: string): string {
   return [
     `Internal librarian run failed: ${reason}.`,
-    `Diagnostics: status=${details.status}; model=${details.model.modelRef}; thinking=${details.model.thinkingLevel}; modelSelection=${details.model.autoSelected ? "auto" : "configured"}; turns=${details.turns}; toolCalls=${details.toolCallCount ?? details.toolCalls.length}.`,
+    `Diagnostics: status=${details.status}; model=${details.model.modelRef}; thinking=${details.model.thinkingLevel}; modelSelection=${details.model.autoSelected ? "auto" : "configured"}; turns=${details.turns}; toolCalls=${totalToolCalls(details)}.`,
     'No answer was produced. This is not a reliable "no results found" signal; retry later or configure a different Librarian model with /librarian-config.',
   ].join("\n");
 }
@@ -1603,7 +1516,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
 
       notifyCommand(
         ctx,
-        "Usage: /librarian-config status | model <provider/model|auto> | thinking <off|minimal|low|medium|high|xhigh|max|auto> | clear [all|model|thinking]",
+        `Usage: /librarian-config status | model <provider/model|auto> | thinking <${THINKING_LEVELS.join("|")}|auto> | clear [all|model|thinking]`,
         "warning",
       );
     },
@@ -1885,16 +1798,12 @@ export default function librarianExtension(pi: ExtensionAPI) {
                   emit();
                   break;
                 case "tool_execution_start":
-                  details.toolCallCount += 1;
-                  details.toolCalls.push({
+                  recordToolCall(details, {
                     id: event.toolCallId,
                     name: event.toolName,
                     args: event.args,
                     startedAt: Date.now(),
                   });
-                  if (details.toolCalls.length > MAX_TOOL_CALLS_TO_KEEP) {
-                    details.toolCalls.splice(0, details.toolCalls.length - MAX_TOOL_CALLS_TO_KEEP);
-                  }
                   emit();
                   break;
                 case "tool_execution_end": {
@@ -2077,7 +1986,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         details.cache.mode === "enabled"
           ? theme.fg("success", "cache:on")
           : theme.fg("muted", "cache:off");
-      const toolCount = details.toolCallCount ?? details.toolCalls.length;
+      const toolCount = totalToolCalls(details);
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("librarian "))}${theme.fg(
         "dim",
         `${details.turns} turns • ${toolCount} tools • `,
