@@ -25,3 +25,11 @@ test("Pi development dependencies use the same release baseline", () => {
   for (const name of ["pi-ai", "pi-tui"])
     assert.equal(deps["@earendil-works/" + name], baseline, name);
 });
+
+test("each package ships its own exact fleet certification", () => {
+  for (const pkg of packages) {
+    const name = ".pi-fleet-tested-version";
+    assert.ok(pkg.manifest.files.includes(name), pkg.name);
+    assert.match(read(path.join(pkg.relative, name)).trim(), /^\d+\.\d+\.\d+$/, pkg.name);
+  }
+});

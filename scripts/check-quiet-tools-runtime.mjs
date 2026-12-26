@@ -9,7 +9,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const standaloneRoot = path.join(repoRoot, "extensions", "quiet-tools");
-const EXPECTED_PI_VERSION = "1.1.0";
+const EXPECTED_PI_VERSION = (
+  await readFile(path.join(standaloneRoot, ".pi-fleet-tested-version"), "utf8")
+).trim();
 const ONE_PIXEL_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const TERMINAL_ENV_KEYS = [
