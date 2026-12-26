@@ -1,4 +1,5 @@
 import {
+  classifyRunFailure,
   createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
@@ -154,18 +155,6 @@ function addSessionEventUsage(total: Usage, event: unknown): void {
 }
 
 const inspectFinalAssistant = createFinalAssistantInspector("test-runner");
-
-function classifyRunFailure(
-  error: unknown,
-  aborted: boolean,
-): { status: "aborted" | "error"; message: string; error?: string } {
-  const message = aborted ? "Aborted" : error instanceof Error ? error.message : String(error);
-  return {
-    status: aborted ? "aborted" : "error",
-    message,
-    error: aborted ? undefined : message,
-  };
-}
 
 function createTestRunnerRuntimeGuardExtension(options: {
   turnsUsed?: () => number;

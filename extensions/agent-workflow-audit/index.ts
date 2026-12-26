@@ -1,4 +1,6 @@
 import {
+  createSubagentAbortController as createAuditAbortController,
+  classifyRunFailure,
   createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
@@ -210,39 +212,6 @@ function inspectFinalAssistant(messages: unknown[]): AuditAssistantOutcome {
       : "Agent Workflow Audit subagent produced no final assistant text",
     ...(stopReason ? { stopReason } : {}),
     ...(errorMessage ? { errorMessage } : {}),
-  };
-}
-
-function classifyRunFailure(
-  error: unknown,
-  callerAborted: boolean,
-): { status: "aborted" | "error"; message: string; error?: string } {
-  const message = callerAborted
-    ? "Aborted"
-    : error instanceof Error
-      ? error.message
-      : String(error);
-  return {
-    status: callerAborted ? "aborted" : "error",
-    message,
-    error: callerAborted ? undefined : message,
-  };
-}
-
-function createAuditAbortController(abortChild: () => void, onCallerAbort: () => void) {
-  let callerAborted = false;
-  return {
-    get callerAborted() {
-      return callerAborted;
-    },
-    abortForCleanup() {
-      abortChild();
-    },
-    abortFromCaller() {
-      callerAborted = true;
-      onCallerAbort();
-      abortChild();
-    },
   };
 }
 

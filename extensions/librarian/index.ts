@@ -1,5 +1,7 @@
 import { isModelAvailabilityError } from "./model-errors.ts";
 import {
+  createSubagentAbortController as createLibrarianAbortController,
+  classifyRunFailure,
   createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
@@ -1188,22 +1190,6 @@ function inspectFinalAssistant(messages: unknown[]):
   };
 }
 
-function classifyRunFailure(
-  error: unknown,
-  callerAborted: boolean,
-): { status: "aborted" | "error"; message: string; error?: string } {
-  const message = callerAborted
-    ? "Aborted"
-    : error instanceof Error
-      ? error.message
-      : String(error);
-  return {
-    status: callerAborted ? "aborted" : "error",
-    message,
-    error: callerAborted ? undefined : message,
-  };
-}
-
 function resolveLibrarianTerminalOutcome(
   outcome: ReturnType<typeof inspectFinalAssistant> | undefined,
   callerAborted: boolean,
@@ -1219,23 +1205,6 @@ function resolveLibrarianTerminalOutcome(
     fallbackReason ??
     (outcome?.stopReason ? outcome.reason : describeNoAnswerReason(outcome?.message, turns));
   return { status: "error", reason };
-}
-
-function createLibrarianAbortController(abortChild: () => void, onCallerAbort: () => void) {
-  let callerAborted = false;
-  return {
-    get callerAborted() {
-      return callerAborted;
-    },
-    abortForCleanup() {
-      abortChild();
-    },
-    abortFromCaller() {
-      callerAborted = true;
-      onCallerAbort();
-      abortChild();
-    },
-  };
 }
 
 function describeNoAnswerReason(message: AssistantLikeMessage | undefined, turns: number): string {
