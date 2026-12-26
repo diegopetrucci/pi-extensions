@@ -283,6 +283,17 @@ async function readContrarianPreferences(): Promise<ContrarianPreferences> {
       thinkingLevel?: unknown;
       defaultThinkingLevel?: unknown;
     };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Expected a JSON object.");
+    }
+    for (const key of ["model", "defaultModel"] as const) {
+      if (parsed[key] !== undefined && !parseModelPreference(parsed[key]).model)
+        throw new Error(`Invalid ${key}.`);
+    }
+    for (const key of ["thinkingLevel", "defaultThinkingLevel"] as const) {
+      if (parsed[key] !== undefined && !parseThinkingLevel(parsed[key]))
+        throw new Error(`Invalid ${key}.`);
+    }
     return {
       model:
         parseModelPreference(parsed.model).model ?? parseModelPreference(parsed.defaultModel).model,
@@ -292,8 +303,9 @@ async function readContrarianPreferences(): Promise<ContrarianPreferences> {
         parseModelPreference(parsed.model).thinkingLevel ??
         parseModelPreference(parsed.defaultModel).thinkingLevel,
     };
-  } catch {
-    return {};
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
   }
 }
 
@@ -316,6 +328,7 @@ function formatContrarianPreferences(preferences: ContrarianPreferences): string
 
 function notifyCommand(ctx: any, message: string, kind = "info"): void {
   if (ctx.hasUI && ctx.ui) ctx.ui.notify(message, kind);
+  else if (kind === "error") console.error(message);
   else console.log(message);
 }
 
@@ -857,9 +870,28 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
   const spawnImpl = deps.spawnImpl ?? spawn;
   const activeRuns = new Map<string, ContrarianUiRun>();
   let preferences: ContrarianPreferences = {};
+  let preferenceError: string | undefined;
+  let processOnly = false;
 
   pi.on("session_start", async (_event, ctx) => {
-    preferences = await readContrarianPreferences();
+    preferenceError = undefined;
+    processOnly = false;
+    try {
+      preferences = await readContrarianPreferences();
+    } catch (error) {
+      const detail =
+        error instanceof SyntaxError
+          ? "Invalid JSON."
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      const message = `Could not read Contrarian preferences at ${getContrarianConfigPath()}: ${detail} Fix the configuration and reload.`;
+      // A non-directory parent means no file can exist. Keep process-only settings usable.
+      processOnly = (error as NodeJS.ErrnoException).code === "ENOTDIR";
+      if (processOnly) preferences = {};
+      else preferenceError = message;
+      notifyCommand(ctx, message, "error");
+    }
     activeRuns.clear();
     updateContrarianUi(ctx, activeRuns);
   });
@@ -890,6 +922,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
       return null;
     },
     handler: async (args, ctx) => {
+      if (preferenceError) return notifyCommand(ctx, preferenceError, "error");
       const raw = args.trim();
       const tokens = raw ? raw.split(/\s+/) : [];
       const [command = "status", ...rest] = tokens;
@@ -898,6 +931,8 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
 
       const save = async (next: ContrarianPreferences): Promise<string | undefined> => {
         preferences = next;
+        if (processOnly)
+          return `Preference changed for this process, but could not save ${configPath}. Fix the configuration directory and reload.`;
         try {
           await writeContrarianPreferences(preferences);
           return undefined;
@@ -1015,6 +1050,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
   pi.registerCommand("contrarian-model", {
     description: "Show which model the contrarian would use right now",
     handler: async (_args, ctx) => {
+      if (preferenceError) return notifyCommand(ctx, preferenceError, "error");
       const defaultModel = parseModelPreference(preferences.model);
       if (defaultModel.model) {
         const matched = await findAvailableModel(ctx, defaultModel.model);
@@ -1074,6 +1110,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
       const task = typeof rawTask === "string" ? rawTask.trim() : "";
       if (!task) throw new Error("Invalid parameters: expected task to be a non-empty string.");
 
+      if (preferenceError) throw new Error(preferenceError);
       const explicitModel = parseModelPreference(params.model);
       const defaultModel = parseModelPreference(preferences.model);
       const configuredModel = explicitModel.model ?? defaultModel.model;

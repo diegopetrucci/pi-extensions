@@ -209,6 +209,47 @@ test("oracle commands report status, offer completions, persist preferences in a
   assert.deepEqual(reloadedHarness.execCalls, []);
 });
 
+test("oracle protects unreadable or malformed preferences until a successful reload", async (t) => {
+  const { configPath } = setupOracleEnv(t);
+  const harness = createExtensionHarness();
+  (await loadFreshOracleExtension())(harness.pi);
+  const start = getHandler(harness, "session_start");
+  const command = getCommand(harness, "oracle");
+  const { ctx, notifications } = createCommandContext();
+
+  for (const raw of [
+    '{"model":"test/saved",',
+    "[]",
+    '{"model":42}',
+    '{"thinkingLevel":"invalid"}',
+  ]) {
+    writeFileSync(configPath, raw);
+    await start({}, ctx);
+    await command.handler("thinking medium", ctx);
+    assert.equal(readFileSync(configPath, "utf8"), raw);
+    assert.equal(notifications.at(-1).level, "error");
+    assert.ok(notifications.at(-1).message.includes(configPath));
+  }
+
+  rmSync(configPath);
+  mkdirSync(configPath);
+  await start({}, ctx);
+  await getCommand(harness, "oracle-model").handler("", ctx);
+  assert.match(notifications.at(-1).message, /could not read.*oracle\.json/i);
+  await assert.rejects(
+    harness.tools.get("oracle").execute("call", { task: "inspect" }, undefined, undefined, ctx),
+    /could not read.*oracle\.json/i,
+  );
+
+  rmSync(configPath, { recursive: true });
+  writeFileSync(configPath, '{"defaultModel":"test/saved:high"}');
+  await start({}, ctx);
+  await command.handler("thinking medium", ctx);
+  const saved = JSON.parse(readFileSync(configPath, "utf8"));
+  assert.equal(saved.model, "test/saved");
+  assert.equal(saved.thinkingLevel, "medium");
+});
+
 test("oracle command warns when preferences cannot be saved but still updates the current process state", async (t) => {
   const { configPath } = setupOracleEnv(t, { extensionPathConflict: true });
   const oracleExtension = await loadFreshOracleExtension();

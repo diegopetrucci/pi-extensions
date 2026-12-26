@@ -222,6 +222,47 @@ test("contrarian commands report status, offer completions, persist preferences 
   assert.deepEqual(reloadedHarness.execCalls, []);
 });
 
+test("contrarian protects unreadable or malformed preferences until a successful reload", async (t) => {
+  const { configPath } = setupContrarianEnv(t);
+  const harness = createExtensionHarness();
+  (await loadFreshContrarianExtension())(harness.pi);
+  const start = getHandler(harness, "session_start");
+  const command = getCommand(harness, "contrarian");
+  const { ctx, notifications } = createCommandContext();
+
+  for (const raw of [
+    '{"model":"test/saved",',
+    "[]",
+    '{"model":42}',
+    '{"thinkingLevel":"invalid"}',
+  ]) {
+    writeFileSync(configPath, raw);
+    await start({}, ctx);
+    await command.handler("thinking medium", ctx);
+    assert.equal(readFileSync(configPath, "utf8"), raw);
+    assert.equal(notifications.at(-1).level, "error");
+    assert.ok(notifications.at(-1).message.includes(configPath));
+  }
+
+  rmSync(configPath);
+  mkdirSync(configPath);
+  await start({}, ctx);
+  await getCommand(harness, "contrarian-model").handler("", ctx);
+  assert.match(notifications.at(-1).message, /could not read.*contrarian\.json/i);
+  await assert.rejects(
+    harness.tools.get("contrarian").execute("call", { task: "inspect" }, undefined, undefined, ctx),
+    /could not read.*contrarian\.json/i,
+  );
+
+  rmSync(configPath, { recursive: true });
+  writeFileSync(configPath, '{"defaultModel":"test/saved:high"}');
+  await start({}, ctx);
+  await command.handler("thinking medium", ctx);
+  const saved = JSON.parse(readFileSync(configPath, "utf8"));
+  assert.equal(saved.model, "test/saved");
+  assert.equal(saved.thinkingLevel, "medium");
+});
+
 test("contrarian command warns when preferences cannot be saved but still updates the current process state", async (t) => {
   const { configPath } = setupContrarianEnv(t, { extensionPathConflict: true });
   const contrarianExtension = await loadFreshContrarianExtension();

@@ -97,6 +97,8 @@ Use `/oracle` to set persisted defaults that apply to future oracle tool calls, 
 
 Tool-call parameters still win over these defaults. `auto` clears the configured default and restores the built-in selection behavior. Preferences are saved under pi's agent directory in `extensions/oracle.json`.
 
+If the preferences file is unreadable or malformed, Oracle reports the path and pauses tool calls and preference changes until you repair the file and reload Pi. If a file blocks the configuration directory, changes apply only to the current process.
+
 ## Tool parameters
 
 - `task` - required prompt for the oracle
