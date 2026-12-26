@@ -236,10 +236,6 @@ function selectedCommitInfo() {
   return commitInfoBySha(state.selectedCommitSha);
 }
 
-function selectedCommitKind() {
-  return selectedCommitInfo()?.kind ?? "commit";
-}
-
 function hasRepositoryHead() {
   return reviewData.repositoryHasHead === true;
 }
@@ -334,6 +330,7 @@ function annotateCommentWithCommit(comment) {
   if (comment.scope !== "commits") return comment;
   const info = selectedCommitInfo();
   if (!info) return comment;
+  // Keep the original commit identity even if a refresh replaces the commit list.
   return { ...comment, commitSha: info.sha, commitShort: info.shortSha, commitKind: info.kind };
 }
 
@@ -431,7 +428,7 @@ function hideBinaryPreview() {
 
 function previewSideLabel(file, side) {
   if (state.currentScope === "commits") {
-    return selectedCommitKind() === "working-tree"
+    return isSelectedWorkingTreeCommit()
       ? side === "original"
         ? workingTreeOriginalLabel()
         : "Working tree"

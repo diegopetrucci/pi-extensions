@@ -33,23 +33,17 @@ interface WorkingTreeStatusInfo {
 
 const GIT_COMMAND_TIMEOUT_MS = 30_000;
 
-const WORKING_TREE_COMMIT_SHA = "__tlh_working_tree__";
-const WORKING_TREE_COMMIT_SHORT_SHA = "WT";
-const WORKING_TREE_COMMIT_SUBJECT = "Uncommitted changes";
+const WORKING_TREE_COMMIT: Readonly<ReviewCommitInfo> = Object.freeze({
+  sha: "__tlh_working_tree__",
+  shortSha: "WT",
+  subject: "Uncommitted changes",
+  authorName: "",
+  authorDate: "",
+  kind: "working-tree",
+});
 
 export function isWorkingTreeCommitSha(sha: string): boolean {
-  return sha === WORKING_TREE_COMMIT_SHA;
-}
-
-function createWorkingTreeCommitInfo(): ReviewCommitInfo {
-  return {
-    sha: WORKING_TREE_COMMIT_SHA,
-    shortSha: WORKING_TREE_COMMIT_SHORT_SHA,
-    subject: WORKING_TREE_COMMIT_SUBJECT,
-    authorName: "",
-    authorDate: "",
-    kind: "working-tree",
-  };
+  return sha === WORKING_TREE_COMMIT.sha;
 }
 
 async function runReviewCommand(
@@ -698,9 +692,7 @@ export async function getReviewWindowData(
   const commits = reviewBase
     ? await listRangeCommits(pi, repoRoot, `${reviewBase.mergeBase}..HEAD`, 100)
     : [];
-  const workingTreeCommit = workingTreeStatus.hasReviewableChanges
-    ? [createWorkingTreeCommitInfo()]
-    : [];
+  const workingTreeCommit = workingTreeStatus.hasReviewableChanges ? [WORKING_TREE_COMMIT] : [];
   const fallbackCommits =
     repositoryHasHead &&
     branchFiles.length === 0 &&
