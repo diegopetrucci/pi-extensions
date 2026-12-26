@@ -17,8 +17,8 @@ function toPosix(filePath) {
   return filePath.split(path.sep).join("/");
 }
 
-const expectedNodeEngine = ">=22.19.0 <26 || >=26.15.1";
-const expectedCiNodeVersions = ["22.19.0", "24", "26.15.1"];
+const expectedNodeEngine = "^24.24.0 || >=26.15.1";
+const expectedCiNodeVersions = ["24.24.0", "26.15.1"];
 const documentedNonExecutableWorkspacePackages = new Set(["illustrations-to-explain-things"]);
 // Packages skipped by the executable-entry import. Must stay exactly the non-executable workspace set.
 const executableEntryImportExclusions = documentedNonExecutableWorkspacePackages;
@@ -177,7 +177,29 @@ test("root package uses the tracked strict tsconfig and the shared Node minimum"
   assert.ok(Array.isArray(tsconfig.exclude) && tsconfig.exclude.includes(".tickets"));
 });
 
-test("CI validates the minimum runtime, Node 24, and the patched Node 26 minimum", () => {
+test("the lockfile records the shared Node requirement for every local package", () => {
+  const { packages } = readJson("package-lock.json");
+  const workspaces = getWorkspacePackageDefs().map(({ manifestPath }) =>
+    path.posix.dirname(manifestPath),
+  );
+  for (const key of ["", ...workspaces]) {
+    assert.equal(packages[key]?.engines?.node, expectedNodeEngine, key || "root");
+  }
+});
+
+test("publish and badge workflows use the patched Node 24 version tested in CI", () => {
+  const [node24] = expectedCiNodeVersions;
+  for (const [file, count] of [
+    ["publish.yml", 2],
+    ["download-badge.yml", 1],
+  ]) {
+    const workflow = readText(`.github/workflows/${file}`);
+    const versions = Array.from(workflow.matchAll(/node-version: +(\S+)/g), (match) => match[1]);
+    assert.deepEqual(versions, Array(count).fill(node24), file);
+  }
+});
+
+test("CI validates the patched Node 24 and 26 minimums", () => {
   const workflow = readText(".github/workflows/ci.yml");
   const nodeVersionMatrix = workflow.match(
     /node-version:[ \t]*\r?\n((?:[ \t]+-[ \t]*[^\r\n]*(?:\r?\n|$))+)/u,
