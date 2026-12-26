@@ -1595,9 +1595,8 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 			]));
 		}
 	}
-	function renderDonut(ds) {
+	function renderDonut(ds, total) {
 		const cats = ds.stats.categories.filter(c => c.displayTokens > 0);
-		const total = cats.reduce((sum, c) => sum + c.displayTokens, 0) || 1;
 		let cursor = 0;
 		const stops = cats.map((c) => {
 			const start = cursor;
@@ -1618,9 +1617,8 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 			]));
 		}
 	}
-	function renderStack(ds) {
+	function renderStack(ds, total) {
 		const stack = $('stack'); stack.replaceChildren();
-		const total = ds.stats.categories.reduce((sum, c) => sum + c.displayTokens, 0) || 1;
 		for (const c of ds.stats.categories.filter(c => c.displayTokens > 0)) {
 			const span = el('span', { title: c.label + ': ' + fmt(c.displayTokens), style: 'width:' + Math.max(0.4, (c.displayTokens / total) * 100) + '%; background:' + c.color });
 			stack.append(span);
@@ -1712,8 +1710,9 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		$('dataset-current').classList.toggle('active', state.dataset === 'current');
 		$('dataset-full').classList.toggle('active', state.dataset === 'full');
 		renderCards(ds);
-		renderDonut(ds);
-		renderStack(ds);
+		const chartTotal = ds.stats.categories.reduce((sum,c) => sum + Math.max(0,c.displayTokens), 0) || 1;
+		renderDonut(ds, chartTotal);
+		renderStack(ds, chartTotal);
 		renderAggregate('top-tools', ds.stats.topTools, 'toolName');
 		renderAggregate('top-paths', ds.stats.topPaths, 'path');
 		renderAggregate('top-turns', ds.stats.topTurns, 'turn');
