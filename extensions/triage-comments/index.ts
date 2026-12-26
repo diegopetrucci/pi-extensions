@@ -34,6 +34,7 @@ import { Type } from "typebox";
 const MAX_COMMENTS = 50;
 const MAX_TURNS = 8;
 const MAX_RUN_MS = 8 * 60 * 1000;
+const FINAL_USAGE_WAIT_MS = 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const COLLAPSED_PREVIEW_LINES = 18;
 const GH_COMMAND_TIMEOUT_MS = 30_000;
@@ -1918,13 +1919,14 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
       let abortListenerAdded = false;
       let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
+      let collectingUsage = true;
 
       const emit = () => {
         onUpdate?.({ content: [{ type: "text", text: lastContent }], details });
       };
 
       const abortFromCaller = () => {
-        if (details.status !== "running") return;
+        if (details.status !== "running" || guard.signal.aborted) return;
         callerAborted = true;
         details.status = "aborted";
         details.endedAt = Date.now();
@@ -2002,8 +2004,8 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         turns.bind(created.session, guard.check);
         unsubscribe = session.subscribe((event) => {
           guard.onEvent(created.session, event.type);
-          addSessionEventUsage(usage, event);
-          if (details.status !== "running") return;
+          if (collectingUsage) addSessionEventUsage(usage, event);
+          if (details.status !== "running" || guard.signal.aborted) return;
           switch (event.type) {
             case "turn_end":
               details.turns = turns.used();
@@ -2029,10 +2031,13 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         });
 
         if (!callerAborted) {
-          await guard.prompt(created.session, () =>
-            created.session.prompt(buildUserPrompt(input, cwd), {
-              expandPromptTemplates: false,
-            }),
+          await guard.prompt(
+            created.session,
+            () =>
+              created.session.prompt(buildUserPrompt(input, cwd), {
+                expandPromptTemplates: false,
+              }),
+            FINAL_USAGE_WAIT_MS,
           );
         }
 
@@ -2075,6 +2080,9 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
+        // A still-pending prompt keeps its guard subscribed until deferred cleanup.
+        // Events after the bounded wait must not mutate the returned tool usage.
+        collectingUsage = false;
         if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
         await guard.cleanup(async () => {
           unsubscribe?.();
