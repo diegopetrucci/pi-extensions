@@ -1,3 +1,4 @@
+import { shouldNotify } from "./notification-eligibility.ts";
 /**
  * Pi Notify Extension
  *
@@ -326,8 +327,7 @@ async function playSound(
 export default function notifyExtension(pi: ExtensionAPI) {
   pi.on("agent_settled", async (_event, ctx) => {
     const config = loadConfig(ctx);
-    if (!config.enabled) return;
-    if (config.onlyWhenInteractive && !ctx.hasUI) return;
+    if (!shouldNotify(config, ctx.hasUI)) return;
 
     const tasks: Array<Promise<unknown>> = [];
 

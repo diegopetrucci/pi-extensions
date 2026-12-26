@@ -1,3 +1,4 @@
+import { shouldNotify } from "./notification-eligibility.ts";
 /**
  * Pi brrr Extension
  *
@@ -272,8 +273,7 @@ export default function brrrExtension(pi: ExtensionAPI) {
 
   pi.on("agent_settled", async (_event, ctx) => {
     const config = loadConfig(ctx);
-    if (!config.enabled) return;
-    if (config.onlyWhenInteractive && !ctx.hasUI) return;
+    if (!shouldNotify(config, ctx.hasUI)) return;
 
     const webhook = resolveWebhook(config.webhook);
     if (!webhook || !isBrrrWebhookUrl(webhook)) return;
