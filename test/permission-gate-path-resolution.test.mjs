@@ -495,6 +495,39 @@ async function decide(toolName, p, cwd, select) {
 }
 
 for (const toolName of ["write", "edit"]) {
+  test(`permission-gate: ${toolName} resolution errors cannot be approved`, async () => {
+    const cwd = path.resolve("project");
+    const local = pathToFileURL(cwd).href;
+    for (const raw of [
+      "file://notlocalhost/tmp/safe.txt",
+      "file://notlocalhost/.env",
+      "@file://notlocalhost/tmp/safe.txt",
+      `${local}/a%2Fb`,
+      `@${local}/a%2Fb`,
+      `${local}/bad%`,
+    ]) {
+      let prompts = 0;
+      const decision = await decide(toolName, raw, cwd, async () => {
+        prompts++;
+        return "Yes";
+      });
+      assert.equal(prompts, 0, raw);
+      assert.equal(decision?.block, true, raw);
+      assert.match(decision.reason, /path could not be resolved/);
+      assert.deepEqual(await decide(toolName, raw, cwd), decision);
+    }
+
+    const localhost = local.replace("file://", "file://localhost");
+    assert.equal(await decide(toolName, `${localhost}/safe.txt`, cwd), undefined);
+    let prompts = 0;
+    const approved = await decide(toolName, `${localhost}/%2Eenv`, cwd, async () => {
+      prompts++;
+      return "Yes";
+    });
+    assert.equal(prompts, 1);
+    assert.equal(approved, undefined);
+  });
+
   test(`permission-gate: ${toolName} shows the literal request and protected legacy spelling`, async () => {
     const cwd = path.resolve("project");
     for (const raw of ["@.env", "@.git/config", "@folder/.env"]) {

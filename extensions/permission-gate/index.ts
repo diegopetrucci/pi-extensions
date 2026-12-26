@@ -70,6 +70,12 @@ function checkPiResolvedPath(
   cwd: string,
 ): PiCheckResult {
   try {
+    // Windows accepts non-local file URLs as UNC paths. Check the URL even when
+    // only legacy Pi strips @. The URL parser normalizes localhost to an empty host.
+    const urlPath = rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
+    if (urlPath.startsWith("file://") && new URL(urlPath).hostname !== "")
+      return { status: "error" };
+
     const { strict, fallbacks } = toolPathCandidates(toolName, rawPath, cwd);
     const [asWritten, ...legacy] = strict;
     const isProtected = (candidate: string) => {
@@ -694,22 +700,26 @@ async function confirmLexicalOrResolvedPath(
   normalizedPath: NormalizedPath,
   ctx: ConfirmationContext & { cwd?: string },
 ): Promise<GuardDecision> {
-  const lexicalProtected = isProtectedPath(normalizedPath);
   const piResult = checkPiResolvedPath(toolName, normalizedPath.original, ctx.cwd ?? process.cwd());
-  let displayLabel = displayToolPath(normalizedPath.original);
   if (piResult.status === "error") {
-    if (!lexicalProtected) displayLabel += " (path could not be resolved)";
-  } else {
-    const { protectedTarget, protectedLegacy, protectedFallback } = piResult;
-    if (!lexicalProtected && !protectedTarget && !protectedLegacy && !protectedFallback)
-      return undefined;
-    if (!lexicalProtected && protectedTarget)
-      displayLabel += ` (resolves to ${displayToolPath(protectedTarget)})`;
-    if (protectedLegacy)
-      displayLabel += ` (legacy Pi resolves to ${displayToolPath(protectedLegacy)})`;
-    if (protectedFallback && !protectedTarget && !protectedLegacy)
-      displayLabel += ` (possible fallback: ${displayToolPath(protectedFallback)})`;
+    return {
+      block: true,
+      reason: `Protected path blocked (${toolName} path could not be resolved): ${displayToolPath(normalizedPath.original)}`,
+    };
   }
+
+  const lexicalProtected = isProtectedPath(normalizedPath);
+  const { protectedTarget, protectedLegacy, protectedFallback } = piResult;
+  if (!lexicalProtected && !protectedTarget && !protectedLegacy && !protectedFallback)
+    return undefined;
+
+  let displayLabel = displayToolPath(normalizedPath.original);
+  if (!lexicalProtected && protectedTarget)
+    displayLabel += ` (resolves to ${displayToolPath(protectedTarget)})`;
+  if (protectedLegacy)
+    displayLabel += ` (legacy Pi resolves to ${displayToolPath(protectedLegacy)})`;
+  if (protectedFallback && !protectedTarget && !protectedLegacy)
+    displayLabel += ` (possible fallback: ${displayToolPath(protectedFallback)})`;
   if (!ctx.hasUI || !ctx.ui) {
     return {
       block: true,
