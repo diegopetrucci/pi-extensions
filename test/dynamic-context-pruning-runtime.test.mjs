@@ -547,6 +547,30 @@ test("reusing the later ID cannot erase a legacy collision or verify an exact ma
   }
 });
 
+test("a restore wins when an older rejected dedupe later gains a valid match", async (t) => {
+  const branch = legacyCollision();
+  const s = await session(t, branch);
+  await s.pick();
+  await s.pick();
+  assert.deepEqual(writes(branch), ["decision", "decision", "restore"]);
+
+  branch.push(...entries(tool("z"), "more"));
+  for (const refresh of [() => {}, s.tree, s.reload]) {
+    await refresh();
+    assert.doesNotMatch((await s.context())[2].content[0].text, /pruned by/);
+    await s.prune();
+    assert.match(s.selections.at(-1)[0], /restored/);
+  }
+  assert.deepEqual(writes(branch), ["decision", "decision", "restore"]);
+
+  await s.pick();
+  await s.reload();
+  assert.match((await s.context())[2].content[0].text, /manual prune/);
+  assert.equal(branch.at(-1).data.strategyId, "manual");
+  await s.pick();
+  assert.doesNotMatch((await s.context())[2].content[0].text, /pruned by/);
+});
+
 test("malformed projected content skips unusable pairs without losing valid siblings or reviving omissions", async (t) => {
   const branch = entries([
     user(),

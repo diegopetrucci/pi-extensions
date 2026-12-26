@@ -1611,17 +1611,37 @@ function unverifiedDedupeIds(
   return unverified;
 }
 
+// A manual prune or restore owns its target even when an older, previously
+// ineligible automatic decision becomes applicable again on this branch.
+function manualTargetKeys(
+  decisions: PruneDecisionRecord[],
+  restoredKeys?: ReadonlySet<string>,
+): Set<string> {
+  const targets = new Set<string>();
+  for (const key of restoredKeys ?? []) {
+    // Both strategy IDs and tool call IDs can contain colons.
+    const kindSeparator = key.search(/:(?:tool_result_content|tool_call_input):/);
+    if (kindSeparator >= 0) targets.add(key.slice(kindSeparator + 1));
+  }
+  for (const decision of decisions) {
+    if (decision.source === "manual") targets.add(buildDecisionTargetKey(decision));
+  }
+  return targets;
+}
+
 function replayableDecisions(
   decisions: PruneDecisionRecord[],
   messages: MinimalMessage[],
   pairIndex: Map<string, ToolCallPairIndices>,
+  manualTargets: ReadonlySet<string>,
   suspectIds?: ReadonlySet<string>,
 ): PruneDecisionRecord[] {
-  if (!decisions.some(isAutomaticDedupe)) return decisions;
-  const unverified = unverifiedDedupeIds(messages, pairIndex, suspectIds);
-  return decisions.filter(
-    (d) => !isAutomaticDedupe(d) || !unverified.has(d.correlation.toolCallId),
+  const eligible = decisions.filter(
+    (d) => d.source === "manual" || !manualTargets.has(buildDecisionTargetKey(d)),
   );
+  if (!eligible.some(isAutomaticDedupe)) return eligible;
+  const unverified = unverifiedDedupeIds(messages, pairIndex, suspectIds);
+  return eligible.filter((d) => !isAutomaticDedupe(d) || !unverified.has(d.correlation.toolCallId));
 }
 
 /** Placeholder text for a duplicate tool result whose content was replaced. */
@@ -1999,7 +2019,7 @@ export interface PipelineInput {
   knownIdempotencyKeys: ReadonlySet<string>;
   /** Track accounting separately so an applied decision can repair a missing stats write. */
   knownStatsKeys?: ReadonlySet<string>;
-  /** A restore blocks fresh automatic prunes of the same kind and tool call across strategies. */
+  /** A restore blocks automatic prunes of the same kind and tool call across strategies. */
   restoredIdempotencyKeys?: ReadonlySet<string>;
   /** Omitted defaults to idle. The context handler passes the classified state. */
   agentState?: AgentState;
@@ -2062,10 +2082,15 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
   // content at its existing index, never insert/remove/reorder messages.
   const pairIndex = buildToolCallPairIndex(messages, new Set(input.ambiguousIds));
 
+  const claimedTargetKeys = manualTargetKeys(
+    input.persistedDecisions,
+    input.restoredIdempotencyKeys,
+  );
   const replay = replayableDecisions(
     input.persistedDecisions,
     messages,
     pairIndex,
+    claimedTargetKeys,
     input.suspectDedupeIds,
   );
 
@@ -2143,12 +2168,6 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
   const collapsedFreshAutomatic = Array.from(collapsedByTarget.values());
 
   // Exclude restored and already claimed targets before the gate counts their savings.
-  const claimedTargetKeys = new Set<string>();
-  for (const key of input.restoredIdempotencyKeys ?? []) {
-    // Both strategy IDs and tool call IDs can contain colons.
-    const kindSeparator = key.search(/:(?:tool_result_content|tool_call_input):/);
-    if (kindSeparator >= 0) claimedTargetKeys.add(key.slice(kindSeparator + 1));
-  }
   for (const decision of [...replay, ...freshManual]) {
     claimedTargetKeys.add(buildDecisionTargetKey(decision));
   }
@@ -2794,7 +2813,13 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
       const inventory = () => {
         const { messages, pairIndex } = sessionTargets(ctx);
         const activeByToolCallId = buildActiveResultDecisionMap(
-          replayableDecisions(persistedDecisions, messages, pairIndex, suspectDedupeIds),
+          replayableDecisions(
+            persistedDecisions,
+            messages,
+            pairIndex,
+            manualTargetKeys(persistedDecisions, restoredIdempotencyKeys),
+            suspectDedupeIds,
+          ),
         );
         const restoredToolCallIds = new Set(
           Array.from(lastDecisionByKey.values())
