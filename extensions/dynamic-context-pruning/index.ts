@@ -1349,7 +1349,11 @@ export function parseStatsRecord(data: unknown): PruneStatsRecord | undefined {
   const raw = data as Record<string, unknown>;
   if (typeof raw.idempotencyKey !== "string" || !raw.idempotencyKey) return undefined;
   if (typeof raw.strategyId !== "string") return undefined;
-  if (typeof raw.tokensRemoved !== "number" || !Number.isFinite(raw.tokensRemoved))
+  if (
+    typeof raw.tokensRemoved !== "number" ||
+    !Number.isFinite(raw.tokensRemoved) ||
+    raw.tokensRemoved < 0
+  )
     return undefined;
   if (typeof raw.appliedAt !== "string") return undefined;
   return {
@@ -1380,7 +1384,9 @@ export function foldStatsRecord(
   stats: CumulativePruneStats,
   record: PruneStatsRecord,
 ): CumulativePruneStats {
-  const existing = stats.byStrategy[record.strategyId] ?? { tokensRemoved: 0, pruneCount: 0 };
+  const existing = Object.hasOwn(stats.byStrategy, record.strategyId)
+    ? stats.byStrategy[record.strategyId]
+    : { tokensRemoved: 0, pruneCount: 0 };
   return {
     totalTokensRemoved: stats.totalTokensRemoved + record.tokensRemoved,
     totalPruneCount: stats.totalPruneCount + 1,

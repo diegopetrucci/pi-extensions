@@ -560,3 +560,28 @@ test("malformed blocks cannot abort live accounting or introduce a bogus dedupe 
   await s.prune();
   assert.ok(s.selections[0].some((o) => o.includes("different")));
 });
+
+test("stats replay accepts own strategy labels and skips invalid savings before claiming a key", async (t) => {
+  const branch = [];
+  const labels = ["constructor", "toString", "__proto__", "hasOwnProperty", "custom"];
+  for (const [i, strategyId] of labels.entries()) {
+    for (const tokensRemoved of [-50, NaN, Infinity, -Infinity, i, 99]) {
+      branch.push(
+        custom("stats", { idempotencyKey: "key-" + i, strategyId, tokensRemoved, appliedAt: "t" }),
+      );
+    }
+  }
+  const s = await session(t, branch);
+  for (const refresh of [s.tree, s.reload]) {
+    await refresh();
+    const report = await s.stats();
+    assert.match(report, /Total tokens saved: 10 across 5 prune/);
+    const { stats, seenKeys } = dcp.rebuildStatsStateFromEntries(branch);
+    assert.equal(seenKeys.size, labels.length);
+    for (const [i, label] of labels.entries()) {
+      assert.equal(Object.hasOwn(stats.byStrategy, label), true);
+      assert.deepEqual(stats.byStrategy[label], { tokensRemoved: i, pruneCount: 1 });
+      assert.ok(report.includes(label + ": " + i + " tok saved across 1 prune"));
+    }
+  }
+});
