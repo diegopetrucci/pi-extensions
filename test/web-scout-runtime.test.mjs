@@ -316,3 +316,22 @@ test("Exa selects the matching JSON-RPC response and rejects missing or invalid 
     await assert.rejects(request(sse(malformed)), /Exa.*response/);
   }
 });
+
+test("Exa limits floor and clamp explicit numbers and default only when absent", async () => {
+  const { createWebScoutCustomTools } = (await loadRuntime()).__test__;
+  const fetchImpl = mockFetch(() => okResponse("ok"));
+  const [search, fetchUrl] = createWebScoutCustomTools({ fetchImpl, env: {} });
+  for (const [requested, results, chars] of [
+    [undefined, 5, 6000],
+    [-1, 1, 1],
+    [0, 1, 1],
+    [0.9, 1, 1],
+    [2.5, 2, 2],
+    [99999, 10, 12000],
+  ]) {
+    await search.execute("id", { query: "q", numResults: requested });
+    assert.equal(fetchImpl.calls.at(-1).body.params.arguments.numResults, results);
+    await fetchUrl.execute("id", { url: "https://example.test", maxCharacters: requested });
+    assert.equal(fetchImpl.calls.at(-1).body.params.arguments.maxCharacters, chars);
+  }
+});

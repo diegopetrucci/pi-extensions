@@ -253,6 +253,11 @@ function assertHttpUrl(value: unknown): string {
   return url.toString();
 }
 
+function boundedLimit(value: number | undefined, fallback: number, max: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(1, Math.floor(value)));
+}
+
 const WebSearchParams = Type.Object({
   query: Type.String({
     description: "Natural language description of the ideal page, not just keywords.",
@@ -304,8 +309,7 @@ function createWebScoutCustomTools(
       const query = String(params.query ?? "").trim();
       if (!query) throw new ExaError("web_search requires a non-empty query.");
       const objective = String(params.objective ?? "").trim() || query;
-      const requested = typeof params.numResults === "number" ? params.numResults : 5;
-      const numResults = Math.min(MAX_SEARCH_RESULTS, Math.max(1, Math.floor(requested) || 5));
+      const numResults = boundedLimit(params.numResults, 5, MAX_SEARCH_RESULTS);
       return run(
         "web_search_exa",
         {
@@ -325,11 +329,10 @@ function createWebScoutCustomTools(
     parameters: FetchUrlParams,
     async execute(_id, params, signal) {
       const url = assertHttpUrl(params.url);
-      const requested =
-        typeof params.maxCharacters === "number" ? params.maxCharacters : DEFAULT_FETCH_CHARACTERS;
-      const maxCharacters = Math.min(
+      const maxCharacters = boundedLimit(
+        params.maxCharacters,
+        DEFAULT_FETCH_CHARACTERS,
         MAX_FETCH_CHARACTERS,
-        Math.max(1, Math.floor(requested) || DEFAULT_FETCH_CHARACTERS),
       );
       return run("web_fetch_exa", { urls: [url], maxCharacters }, signal);
     },
