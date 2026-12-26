@@ -43,6 +43,49 @@ test("parseDecisionRecord round-trips a valid record and rejects malformed paylo
   assert.equal(parseDecisionRecord({ ...decision, correlation: { type: "bogus" } }), undefined);
 });
 
+test("decision identity must agree with the strategy, target kind and full call ID", () => {
+  const decision = proposalToDecisionRecord({
+    strategyId: "dedupe",
+    toolCallId: "read:1",
+    kind: "tool_result_content",
+    reason: "duplicate",
+  });
+  assert.equal(decision.idempotencyKey, "dedupe:tool_result_content:read:1");
+  for (const change of [
+    { strategyId: "manual" },
+    { kind: "tool_call_input" },
+    { correlation: { type: "toolCallId", toolCallId: "read:2" } },
+    { idempotencyKey: "unrelated" },
+  ]) {
+    assert.equal(parseDecisionRecord({ ...decision, ...change }), undefined);
+  }
+});
+
+test("a mismatched replay cannot undo a restore of an older decision without source", () => {
+  const legacy = {
+    idempotencyKey: "dedupe:tool_result_content:read:1",
+    strategyId: "dedupe",
+    kind: "tool_result_content",
+    correlation: { type: "toolCallId", toolCallId: "read:1" },
+    createdAt: "2026-01-01T00:00:00.000Z",
+    reason: "duplicate",
+  };
+  const state = resolvePruneTombstoneState([
+    customEntry(legacy),
+    {
+      type: "custom",
+      customType: "dynamic-context-pruning:restore",
+      data: dcp.buildRestoreRecord(legacy.idempotencyKey),
+    },
+    customEntry({ ...legacy, correlation: { type: "toolCallId", toolCallId: "other" } }),
+  ]);
+  assert.equal(state.activeDecisions.length, 0);
+  assert.ok(state.restoredKeys.has(legacy.idempotencyKey));
+  const saved = state.lastDecisionByKey.get(legacy.idempotencyKey);
+  assert.equal(saved.source, "auto");
+  assert.equal(saved.correlation.toolCallId, "read:1");
+});
+
 test("resolvePruneTombstoneState reconstructs active decisions from custom entries on a branch", () => {
   const decisionA = proposalToDecisionRecord({
     strategyId: "s",

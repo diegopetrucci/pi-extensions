@@ -1,6 +1,14 @@
+import {
+  type ThinkingLevel,
+  type ThinkingLevelMap,
+  type ModelAttemptDetails,
+  applyModelAttemptDetails,
+  resolveThinkingWithNote,
+} from "./subagent-thinking.ts";
 import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
+import { formatToolHistory, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -22,15 +30,10 @@ import { Type } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
-const MAX_TOOL_CALLS_TO_KEEP = 80;
 const MAX_TURNS = 8;
 const MAX_RUN_MS = 8 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const DEFAULT_THINKING_LEVEL = "medium";
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-
-type ThinkingLevel = (typeof THINKING_LEVELS)[number];
-type ThinkingLevelMap = Partial<Record<ThinkingLevel, unknown | null>>;
 
 // Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
 async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
@@ -79,20 +82,15 @@ type ToolCall = {
 
 type RunStatus = "running" | "done" | "error" | "aborted";
 
-type RunDetails = {
+type RunDetails = ModelAttemptDetails & {
   status: RunStatus;
   cwd: string;
   turns: number;
+  toolCallCount: number;
   toolCalls: ToolCall[];
   startedAt: number;
   endedAt?: number;
   error?: string;
-  modelRef?: string;
-  modelName?: string;
-  requestedThinkingLevel?: ThinkingLevel;
-  effectiveThinkingLevel?: ThinkingLevel;
-  thinkingLevelClamped?: boolean;
-  thinkingLevelNote?: string;
 };
 
 type PiModel = {
@@ -117,77 +115,8 @@ function getModelRuntimeOption(ctx: {
   return modelRuntime ? { modelRuntime } : {};
 }
 
-// Keep these local so the extension stays compatible with older pi peer installs that do not export clamp helpers.
-function isThinkingLevelSupported(model: PiModel, level: ThinkingLevel): boolean {
-  if (!model.reasoning) return level === "off";
-
-  const map = model.thinkingLevelMap;
-  if (level === "xhigh" || level === "max") {
-    return !!map && Object.prototype.hasOwnProperty.call(map, level) && map[level] != null;
-  }
-  return map?.[level] !== null;
-}
-
-function clampThinkingLevel(model: PiModel, requested: ThinkingLevel): ThinkingLevel {
-  if (isThinkingLevelSupported(model, requested)) return requested;
-
-  const requestedIndex = THINKING_LEVELS.indexOf(requested);
-  for (let index = requestedIndex + 1; index < THINKING_LEVELS.length; index += 1) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-  for (let index = requestedIndex - 1; index >= 0; index -= 1) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-
-  return "off";
-}
-
-function resolveThinkingLevel(
-  model: PiModel | undefined,
-  requestedThinkingLevel: ThinkingLevel | undefined,
-): {
-  requested: ThinkingLevel;
-  effective: ThinkingLevel;
-  clamped: boolean;
-  note: string;
-} {
-  const requested = requestedThinkingLevel ?? (model?.reasoning ? DEFAULT_THINKING_LEVEL : "off");
-  const effective = model ? clampThinkingLevel(model, requested) : requested;
-  const clamped = effective !== requested;
-  if (clamped) {
-    return {
-      requested,
-      effective,
-      clamped,
-      note: `requested ${requested}; clamped to ${effective}`,
-    };
-  }
-  if (requestedThinkingLevel) {
-    return { requested, effective, clamped, note: `requested ${requested}` };
-  }
-  return {
-    requested,
-    effective,
-    clamped,
-    note: model?.reasoning
-      ? `defaulted to ${effective}`
-      : `defaulted to off for non-reasoning model`,
-  };
-}
-
-function applyModelAttemptDetails(
-  details: RunDetails,
-  model: PiModel,
-  thinking: ReturnType<typeof resolveThinkingLevel>,
-): void {
-  details.modelRef = `${model.provider}/${model.id}`;
-  details.modelName = model.name;
-  details.requestedThinkingLevel = thinking.requested;
-  details.effectiveThinkingLevel = thinking.effective;
-  details.thinkingLevelClamped = thinking.clamped || undefined;
-  details.thinkingLevelNote = thinking.note;
+function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
+  return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
 }
 
 function createEmptyUsage(): Usage {
@@ -395,14 +324,13 @@ function formatDuration(ms: number): string {
 
 function appendRunDetails(report: string, details: RunDetails): string {
   const trimmed = report.trim();
-  const toolSummary =
-    details.toolCalls.length > 0 ? details.toolCalls.map(formatToolCall).join("; ") : "none";
+  const toolSummary = formatToolHistory(details, formatToolCall);
   const duration = formatDuration((details.endedAt ?? Date.now()) - details.startedAt);
   const modelSummary = details.modelRef ? `model ${details.modelRef}` : "model unknown";
   const thinkingSummary = details.effectiveThinkingLevel
     ? `thinking ${details.effectiveThinkingLevel}${details.thinkingLevelNote ? ` (${details.thinkingLevelNote})` : ""}`
     : "thinking unknown";
-  const suffix = `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${details.toolCalls.length} tool call(s); duration ${duration}; cwd ${details.cwd}; tools ${toolSummary}.`;
+  const suffix = `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${totalToolCalls(details)} tool call(s); duration ${duration}; cwd ${details.cwd}; ${toolSummary}.`;
   if (!trimmed)
     return `# Repository scout report\n\n## Open questions\n- No report was produced: the isolated repo_scout session returned no assistant text.${suffix}`;
   return `${trimmed}${suffix}`;
@@ -461,6 +389,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         status: "running",
         cwd,
         turns: 0,
+        toolCallCount: 0,
         toolCalls: [],
         startedAt: Date.now(),
       };
@@ -562,13 +491,10 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
               emit();
               break;
             case "tool_execution_start":
-              details.toolCalls.push({
+              recordToolCall(details, {
                 name: event.toolName,
                 args: event.args,
               });
-              if (details.toolCalls.length > MAX_TOOL_CALLS_TO_KEEP) {
-                details.toolCalls.splice(0, details.toolCalls.length - MAX_TOOL_CALLS_TO_KEEP);
-              }
               emit();
               break;
             case "message_update":

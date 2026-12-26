@@ -1,0 +1,153 @@
+// Generated copy of shared/model-selection/model-ranking.ts.
+// Edit the canonical source, then run `npm run sync:shared`.
+// Do not edit this package-local copy directly.
+import type { ModelPattern, ProviderPreferences } from "./model-preferences.ts";
+
+type Candidate = {
+  provider: string;
+  id: string;
+  name?: string;
+  reasoning?: boolean;
+  maxTokens?: number;
+  contextWindow?: number;
+};
+
+type VersionSeparators = "dots" | "dots-dashes-underscores";
+export type ModelPreferences = {
+  providers: ProviderPreferences;
+  frontier?: readonly ModelPattern[];
+  versionSeparators: VersionSeparators;
+};
+
+function parseVersionScore(text: string, separators: VersionSeparators): number {
+  const pattern = separators === "dots" ? /\d+(?:\.\d+){0,2}/g : /\d+(?:[._-]\d+)*/g;
+  let best = 0;
+  for (const match of text.match(pattern) ?? []) {
+    const [major = "0", minor = "0", patch = "0"] = match.split(/[._-]/);
+    const score = Number(major) * 1_000_000 + Number(minor) * 1_000 + Number(patch);
+    if (score > best) best = score;
+  }
+  return best;
+}
+
+function rankModel(model: Candidate, separators: VersionSeparators): number {
+  const text = `${model.id} ${model.name ?? ""}`.toLowerCase();
+  const has = (regex: RegExp): boolean => regex.test(text);
+  let score = 0;
+
+  if (model.reasoning) score += 10_000_000;
+  score += parseVersionScore(text, separators) * 1_000;
+  score += Math.min(model.maxTokens ?? 0, 200_000);
+  score += Math.floor(Math.min(model.contextWindow ?? 0, 1_000_000) / 100);
+
+  if (has(/\bopus\b/)) score += 350_000;
+  if (has(/\bpro\b/)) score += 180_000;
+  if (has(/\bmax\b/)) score += 60_000;
+  if (has(/\bultra\b/)) score += 150_000;
+  if (has(/\bsonnet\b/)) score += 120_000;
+  if (has(/\bcodex\b|\bcoder\b|\bcode\b/)) score += 40_000;
+  if (has(/\breasoning\b|\bthink(?:ing)?\b/)) score += 60_000;
+
+  if (has(/\bhaiku\b/)) score -= 420_000;
+  if (has(/\bmini\b/)) score -= 520_000;
+  if (has(/\bnano\b/)) score -= 700_000;
+  if (has(/\bflash\b/)) score -= 520_000;
+  if (has(/\bspark\b/)) score -= 650_000;
+  if (has(/\blite\b|\bsmall\b|\bfast\b|\binstant\b/)) score -= 300_000;
+
+  return score;
+}
+
+function preferenceMatcher(pattern: ModelPattern) {
+  if (typeof pattern === "string") {
+    const needle = pattern.toLowerCase();
+    return (entry: { text: string }) => entry.text.includes(needle);
+  }
+  const suffix = pattern.idSuffix.toLowerCase();
+  return (entry: { id: string }) => entry.id.endsWith(suffix);
+}
+
+function selectPreferred<M extends Candidate>(
+  candidates: M[],
+  preferences: ModelPreferences,
+  provider?: string,
+): M | undefined {
+  const key = provider?.toLowerCase();
+  const lists = key
+    ? [Object.hasOwn(preferences.providers, key) ? preferences.providers[key] : []]
+    : preferences.frontier
+      ? [preferences.frontier, ...Object.values(preferences.providers)]
+      : [];
+  const entries = candidates.map((model) => ({
+    model,
+    id: model.id.toLowerCase(),
+    text: `${model.id} ${model.name ?? ""}`.toLowerCase(),
+  }));
+  for (const patterns of lists) {
+    for (const pattern of patterns) {
+      const match = entries.find(preferenceMatcher(pattern));
+      if (match) return match.model;
+    }
+  }
+  return undefined;
+}
+
+// Only the first preference match jumps ahead. Remaining candidates keep their score order.
+export function orderModels<M extends Candidate>(
+  candidates: M[],
+  preferences: ModelPreferences,
+  provider?: string,
+) {
+  const preferred = selectPreferred(candidates, preferences, provider);
+  const { versionSeparators } = preferences;
+  const sorted = candidates
+    .map((model) => ({ model, score: rankModel(model, versionSeparators) }))
+    .sort((a, b) => b.score - a.score)
+    .map(({ model }) => model);
+  const orderedModels = preferred
+    ? [preferred, ...sorted.filter((model) => model !== preferred)]
+    : sorted;
+  return { preferred, orderedModels };
+}
+
+function modelText(model: Candidate): string {
+  return `${model.provider} ${model.id} ${model.name ?? ""}`.toLowerCase();
+}
+
+function isAnthropicFamily(model: Candidate): boolean {
+  return /\b(anthropic|claude|opus|sonnet|haiku|fable)\b/.test(modelText(model));
+}
+
+function isOpenAiFamily(model: Candidate): boolean {
+  return /\b(openai|codex|chatgpt|gpt[-_. ]?\d|o[1345](?:\b|-|_))\b/.test(modelText(model));
+}
+
+// Contrarian uses the first nonempty group. Code Reviewer also tries later groups on failure.
+export function reviewCandidateGroups<M extends Candidate>(available: M[], current?: M) {
+  const provider = current?.provider;
+  const oppositeFamily =
+    current && isAnthropicFamily(current)
+      ? isOpenAiFamily
+      : current && isOpenAiFamily(current)
+        ? isAnthropicFamily
+        : () => false;
+  const same = provider ? available.filter((m) => m.provider === provider) : [];
+  const other = provider ? available.filter((m) => m.provider !== provider) : [];
+  const otherFamily = (provider ? other : available).filter(oppositeFamily);
+  const sameProviderOtherFamily = same.filter(oppositeFamily);
+  const reasoning = (model: M) => model.reasoning;
+
+  const groups = [
+    { kind: "otherProviderFamilyReasoning", models: otherFamily.filter(reasoning) },
+    { kind: "otherProviderFamily", models: otherFamily },
+    { kind: "otherProviderReasoning", models: other.filter(reasoning) },
+    { kind: "otherProvider", models: other },
+    { kind: "sameProviderOtherFamilyReasoning", models: sameProviderOtherFamily.filter(reasoning) },
+    { kind: "sameProviderOtherFamily", models: sameProviderOtherFamily },
+    { kind: "sameProviderReasoning", models: same.filter(reasoning), provider },
+    { kind: "sameProvider", models: same, provider },
+    { kind: "allReasoning", models: available.filter(reasoning) },
+    { kind: "all", models: available },
+  ] as const;
+  return groups.filter((group) => group.models.length > 0);
+}

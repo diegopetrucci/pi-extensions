@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
+import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -30,7 +31,6 @@ import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 const MAX_COMMENTS = 50;
-const MAX_TOOL_CALLS_TO_KEEP = 80;
 const MAX_TURNS = 8;
 const MAX_RUN_MS = 8 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
@@ -116,6 +116,7 @@ type TriageDetails = {
   cwd: string;
   commentCount: number;
   turns: number;
+  toolCallCount: number;
   toolCalls: ToolCall[];
   startedAt: number;
   endedAt?: number;
@@ -1884,6 +1885,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         cwd,
         commentCount: input.comments.length,
         turns: 0,
+        toolCallCount: 0,
         toolCalls: [],
         startedAt: Date.now(),
       };
@@ -1979,14 +1981,11 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
               emit();
               break;
             case "tool_execution_start":
-              details.toolCalls.push({
+              recordToolCall(details, {
                 id: event.toolCallId,
                 name: event.toolName,
                 args: event.args,
               });
-              if (details.toolCalls.length > MAX_TOOL_CALLS_TO_KEEP) {
-                details.toolCalls.splice(0, details.toolCalls.length - MAX_TOOL_CALLS_TO_KEEP);
-              }
               emit();
               break;
             case "tool_execution_end": {
@@ -2096,7 +2095,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
               : theme.fg("warning", "⏳");
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("triage_comments "))}${theme.fg(
         "dim",
-        `${details.commentCount} comments • ${details.turns} turns • ${details.toolCalls.length} tools`,
+        `${details.commentCount} comments • ${details.turns} turns • ${totalToolCalls(details)} tools`,
       )}`;
       const cwdLine = `${theme.fg("muted", "checkout: ")}${theme.fg("toolOutput", details.cwd)}`;
       const answer =
@@ -2109,11 +2108,15 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         const callIcon = call.isError ? theme.fg("error", "✗") : theme.fg("dim", "→");
         return `${callIcon} ${theme.fg("toolOutput", formatToolCall(call))}`;
       });
+      const toolLabel =
+        totalToolCalls(details) > details.toolCalls.length
+          ? "Recent read-only checks:"
+          : "Read-only checks:";
       if (!expanded && details.toolCalls.length > 6) toolLines.unshift(theme.fg("muted", "…"));
 
       if (status === "running") {
         const parts = [header, cwdLine];
-        if (toolLines.length) parts.push("", theme.fg("muted", "Read-only checks:"), ...toolLines);
+        if (toolLines.length) parts.push("", theme.fg("muted", toolLabel), ...toolLines);
         parts.push("", theme.fg("muted", "Triaging comments…"));
         return new Text(parts.join("\n"), 0, 0);
       }
@@ -2123,7 +2126,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         const previewLines = lines.slice(0, COLLAPSED_PREVIEW_LINES);
         const parts = [header, cwdLine, "", theme.fg("toolOutput", previewLines.join("\n"))];
         if (lines.length > previewLines.length) parts.push(formatExpandHint(theme, context));
-        if (toolLines.length) parts.push("", theme.fg("muted", "Read-only checks:"), ...toolLines);
+        if (toolLines.length) parts.push("", theme.fg("muted", toolLabel), ...toolLines);
         return new Text(parts.join("\n"), 0, 0);
       }
 
@@ -2132,9 +2135,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
       container.addChild(new Text(cwdLine, 0, 0));
       if (toolLines.length) {
         container.addChild(new Spacer(1));
-        container.addChild(
-          new Text([theme.fg("muted", "Read-only checks:"), ...toolLines].join("\n"), 0, 0),
-        );
+        container.addChild(new Text([theme.fg("muted", toolLabel), ...toolLines].join("\n"), 0, 0));
       }
       container.addChild(new Spacer(1));
       container.addChild(new Markdown(answer, 0, 0, getMarkdownTheme()));

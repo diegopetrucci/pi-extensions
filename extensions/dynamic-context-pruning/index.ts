@@ -749,7 +749,9 @@ function buildTargetKey(kind: PruneTargetKind, toolCallId: string): string {
   return `${kind}:${toolCallId}`;
 }
 
-export function buildIdempotencyKey(proposal: ProposedPrune): string {
+export function buildIdempotencyKey(
+  proposal: Pick<ProposedPrune, "strategyId" | "kind" | "toolCallId">,
+): string {
   return `${proposal.strategyId}:${buildTargetKey(proposal.kind, proposal.toolCallId)}`;
 }
 
@@ -790,6 +792,14 @@ export function parseDecisionRecord(data: unknown): PruneDecisionRecord | undefi
     correlation = { type: "toolCallId", toolCallId: rawCorrelation.toolCallId };
   }
   if (!correlation) return undefined;
+
+  // Restore entries refer to the original key. Never silently retarget a saved decision.
+  const key = buildIdempotencyKey({
+    strategyId: raw.strategyId,
+    kind: raw.kind,
+    toolCallId: correlation.toolCallId,
+  });
+  if (raw.idempotencyKey !== key) return undefined;
 
   return {
     idempotencyKey: raw.idempotencyKey,

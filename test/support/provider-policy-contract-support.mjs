@@ -108,32 +108,6 @@ export function extractConst(relativeFilePath, constName) {
 }
 
 export const PROVIDER_POLICY_CONTRACT = {
-  catalogParity: {
-    providerPreferenceConstants: [
-      {
-        label: "oracle-provider-preferences",
-        source: { file: "extensions/oracle/index.ts", constName: "PROVIDER_MODEL_PREFERENCES" },
-        parity: [
-          { file: "extensions/contrarian/index.ts", constName: "PROVIDER_MODEL_PREFERENCES" },
-        ],
-      },
-    ],
-    frontierPreferenceConstants: [
-      {
-        label: "cross-provider-frontier-preferences",
-        source: {
-          file: "extensions/contrarian/index.ts",
-          constName: "CONTRARIAN_MODEL_PREFERENCES",
-        },
-        parity: [
-          {
-            file: "extensions/code-reviewer/index.ts",
-            constName: "CODE_REVIEWER_MODEL_PREFERENCES",
-          },
-        ],
-      },
-    ],
-  },
   orderingAndFallbackCases: [
     {
       role: "oracle",

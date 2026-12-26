@@ -6,8 +6,61 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 export const REPO_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
 
+const RANKED_MODEL_ROLES = ["code-reviewer", "contrarian", "oracle"];
+const SDK_ROLES = [
+  "agent-workflow-audit",
+  "code-reviewer",
+  "developer",
+  "diff-summarizer",
+  "librarian",
+  "repo-scout",
+  "test-runner",
+  "triage-comments",
+  "web-scout",
+];
+
 // Keep this allowlist explicit: only these package-local copies are generated.
 export const SYNC_PAIRS = Object.freeze([
+  ...RANKED_MODEL_ROLES.map((role) =>
+    Object.freeze({
+      source: "shared/model-selection/model-ranking.ts",
+      destination: `extensions/${role}/model-ranking.ts`,
+    }),
+  ),
+  ...RANKED_MODEL_ROLES.map((role) =>
+    Object.freeze({
+      source: "shared/model-selection/model-preferences.ts",
+      destination: `extensions/${role}/model-preferences.ts`,
+    }),
+  ),
+  ...[...RANKED_MODEL_ROLES, "librarian"].map((role) =>
+    Object.freeze({
+      source: "shared/model-selection/model-scope.ts",
+      destination: `extensions/${role}/model-scope.ts`,
+    }),
+  ),
+  ...[
+    "code-reviewer",
+    "contrarian",
+    "developer",
+    "diff-summarizer",
+    "librarian",
+    "oracle",
+    "repo-scout",
+    "test-runner",
+    "web-scout",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-thinking/subagent-thinking.ts",
+      destination: `extensions/${role}/subagent-thinking.ts`,
+    }),
+  ),
+  ...SDK_ROLES.map((role) =>
+    Object.freeze({
+      source: "shared/subagent-tool-calls/subagent-tool-calls.ts",
+      destination: `extensions/${role}/subagent-tool-calls.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/footer/git-status.ts",
     destination: "extensions/git-footer/git-status.ts",
@@ -128,17 +181,7 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/windows-report-open/windows-report-open.ts",
     destination: "extensions/token-report/windows-report-open.ts",
   }),
-  ...[
-    "agent-workflow-audit",
-    "code-reviewer",
-    "developer",
-    "diff-summarizer",
-    "librarian",
-    "repo-scout",
-    "test-runner",
-    "triage-comments",
-    "web-scout",
-  ].map((role) =>
+  ...SDK_ROLES.map((role) =>
     Object.freeze({
       source: "shared/subagent-answer/subagent-answer.ts",
       destination: `extensions/${role}/subagent-answer.ts`,

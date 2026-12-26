@@ -211,3 +211,29 @@ test("git branch guard uses a strict read-only flag allowlist", async (t) => {
     assert.equal(await call(command), undefined, command);
   }
 });
+
+test("the run summary counts all 81 tool starts and lists only the most recent 80", async () => {
+  const { recordToolCall } = await import("../extensions/repo-scout/subagent-tool-calls.ts");
+  const { appendRunDetails } = (await loadRuntime()).__test__;
+  const details = {
+    status: "done",
+    cwd: "/repo",
+    turns: 2,
+    toolCallCount: 0,
+    toolCalls: [],
+    startedAt: 0,
+    endedAt: 1500,
+    modelRef: "p/m",
+    effectiveThinkingLevel: "medium",
+  };
+  for (let i = 0; i < 81; i++) {
+    recordToolCall(details, { name: "read", args: { path: "file-" + i } });
+  }
+  assert.equal(details.toolCallCount, 81);
+  assert.equal(details.toolCalls.length, 80);
+  const summary = appendRunDetails("ok", details);
+  assert.match(summary, /81 tool call/);
+  assert.match(summary, /recent tools/);
+  assert.doesNotMatch(summary, /file-0/);
+  assert.match(summary, /file-80/);
+});

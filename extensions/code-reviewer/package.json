@@ -17,6 +17,11 @@
   },
   "files": [
     "index.ts",
+    "model-ranking.ts",
+    "model-preferences.ts",
+    "model-scope.ts",
+    "subagent-thinking.ts",
+    "subagent-tool-calls.ts",
     "checkout-path-guard.ts",
     "subagent-mcp.ts",
     "pi-tool-paths.ts",

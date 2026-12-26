@@ -1,6 +1,26 @@
+import {
+  type ModelSelectionContext as SelectionContext,
+  hasModelScope,
+  getAutoSelectableModels,
+} from "./model-scope.ts";
+import {
+  PROVIDER_MODEL_PREFERENCES,
+  FRONTIER_PREFERENCES,
+  type ModelPattern,
+} from "./model-preferences.ts";
+import { type ModelPreferences, orderModels, reviewCandidateGroups } from "./model-ranking.ts";
+import {
+  type ThinkingLevel,
+  type ThinkingLevelMap,
+  type ModelAttemptDetails,
+  applyModelAttemptDetails,
+  resolveThinkingWithNote,
+  normalizeThinkingLevel,
+} from "./subagent-thinking.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
+import { formatToolHistory, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -22,545 +42,274 @@ import { Type } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
-const MAX_TOOL_CALLS_TO_KEEP = 80;
 const MAX_TURNS = 8;
 const MAX_RUN_MS = 8 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const DEFAULT_THINKING_LEVEL = "high";
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-type ThinkingLevel = (typeof THINKING_LEVELS)[number];
-type ThinkingLevelMap = Partial<Record<ThinkingLevel, unknown | null>>;
-const CODE_REVIEWER_MODEL_PREFERENCES = [
-  "openai/gpt-6.3-astra ",
-  "openai/gpt-6.2-astra ",
-  "openai/gpt-6-astra ",
-  "global.openai.gpt-6.3-astra ",
-  "global.openai.gpt-6.2-astra ",
-  "global.openai.gpt-6-astra ",
-  "us.openai.gpt-6.3-astra ",
-  "us.openai.gpt-6.2-astra ",
-  "us.openai.gpt-6-astra ",
-  "openai.gpt-6.3-astra ",
-  "openai.gpt-6.2-astra ",
-  "openai.gpt-6-astra ",
-  "gpt-6.3-astra ",
-  "gpt-6.2-astra ",
-  "gpt-6-astra ",
-  "gpt-6-astra",
-  "openai/gpt-6.2-sol ",
-  "openai/gpt-6.1-sol ",
-  "global.openai.gpt-6.2-sol ",
-  "global.openai.gpt-6.1-sol ",
-  "us.openai.gpt-6.2-sol ",
-  "us.openai.gpt-6.1-sol ",
-  "openai.gpt-6.2-sol ",
-  "openai.gpt-6.1-sol ",
-  "gpt-6.2-sol ",
-  "gpt-6.1-sol ",
-  "openai/gpt-6-sol ",
-  "gpt-6-sol ",
-  "gpt-6-sol",
-  "gpt-5.6-sol",
-  "gpt-6.1-terra ",
-  "gpt-5.6-terra",
-  "openai/gpt-6-luna ",
-  "gpt-6-luna ",
-  "gpt-6-luna",
-  "gpt-5.6-luna",
-  "gpt-5.5",
-  "anthropic/claude-opus-5.6 ",
-  "global.anthropic.claude-opus-5-6 ",
-  "us.anthropic.claude-opus-5-6 ",
-  "claude-opus-5.6 ",
-  "claude-opus-5-6 ",
-  "anthropic/claude-opus-5.5 ",
-  "global.anthropic.claude-opus-5-5 ",
-  "au.anthropic.claude-opus-5-5 ",
-  "eu.anthropic.claude-opus-5-5 ",
-  "jp.anthropic.claude-opus-5-5 ",
-  "us.anthropic.claude-opus-5-5 ",
-  "anthropic.claude-opus-5-5 ",
-  "claude-opus-5.5 ",
-  "claude-opus-5-5 ",
-  "claude-opus-5-5",
-  "claude-opus-5.5",
-  "claude-opus-5",
-  "claude-opus-4-8",
-  "claude-opus-4.8",
-  "anthropic/claude-sonnet-5.6 ",
-  "global.anthropic.claude-sonnet-5-6 ",
-  "us.anthropic.claude-sonnet-5-6 ",
-  "claude-sonnet-5.6 ",
-  "claude-sonnet-5-6 ",
-  "claude-sonnet-5-5",
-  "claude-sonnet-5.5",
-  "claude-sonnet-5",
-  "claude-sonnet-4-6",
-  "claude-sonnet-4.6",
-  "claude-sonnet-4-5",
-  "claude-sonnet-4.5",
-  "claude-sonnet-4",
-  "x-ai/grok-4.7 ",
-  "spacexai/grok-4.7 ",
-  "grok-4.7 ",
-  "grok-4.7",
-  "grok-4.6",
-  "grok-4.5",
-  "gemini-4-argon ",
-  "gemini-3.5-flash",
-];
 const AZURE_MODEL_PREFERENCES = [
-  "gpt-6.3-astra ",
-  "gpt-6.2-astra ",
-  "gpt-6-astra ",
+  { idSuffix: "gpt-6.3-astra" },
+  { idSuffix: "gpt-6.2-astra" },
+  { idSuffix: "gpt-6-astra" },
   "gpt-6-astra",
-  "gpt-6.2-sol ",
-  "gpt-6.1-sol ",
-  "gpt-6-sol ",
+  { idSuffix: "gpt-6.2-sol" },
+  { idSuffix: "gpt-6.1-sol" },
+  { idSuffix: "gpt-6-sol" },
   "gpt-6-sol",
   "gpt-5.6-sol",
-  "gpt-6.1-terra ",
+  { idSuffix: "gpt-6.1-terra" },
   "gpt-5.6-terra",
-  "gpt-6-luna ",
+  { idSuffix: "gpt-6-luna" },
   "gpt-6-luna",
   "gpt-5.6-luna",
   "gpt-5.5-pro",
   "gpt-5.5",
   "gpt-5.4-pro",
   "gpt-5.4",
-  "gpt-5.3-codex ",
+  { idSuffix: "gpt-5.3-codex" },
   "gpt-5.2-pro",
   "gpt-5.2",
   "gpt-5.1",
   "gpt-5.4-mini",
 ];
 
-const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
+// Code Reviewer tries these providers first during cross-provider fallback.
+// The two unchanged lists here also have a different position in that order.
+const reviewerProviders: Record<string, readonly ModelPattern[]> = {
   "amazon-bedrock": [
-    "global.anthropic.claude-opus-5-6 ",
-    "us.anthropic.claude-opus-5-6 ",
-    "global.anthropic.claude-opus-5-5 ",
-    "au.anthropic.claude-opus-5-5 ",
-    "eu.anthropic.claude-opus-5-5 ",
-    "jp.anthropic.claude-opus-5-5 ",
-    "us.anthropic.claude-opus-5-5 ",
-    "anthropic.claude-opus-5-5 ",
+    { idSuffix: "global.anthropic.claude-opus-5-6" },
+    { idSuffix: "us.anthropic.claude-opus-5-6" },
+    { idSuffix: "global.anthropic.claude-opus-5-5" },
+    { idSuffix: "au.anthropic.claude-opus-5-5" },
+    { idSuffix: "eu.anthropic.claude-opus-5-5" },
+    { idSuffix: "jp.anthropic.claude-opus-5-5" },
+    { idSuffix: "us.anthropic.claude-opus-5-5" },
+    { idSuffix: "anthropic.claude-opus-5-5" },
     "claude-opus-5-5",
     "claude-opus-5",
     "claude-fable-5-2",
     "claude-fable-5-1",
     "claude-fable-5",
     "claude-opus-4-8",
-    "global.openai.gpt-6.3-astra ",
-    "global.openai.gpt-6.2-astra ",
-    "global.openai.gpt-6-astra ",
-    "us.openai.gpt-6.3-astra ",
-    "us.openai.gpt-6.2-astra ",
-    "us.openai.gpt-6-astra ",
-    "openai.gpt-6.3-astra ",
-    "openai.gpt-6.2-astra ",
-    "openai.gpt-6-astra ",
+    { idSuffix: "global.openai.gpt-6.3-astra" },
+    { idSuffix: "global.openai.gpt-6.2-astra" },
+    { idSuffix: "global.openai.gpt-6-astra" },
+    { idSuffix: "us.openai.gpt-6.3-astra" },
+    { idSuffix: "us.openai.gpt-6.2-astra" },
+    { idSuffix: "us.openai.gpt-6-astra" },
+    { idSuffix: "openai.gpt-6.3-astra" },
+    { idSuffix: "openai.gpt-6.2-astra" },
+    { idSuffix: "openai.gpt-6-astra" },
     "gpt-6-astra",
-    "global.anthropic.claude-sonnet-5-6 ",
-    "us.anthropic.claude-sonnet-5-6 ",
-    "claude-sonnet-5-6 ",
+    { idSuffix: "global.anthropic.claude-sonnet-5-6" },
+    { idSuffix: "us.anthropic.claude-sonnet-5-6" },
+    { idSuffix: "claude-sonnet-5-6" },
     "claude-sonnet-5-5",
     "claude-sonnet-5",
     "claude-sonnet-4-6",
     "claude-sonnet-4-5",
   ],
   anthropic: [
-    "claude-opus-5-6 ",
-    "claude-opus-5-5 ",
+    { idSuffix: "claude-opus-5-6" },
+    { idSuffix: "claude-opus-5-5" },
     "claude-opus-5-5",
     "claude-opus-5",
-    "claude-fable-5-2 ",
-    "claude-fable-5-1 ",
+    { idSuffix: "claude-fable-5-2" },
+    { idSuffix: "claude-fable-5-1" },
     "claude-fable-5",
     "claude-opus-4-8",
-    "claude-sonnet-5-6 ",
-    "claude-sonnet-5-5 ",
+    { idSuffix: "claude-sonnet-5-6" },
+    { idSuffix: "claude-sonnet-5-5" },
     "claude-sonnet-5",
     "claude-sonnet-4-6",
   ],
   azure: AZURE_MODEL_PREFERENCES,
-  // Legacy alias for Pi 1.0.0–1.0.2 hosts (renamed to `azure` in Pi 1.0.3).
+  // Pi 1.0.0–1.0.2 used the older provider key.
   "azure-openai-responses": AZURE_MODEL_PREFERENCES,
   "cloudflare-ai-gateway": [
-    "claude-fable-5-1 ",
+    { idSuffix: "claude-fable-5-1" },
     "claude-fable-5",
     "claude-opus-5",
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
+    { idSuffix: "gpt-6.3-astra" },
+    { idSuffix: "gpt-6.2-astra" },
+    { idSuffix: "gpt-6-astra" },
     "gpt-6-astra",
-    "gpt-6.2-sol ",
-    "gpt-6.1-sol ",
-    "gpt-6-sol ",
+    { idSuffix: "gpt-6.2-sol" },
+    { idSuffix: "gpt-6.1-sol" },
+    { idSuffix: "gpt-6-sol" },
     "gpt-6-sol",
     "gpt-5.6-sol",
-    "gpt-6.1-terra ",
+    { idSuffix: "gpt-6.1-terra" },
     "gpt-5.6-terra",
-    "gpt-6-luna ",
+    { idSuffix: "gpt-6-luna" },
     "gpt-6-luna",
     "gpt-5.6-luna",
     "gpt-5.5",
     "gpt-5.4",
   ],
   "github-copilot": [
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
+    { idSuffix: "gpt-6.3-astra" },
+    { idSuffix: "gpt-6.2-astra" },
+    { idSuffix: "gpt-6-astra" },
     "gpt-6-astra",
-    "gpt-6.2-sol ",
-    "gpt-6.1-sol ",
-    "gpt-6-sol ",
+    { idSuffix: "gpt-6.2-sol" },
+    { idSuffix: "gpt-6.1-sol" },
+    { idSuffix: "gpt-6-sol" },
     "gpt-6-sol",
     "gpt-5.6-sol",
-    "gpt-6.1-terra ",
-    "gpt-6-luna ",
+    { idSuffix: "gpt-6.1-terra" },
+    { idSuffix: "gpt-6-luna" },
     "gpt-6-luna",
     "gpt-5.6-luna",
-    "claude-opus-5.6 ",
-    "claude-opus-5.5 ",
+    { idSuffix: "claude-opus-5.6" },
+    { idSuffix: "claude-opus-5.5" },
     "claude-opus-5.5",
     "claude-opus-5",
     "gpt-5.4",
-    "gpt-5.3-codex ",
-    "grok-4.7 ",
+    { idSuffix: "gpt-5.3-codex" },
+    { idSuffix: "grok-4.7" },
     "grok-4.7",
     "grok-4.5",
   ],
   opencode: [
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
+    { idSuffix: "gpt-6.3-astra" },
+    { idSuffix: "gpt-6.2-astra" },
+    { idSuffix: "gpt-6-astra" },
     "gpt-6-astra",
-    "gpt-6.2-sol ",
-    "gpt-6.1-sol ",
-    "gpt-6-sol ",
+    { idSuffix: "gpt-6.2-sol" },
+    { idSuffix: "gpt-6.1-sol" },
+    { idSuffix: "gpt-6-sol" },
     "gpt-6-sol",
     "gpt-5.6-sol",
     "gpt-5.6-terra",
-    "gpt-6-luna ",
+    { idSuffix: "gpt-6-luna" },
     "gpt-6-luna",
     "gpt-5.6-luna",
     "gpt-5.5-pro",
     "gpt-5.5",
-    "claude-opus-5-6 ",
-    "claude-opus-5-5 ",
+    { idSuffix: "claude-opus-5-6" },
+    { idSuffix: "claude-opus-5-5" },
     "claude-opus-5-5",
     "claude-opus-5",
     "gpt-5.4-pro",
     "gpt-5.4",
-    "gpt-5.3-codex ",
+    { idSuffix: "gpt-5.3-codex" },
   ],
-  "opencode-go": [
-    "gemini-4-argon ",
-    "gpt-6-luna ",
-    "gpt-6-luna",
-    "gpt-5.6-luna",
-    "deepseek-v4-pro",
-    "glm-5.4 ",
-    "glm-5.3 ",
-    "qwen4-max ",
-    "qwen3.8-max ",
-    "qwen3.7-plus",
-    "mimo-v2.6-pro",
-    "minimax-m4",
-    "minimax-m3",
-    "kimi-k3.1-pro ",
-    "kimi-k3",
-    "grok-4.7 ",
-    "grok-4.7",
-  ],
+  "opencode-go": PROVIDER_MODEL_PREFERENCES["opencode-go"],
   openrouter: [
-    "openai/gpt-6.3-astra ",
-    "openai/gpt-6.2-astra ",
-    "openai/gpt-6-astra ",
+    { idSuffix: "openai/gpt-6.3-astra" },
+    { idSuffix: "openai/gpt-6.2-astra" },
+    { idSuffix: "openai/gpt-6-astra" },
     "openai/gpt-6-astra",
-    "openai/gpt-6.2-sol ",
-    "openai/gpt-6.1-sol ",
-    "openai/gpt-6-sol ",
+    { idSuffix: "openai/gpt-6.2-sol" },
+    { idSuffix: "openai/gpt-6.1-sol" },
+    { idSuffix: "openai/gpt-6-sol" },
     "openai/gpt-6-sol",
     "openai/gpt-5.6-sol-pro",
     "openai/gpt-5.6-sol",
-    "openai/gpt-6.1-terra-pro ",
-    "openai/gpt-6.1-terra ",
+    { idSuffix: "openai/gpt-6.1-terra-pro" },
+    { idSuffix: "openai/gpt-6.1-terra" },
     "openai/gpt-5.6-terra-pro",
     "openai/gpt-5.6-terra",
-    "openai/gpt-6-luna ",
+    { idSuffix: "openai/gpt-6-luna" },
     "openai/gpt-6-luna",
     "openai/gpt-5.6-luna-pro",
     "openai/gpt-5.6-luna",
     "openai/gpt-5.5-pro",
     "openai/gpt-5.5",
-    "anthropic/claude-opus-5.6 ",
-    "anthropic/claude-opus-5.5 ",
+    { idSuffix: "anthropic/claude-opus-5.6" },
+    { idSuffix: "anthropic/claude-opus-5.5" },
     "anthropic/claude-opus-5.5",
     "anthropic/claude-opus-5",
-    "x-ai/grok-4.7 ",
+    { idSuffix: "x-ai/grok-4.7" },
     "x-ai/grok-4.7",
     "x-ai/grok-4.6",
     "x-ai/grok-4.5",
   ],
   radius: [
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
+    { idSuffix: "gpt-6.3-astra" },
+    { idSuffix: "gpt-6.2-astra" },
+    { idSuffix: "gpt-6-astra" },
     "gpt-6-astra",
-    "gpt-6-sol ",
+    { idSuffix: "gpt-6-sol" },
     "gpt-6-sol",
     "gpt-5.6-sol",
-    "gpt-6.1-terra ",
+    { idSuffix: "gpt-6.1-terra" },
     "gpt-5.6-terra",
-    "gpt-6-luna ",
+    { idSuffix: "gpt-6-luna" },
     "gpt-6-luna",
     "gpt-5.6-luna",
-    "claude-opus-5-6 ",
-    "claude-opus-5-5 ",
+    { idSuffix: "claude-opus-5-6" },
+    { idSuffix: "claude-opus-5-5" },
     "claude-opus-5-5",
     "claude-opus-5",
-    "gemini-4-carbon ",
+    { idSuffix: "gemini-4-carbon" },
   ],
   openai: [
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
+    { idSuffix: "gpt-6.3-astra" },
+    { idSuffix: "gpt-6.2-astra" },
+    { idSuffix: "gpt-6-astra" },
     "gpt-6-astra",
-    "gpt-6.2-sol ",
-    "gpt-6.1-sol ",
-    "gpt-6-sol ",
+    { idSuffix: "gpt-6.2-sol" },
+    { idSuffix: "gpt-6.1-sol" },
+    { idSuffix: "gpt-6-sol" },
     "gpt-6-sol",
     "gpt-5.6-sol",
-    "gpt-6.1-terra ",
+    { idSuffix: "gpt-6.1-terra" },
     "gpt-5.6-terra",
-    "gpt-6-luna ",
+    { idSuffix: "gpt-6-luna" },
     "gpt-6-luna",
     "gpt-5.6-luna",
     "gpt-5.5",
     "gpt-4.1",
   ],
-  "openai-codex": [
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
-    "gpt-6-astra",
-    "gpt-6.2-sol ",
-    "gpt-6.1-sol ",
-    "gpt-6-sol ",
-    "gpt-6-sol",
-    "gpt-5.6-sol",
-    "gpt-6.1-terra ",
-    "gpt-5.6-terra",
-    "gpt-6-luna ",
-    "gpt-6-luna",
-    "gpt-5.6-luna",
-  ],
-  xai: ["grok-4.7 ", "grok-4.7", "grok-4.6", "grok-4.5"],
+  "openai-codex": PROVIDER_MODEL_PREFERENCES["openai-codex"],
+  xai: [{ idSuffix: "grok-4.7" }, "grok-4.7", "grok-4.6", "grok-4.5"],
   "vercel-ai-gateway": [
-    "anthropic/claude-opus-5.6 ",
-    "anthropic/claude-opus-5.5 ",
+    { idSuffix: "anthropic/claude-opus-5.6" },
+    { idSuffix: "anthropic/claude-opus-5.5" },
     "anthropic/claude-opus-5.5",
     "anthropic/claude-opus-5",
-    "anthropic/claude-fable-5.2 ",
-    "anthropic/claude-fable-5.1 ",
+    { idSuffix: "anthropic/claude-fable-5.2" },
+    { idSuffix: "anthropic/claude-fable-5.1" },
     "anthropic/claude-fable-5",
     "anthropic/claude-opus-4.8",
     "anthropic/claude-opus-4.7",
     "anthropic/claude-opus-4.6",
-    "anthropic/claude-sonnet-5.6 ",
-    "anthropic/claude-sonnet-5.5 ",
+    { idSuffix: "anthropic/claude-sonnet-5.6" },
+    { idSuffix: "anthropic/claude-sonnet-5.5" },
     "anthropic/claude-sonnet-5",
-    "openai/gpt-6.3-astra ",
-    "openai/gpt-6.2-astra ",
-    "openai/gpt-6-astra ",
+    { idSuffix: "openai/gpt-6.3-astra" },
+    { idSuffix: "openai/gpt-6.2-astra" },
+    { idSuffix: "openai/gpt-6-astra" },
     "openai/gpt-6-astra",
-    "openai/gpt-6.2-sol ",
-    "openai/gpt-6.1-sol ",
-    "openai/gpt-6-sol ",
+    { idSuffix: "openai/gpt-6.2-sol" },
+    { idSuffix: "openai/gpt-6.1-sol" },
+    { idSuffix: "openai/gpt-6-sol" },
     "openai/gpt-6-sol",
     "openai/gpt-5.6-sol",
-    "openai/gpt-6.1-terra ",
+    { idSuffix: "openai/gpt-6.1-terra" },
     "openai/gpt-5.6-terra",
-    "openai/gpt-6-luna ",
+    { idSuffix: "openai/gpt-6-luna" },
     "openai/gpt-6-luna",
     "openai/gpt-5.6-luna",
     "openai/gpt-5.5",
-    "spacexai/grok-4.7 ",
+    { idSuffix: "spacexai/grok-4.7" },
     "spacexai/grok-4.7",
     "spacexai/grok-4.6",
     "xai/grok-4.5",
-    "google/gemini-4-argon ",
-    "google/gemini-3.5-flash ",
+    { idSuffix: "google/gemini-4-argon" },
+    { idSuffix: "google/gemini-3.5-flash" },
   ],
-  "ant-ling": ["Ling-3.1-flash ", "Ling-3.2-flash ", "Ling-3.0-flash "],
-  baseten: [
-    "moonshotai/Kimi-K3.1-Pro",
-    "moonshotai/Kimi-K3",
-    "zai-org/GLM-5.4 ",
-    "zai-org/GLM-5.3 ",
-    "deepseek-ai/DeepSeek-V4-Pro-0813",
-    "deepseek-ai/DeepSeek-V4-Pro",
-    "zai-org/GLM-5.2 ",
-  ],
-  cerebras: ["gpt-oss-120b", "qwen-3.8-27b"],
-  "cloudflare-workers-ai": [
-    "@cf/zai-org/glm-5.3 ",
-    "@cf/openai/gpt-oss-120b",
-    "@cf/qwen/qwen3.8-27b",
-    "@cf/zai-org/glm-4.7-flash",
-  ],
-  deepseek: ["deepseek-v4-pro", "deepseek-flash"],
-  fireworks: [
-    "accounts/fireworks/models/kimi-k3p1-pro",
-    "accounts/fireworks/models/kimi-k3",
-    "accounts/fireworks/routers/kimi-k3-fast",
-    "accounts/fireworks/models/minimax-m3",
-  ],
-  google: [
-    "gemini-4-argon ",
-    "gemini-3.1-pro-preview-customtools",
-    "gemini-3.1-pro-preview",
-    "gemini-3.8-flash ",
-    "gemini-3.7-flash ",
-    "gemini-3.6-flash ",
-    "gemini-3.5-flash ",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash ",
-    "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite",
-  ],
-  "google-vertex": [
-    "gemini-4-argon ",
-    "gemini-3.1-pro-preview-customtools",
-    "gemini-3.1-pro-preview",
-    "gemini-3.8-flash ",
-    "gemini-3.7-flash ",
-    "gemini-3.6-flash ",
-    "gemini-3.5-flash ",
-    "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite",
-  ],
-  groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
-  huggingface: [
-    "moonshotai/Kimi-K3",
-    "zai-org/GLM-5.3-Flash",
-    "deepseek-ai/DeepSeek-V4-Pro-0813",
-    "deepseek-ai/DeepSeek-V4-Pro",
-    "moonshotai/Kimi-K2.6",
-    "MiniMaxAI/MiniMax-M2.7",
-    "Qwen/Qwen3.5-397B-A17B",
-    "moonshotai/Kimi-K2.5",
-    "deepseek-ai/DeepSeek-V3.2",
-    "MiniMaxAI/MiniMax-M2.5",
-    "Qwen/Qwen3-Coder-Next",
-  ],
-  "kimi-coding": [
-    "k3.1-pro ",
-    "k3.1-pro-highspeed",
-    "k3",
-    "kimi-for-coding ",
-    "kimi-for-coding-highspeed",
-  ],
-  meta: ["muse-spark-1.3 ", "muse-spark-1.2 ", "muse-spark-1.1"],
-  minimax: ["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
-  "minimax-cn": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
-  mistral: [
-    "mistral-large-4 ",
-    "mistral-medium-2604",
-    "mistral-medium-latest",
-    "magistral-medium-latest",
-    "mistral-large-latest",
-    "mistral-small-2603",
-    "zai-glm-5-4",
-  ],
-  "qwen-token-plan": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-plus",
-    "deepseek-v4-pro",
-    "glm-5.4 ",
-    "glm-5.3 ",
-    "glm-5.2",
-    "kimi-k3.1-pro ",
-    "kimi-k2.7-code ",
-    "deepseek-v4.1-flash",
-  ],
-  "qwen-token-plan-cn": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-plus",
-    "deepseek-v4-pro",
-    "glm-5.4 ",
-    "glm-5.3 ",
-    "glm-5.2",
-    "kimi-k3.1-pro ",
-    "kimi-k2.7-code ",
-    "deepseek-v4.1-flash",
-  ],
-  "qwen-token-plan-individual": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-flash",
-    "deepseek-v4-pro",
-    "glm-5.3 ",
-    "glm-5.2",
-    "deepseek-v4.1-flash",
-    "deepseek-v4-flash-0731",
-  ],
-  "qwen-token-plan-individual-cn": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-flash",
-    "deepseek-v4-pro",
-    "glm-5.3 ",
-    "glm-5.2",
-    "deepseek-v4.1-flash",
-    "deepseek-v4-flash-0731",
-  ],
-  together: [
-    "moonshotai/Kimi-K3.1-Pro",
-    "moonshotai/Kimi-K3",
-    "zai-org/GLM-5.3 ",
-    "zai-org/GLM-5.3-Flash",
-    "zai-org/GLM-5.2",
-    "MiniMaxAI/MiniMax-M3",
-  ],
-  typesafe: [],
-  "google-ai-ultra": [],
-  xiaomi: ["mimo-v2.6-pro-ultraspeed", "mimo-v2.6-pro", "mimo-v2.6-flash"],
-  "xiaomi-token-plan-ams": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
-  "xiaomi-token-plan-cn": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
-  "xiaomi-token-plan-sgp": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
-  nvidia: ["nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"],
-  zai: ["glm-5.4 ", "glm-5.3 "],
-  "zai-coding-cn": ["glm-5.4 ", "glm-5.3 ", "glm-5.3-flash"],
-  moonshotai: [
-    "kimi-k3.1-pro ",
-    "kimi-k3.1-pro-highspeed",
-    "kimi-k3",
-    "kimi-k2.7-code ",
-    "kimi-k2.7-code-highspeed",
-    "kimi-k2.6",
-  ],
-  "moonshotai-cn": [
-    "kimi-k3.1-pro ",
-    "kimi-k3.1-pro-highspeed",
-    "kimi-k3",
-    "kimi-k2.7-code ",
-    "kimi-k2.7-code-highspeed",
-    "kimi-k2.6",
-  ],
+};
+for (const [provider, patterns] of Object.entries(PROVIDER_MODEL_PREFERENCES)) {
+  reviewerProviders[provider] ??= patterns;
+}
+
+const modelPreferences: ModelPreferences = {
+  providers: reviewerProviders,
+  frontier: FRONTIER_PREFERENCES,
+  versionSeparators: "dots-dashes-underscores",
 };
 
 // Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
@@ -613,21 +362,16 @@ type ToolCall = {
 
 type ReviewStatus = "running" | "done" | "error" | "aborted";
 
-type ReviewDetails = {
+type ReviewDetails = ModelAttemptDetails & {
   status: ReviewStatus;
   cwd: string;
   task: string;
   turns: number;
+  toolCallCount: number;
   toolCalls: ToolCall[];
   startedAt: number;
   endedAt?: number;
   error?: string;
-  modelRef?: string;
-  modelName?: string;
-  requestedThinkingLevel?: ThinkingLevel;
-  effectiveThinkingLevel?: ThinkingLevel;
-  thinkingLevelClamped?: boolean;
-  thinkingLevelNote?: string;
 };
 
 type PiModel = {
@@ -640,30 +384,7 @@ type PiModel = {
   thinkingLevelMap?: ThinkingLevelMap;
 };
 
-type ModelRegistryContext = {
-  model?: PiModel;
-  modelRegistry: { getAvailable(): PiModel[] | Promise<PiModel[]> };
-  scopedModels?: ReadonlyArray<{ model: PiModel; thinkingLevel?: ThinkingLevel }>;
-};
-
-function modelKey(model: PiModel): string {
-  return `${model.provider}/${model.id}`.toLowerCase();
-}
-
-function hasModelScope(ctx: ModelRegistryContext): boolean {
-  return Array.isArray(ctx.scopedModels) && ctx.scopedModels.length > 0;
-}
-
-function isModelInScope(ctx: ModelRegistryContext, model: PiModel): boolean {
-  if (!hasModelScope(ctx)) return true;
-  const key = modelKey(model);
-  return ctx.scopedModels!.some((entry) => modelKey(entry.model) === key);
-}
-
-async function getAutoSelectableModels(ctx: ModelRegistryContext): Promise<PiModel[]> {
-  const available = await ctx.modelRegistry.getAvailable();
-  return hasModelScope(ctx) ? available.filter((model) => isModelInScope(ctx, model)) : available;
-}
+type ModelRegistryContext = SelectionContext<PiModel>;
 
 type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
 type CreateAgentSessionModel = CreateAgentSessionOptions["model"];
@@ -685,132 +406,6 @@ function isModelAvailabilityError(message: string | undefined): boolean {
   return MODEL_AVAILABILITY_ERROR_PATTERN.test(message);
 }
 
-function parseVersionScore(text: string): number {
-  const matches = text.match(/\d+(?:[._-]\d+)*/g) ?? [];
-  let best = 0;
-  for (const rawMatch of matches) {
-    const match = rawMatch.replace(/[_-]/g, ".");
-    const [major = "0", minor = "0", patch = "0"] = match.split(".");
-    const score = Number(major) * 1_000_000 + Number(minor) * 1_000 + Number(patch);
-    if (score > best) best = score;
-  }
-  return best;
-}
-
-function rankModel(model: PiModel): number {
-  const text = `${model.id} ${model.name ?? ""}`.toLowerCase();
-  const has = (regex: RegExp): boolean => regex.test(text);
-  let score = 0;
-
-  if (model.reasoning) score += 10_000_000;
-  score += parseVersionScore(text) * 1_000;
-  score += Math.min(model.maxTokens ?? 0, 200_000);
-  score += Math.floor(Math.min(model.contextWindow ?? 0, 1_000_000) / 100);
-
-  if (has(/\bopus\b/)) score += 350_000;
-  if (has(/\bpro\b/)) score += 180_000;
-  if (has(/\bmax\b/)) score += 60_000;
-  if (has(/\bultra\b/)) score += 150_000;
-  if (has(/\bsonnet\b/)) score += 120_000;
-  if (has(/\bcodex\b|\bcoder\b|\bcode\b/)) score += 40_000;
-  if (has(/\breasoning\b|\bthink(?:ing)?\b/)) score += 60_000;
-
-  if (has(/\bhaiku\b/)) score -= 420_000;
-  if (has(/\bmini\b/)) score -= 520_000;
-  if (has(/\bnano\b/)) score -= 700_000;
-  if (has(/\bflash\b/)) score -= 520_000;
-  if (has(/\bspark\b/)) score -= 650_000;
-  if (has(/\blite\b|\bsmall\b|\bfast\b|\binstant\b/)) score -= 300_000;
-
-  return score;
-}
-
-function modelText(model: PiModel): string {
-  return `${model.provider} ${model.id} ${model.name ?? ""}`.toLowerCase();
-}
-
-function isAnthropicFamily(model: PiModel): boolean {
-  return /\b(anthropic|claude|opus|sonnet|haiku|fable)\b/.test(modelText(model));
-}
-
-function isOpenAiFamily(model: PiModel): boolean {
-  return /\b(openai|codex|chatgpt|gpt[-_. ]?\d|o[1345](?:\b|-|_))\b/.test(modelText(model));
-}
-
-function getProviderPreferenceList(provider: string | undefined): string[] | undefined {
-  if (!provider) return undefined;
-  return PROVIDER_MODEL_PREFERENCES[provider.toLowerCase()];
-}
-
-function matchesPreferencePattern(haystack: string, pattern: string): boolean {
-  const needle = pattern.toLowerCase();
-  if (!needle.endsWith(" ")) return haystack.includes(needle);
-  const separator = haystack.indexOf(" ");
-  const id = separator === -1 ? haystack : haystack.slice(0, separator);
-  return `${id} `.includes(needle);
-}
-
-function selectPreferredModel(
-  models: PiModel[],
-  provider: string | undefined,
-): PiModel | undefined {
-  const preferences = getProviderPreferenceList(provider);
-  if (!preferences || preferences.length === 0) return undefined;
-  const lowered = models.map((model) => ({
-    model,
-    haystack: `${model.id} ${model.name ?? ""}`.toLowerCase(),
-  }));
-  for (const pattern of preferences) {
-    const match = lowered.find((entry) => matchesPreferencePattern(entry.haystack, pattern));
-    if (match) return match.model;
-  }
-  return undefined;
-}
-
-function selectPreferredAcrossProviders(models: PiModel[]): PiModel | undefined {
-  const lowered = models.map((model) => ({
-    model,
-    haystack: `${model.id} ${model.name ?? ""}`.toLowerCase(),
-  }));
-  for (const pattern of CODE_REVIEWER_MODEL_PREFERENCES) {
-    const match = lowered.find((entry) => matchesPreferencePattern(entry.haystack, pattern));
-    if (match) return match.model;
-  }
-  for (const preferences of Object.values(PROVIDER_MODEL_PREFERENCES)) {
-    for (const pattern of preferences) {
-      const match = lowered.find((entry) => matchesPreferencePattern(entry.haystack, pattern));
-      if (match) return match.model;
-    }
-  }
-  return undefined;
-}
-
-function orderPreferredModels(candidates: PiModel[], providerForPreferences?: string): PiModel[] {
-  const sorted = [...candidates].sort((a, b) => rankModel(b) - rankModel(a));
-  const preferred = providerForPreferences
-    ? selectPreferredModel(candidates, providerForPreferences)
-    : selectPreferredAcrossProviders(candidates);
-  return preferred ? [preferred, ...sorted.filter((model) => model !== preferred)] : sorted;
-}
-
-function getModelKey(model: PiModel): string {
-  return `${model.provider}::${model.id}`;
-}
-
-function appendOrderedCandidates(
-  ordered: PiModel[],
-  seen: Set<string>,
-  candidates: PiModel[],
-  providerForPreferences?: string,
-): void {
-  for (const model of orderPreferredModels(candidates, providerForPreferences)) {
-    const key = getModelKey(model);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    ordered.push(model);
-  }
-}
-
 async function selectCodeReviewerModel(
   ctx: ModelRegistryContext,
 ): Promise<{ ok: true; selection: PiModel; ordered: PiModel[] } | { ok: false; error: string }> {
@@ -824,123 +419,27 @@ async function selectCodeReviewerModel(
     };
   }
 
-  const currentModel = ctx.model;
-  const currentProvider = currentModel?.provider;
-  const sameProvider = currentProvider
-    ? available.filter((model) => model.provider === currentProvider)
-    : [];
-  const sameProviderReasoning = sameProvider.filter((model) => model.reasoning);
-  const allReasoning = available.filter((model) => model.reasoning);
-  const oppositeFamily = currentModel
-    ? isAnthropicFamily(currentModel)
-      ? available.filter(isOpenAiFamily)
-      : isOpenAiFamily(currentModel)
-        ? available.filter(isAnthropicFamily)
-        : []
-    : [];
-  const oppositeProvider = currentProvider
-    ? available.filter((model) => model.provider !== currentProvider)
-    : [];
-  const oppositeProviderFamily = currentProvider
-    ? oppositeFamily.filter((model) => model.provider !== currentProvider)
-    : oppositeFamily;
-  const sameProviderOppositeFamily = currentProvider
-    ? oppositeFamily.filter((model) => model.provider === currentProvider)
-    : [];
-  const oppositeProviderFamilyReasoning = oppositeProviderFamily.filter((model) => model.reasoning);
-  const sameProviderOppositeFamilyReasoning = sameProviderOppositeFamily.filter(
-    (model) => model.reasoning,
-  );
-  const oppositeProviderReasoning = oppositeProvider.filter((model) => model.reasoning);
-
   const ordered: PiModel[] = [];
   const seen = new Set<string>();
-  appendOrderedCandidates(ordered, seen, oppositeProviderFamilyReasoning);
-  appendOrderedCandidates(ordered, seen, oppositeProviderFamily);
-  appendOrderedCandidates(ordered, seen, oppositeProviderReasoning);
-  appendOrderedCandidates(ordered, seen, oppositeProvider);
-  appendOrderedCandidates(ordered, seen, sameProviderOppositeFamilyReasoning);
-  appendOrderedCandidates(ordered, seen, sameProviderOppositeFamily);
-  appendOrderedCandidates(ordered, seen, sameProviderReasoning, currentProvider);
-  appendOrderedCandidates(ordered, seen, sameProvider, currentProvider);
-  appendOrderedCandidates(ordered, seen, allReasoning);
-  appendOrderedCandidates(ordered, seen, available);
+  for (const group of reviewCandidateGroups(available, ctx.model)) {
+    const { orderedModels } = orderModels(
+      group.models,
+      modelPreferences,
+      "provider" in group ? group.provider : undefined,
+    );
+    for (const model of orderedModels) {
+      const key = `${model.provider}::${model.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ordered.push(model);
+    }
+  }
 
   return { ok: true, selection: ordered[0], ordered };
 }
 
-function normalizeThinkingLevel(value: unknown): ThinkingLevel | undefined {
-  return typeof value === "string" && THINKING_LEVELS.includes(value as ThinkingLevel)
-    ? (value as ThinkingLevel)
-    : undefined;
-}
-
-// Keep these local so the extension stays compatible with older pi peer installs that do not export clamp helpers.
-function isThinkingLevelSupported(model: PiModel, level: ThinkingLevel): boolean {
-  if (!model.reasoning) return level === "off";
-
-  const map = model.thinkingLevelMap;
-  if (level === "xhigh" || level === "max") {
-    return !!map && Object.prototype.hasOwnProperty.call(map, level) && map[level] != null;
-  }
-  return map?.[level] !== null;
-}
-
-function clampThinkingLevel(model: PiModel, requested: ThinkingLevel): ThinkingLevel {
-  if (isThinkingLevelSupported(model, requested)) return requested;
-
-  const requestedIndex = THINKING_LEVELS.indexOf(requested);
-  for (let index = requestedIndex + 1; index < THINKING_LEVELS.length; index += 1) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-  for (let index = requestedIndex - 1; index >= 0; index -= 1) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-
-  return "off";
-}
-
-function resolveThinkingLevel(
-  model: PiModel | undefined,
-  requestedThinkingLevel: ThinkingLevel | undefined,
-): { requested: ThinkingLevel; effective: ThinkingLevel; clamped: boolean; note: string } {
-  const requested = requestedThinkingLevel ?? (model?.reasoning ? DEFAULT_THINKING_LEVEL : "off");
-  const effective = model ? clampThinkingLevel(model, requested) : requested;
-  const clamped = effective !== requested;
-  if (clamped) {
-    return {
-      requested,
-      effective,
-      clamped,
-      note: `requested ${requested}; clamped to ${effective}`,
-    };
-  }
-  if (requestedThinkingLevel) {
-    return { requested, effective, clamped, note: `requested ${requested}` };
-  }
-  return {
-    requested,
-    effective,
-    clamped,
-    note: model?.reasoning
-      ? `defaulted to ${effective}`
-      : `defaulted to off for non-reasoning model`,
-  };
-}
-
-function applyModelAttemptDetails(
-  details: ReviewDetails,
-  model: PiModel,
-  thinking: ReturnType<typeof resolveThinkingLevel>,
-): void {
-  details.modelRef = `${model.provider}/${model.id}`;
-  details.modelName = model.name;
-  details.requestedThinkingLevel = thinking.requested;
-  details.effectiveThinkingLevel = thinking.effective;
-  details.thinkingLevelClamped = thinking.clamped || undefined;
-  details.thinkingLevelNote = thinking.note;
+function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
+  return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
 }
 
 function createEmptyUsage(): Usage {
@@ -1143,20 +642,20 @@ function formatDuration(ms: number): string {
 
 function appendRunDetails(report: string, details: ReviewDetails): string {
   const trimmed = report.trim();
-  const toolSummary =
-    details.toolCalls.length > 0 ? details.toolCalls.map(formatToolCall).join("; ") : "none";
+  const toolSummary = formatToolHistory(details, formatToolCall);
   const duration = formatDuration((details.endedAt ?? Date.now()) - details.startedAt);
   const modelSummary = details.modelRef ? `model ${details.modelRef}` : "model unknown";
   const thinkingSummary = details.effectiveThinkingLevel
     ? `thinking ${details.effectiveThinkingLevel}${details.thinkingLevelNote ? ` (${details.thinkingLevelNote})` : ""}`
     : "thinking unknown";
-  const suffix = `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${details.toolCalls.length} tool call(s); duration ${duration}; cwd ${details.cwd}; tools ${toolSummary}.`;
+  const suffix = `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${totalToolCalls(details)} tool call(s); duration ${duration}; cwd ${details.cwd}; ${toolSummary}.`;
   if (!trimmed)
     return `## Verdict\nNo review output was produced.\n\n## Findings\n- major — Missing review output. Evidence: the isolated code_reviewer session returned no assistant text. Why it matters: the review could not be completed.\n\n## Validation\n- none\n\n## Scope check\nReview could not be completed.${suffix}`;
   return `${trimmed}${suffix}`;
 }
 
 export const __test__ = {
+  modelPreferences,
   SUBAGENT_MCP_TOOLS,
   isMcpCompatibleVersion,
   resolveSubagentProjectTrusted,
@@ -1170,7 +669,6 @@ export const __test__ = {
   normalizeThinkingLevel,
   resolveThinkingLevel,
   selectCodeReviewerModel,
-  matchesPreferencePattern,
   createEmptyUsage,
   addAssistantMessageUsage,
   addSessionEventUsage,
@@ -1214,6 +712,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         cwd,
         task,
         turns: 0,
+        toolCallCount: 0,
         toolCalls: [],
         startedAt: Date.now(),
       };
@@ -1319,13 +818,10 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
                   emit();
                   break;
                 case "tool_execution_start":
-                  details.toolCalls.push({
+                  recordToolCall(details, {
                     name: event.toolName,
                     args: event.args,
                   });
-                  if (details.toolCalls.length > MAX_TOOL_CALLS_TO_KEEP) {
-                    details.toolCalls.splice(0, details.toolCalls.length - MAX_TOOL_CALLS_TO_KEEP);
-                  }
                   emit();
                   break;
                 case "message_update":
