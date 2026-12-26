@@ -72,12 +72,12 @@ type AuditDetails = {
   cwd: string;
   focus?: string;
   turns: number;
+  toolCallCount: number;
   toolCalls: ToolCall[];
   startedAt: number;
   endedAt?: number;
   initialGitStatus?: string;
   finalGitStatus?: string;
-  toolCallCount?: number;
   /** Transient UI flag: Esc cancel is wired for this run. */
   cancelHint?: boolean;
 };
@@ -276,7 +276,7 @@ function appendRunBoundary(report: string, details: AuditDetails): string {
     "---",
     "## Audit run boundary",
     `- Ran in an isolated in-memory Agent Workflow Audit subagent; intermediate tool transcript, raw command output, errors, retries, and search path were not added to the main session.`,
-    `- Child run: ${details.turns} turn(s), ${details.toolCalls.length} tool call(s), ${duration}.`,
+    `- Child run: ${details.turns} turn(s), ${details.toolCallCount ?? details.toolCalls.length} tool call(s), ${duration}.`,
   ];
 
   if (details.initialGitStatus !== undefined || details.finalGitStatus !== undefined) {
@@ -1371,13 +1371,13 @@ function updateAuditUi(
   const elapsed = formatDuration(Date.now() - details.startedAt);
   ctx.ui.setStatus(
     STATUS_ID,
-    `${theme.fg("accent", "🧭 workflow audit")} ${theme.fg("dim", `${details.mode} · ${details.turns} turns · ${details.toolCalls.length} tools · ${elapsed}`)}`,
+    `${theme.fg("accent", "🧭 workflow audit")} ${theme.fg("dim", `${details.mode} · ${details.turns} turns · ${details.toolCallCount} tools · ${elapsed}`)}`,
   );
 
   const lastTool = details.toolCalls[details.toolCalls.length - 1];
   const lines = [
     "🧭 Agent Workflow Audit",
-    `${details.mode} · ${details.turns} turn(s) · ${details.toolCalls.length} tool call(s) · ${elapsed}`,
+    `${details.mode} · ${details.turns} turn(s) · ${details.toolCallCount} tool call(s) · ${elapsed}`,
   ];
   if (details.cancelHint) lines.push("Esc twice to cancel");
   if (lastTool) lines.push(`last tool: ${formatToolCall(lastTool)}`);
@@ -1496,7 +1496,7 @@ function createUsageRecorder(fallback?: { provider?: string; model?: string }) {
 function toParentDetails(details: AuditDetails): AuditDetails {
   return {
     ...details,
-    toolCallCount: details.toolCalls.length,
+    toolCallCount: details.toolCallCount ?? details.toolCalls.length,
     toolCalls: [],
     initialGitStatus: undefined,
     finalGitStatus: undefined,
@@ -1520,6 +1520,7 @@ async function runAudit(
     cwd,
     focus: options.focus,
     turns: 0,
+    toolCallCount: 0,
     toolCalls: [],
     startedAt: Date.now(),
     initialGitStatus: options.initialGitStatus,
@@ -1713,6 +1714,7 @@ async function runAudit(
           emit();
           break;
         case "tool_execution_start":
+          details.toolCallCount += 1;
           details.toolCalls.push({
             id: event.toolCallId,
             name: event.toolName,

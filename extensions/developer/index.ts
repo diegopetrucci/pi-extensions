@@ -90,6 +90,7 @@ type RunDetails = {
   cwd: string;
   task: string;
   turns: number;
+  toolCallCount: number;
   toolCalls: ToolCall[];
   startedAt: number;
   endedAt?: number;
@@ -483,6 +484,8 @@ function formatDuration(ms: number): string {
 
 function appendRunDetails(report: string, details: RunDetails): string {
   const trimmed = report.trim();
+  const toolCount = details.toolCallCount ?? details.toolCalls.length;
+  const toolLabel = toolCount > details.toolCalls.length ? "recent tools" : "tools";
   const toolSummary =
     details.toolCalls.length > 0 ? details.toolCalls.map(formatToolCall).join("; ") : "none";
   const duration = formatDuration((details.endedAt ?? Date.now()) - details.startedAt);
@@ -490,7 +493,7 @@ function appendRunDetails(report: string, details: RunDetails): string {
   const thinkingSummary = details.effectiveThinkingLevel
     ? `thinking ${details.effectiveThinkingLevel}${details.thinkingLevelNote ? ` (${details.thinkingLevelNote})` : ""}`
     : "thinking unknown";
-  const suffix = `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${details.toolCalls.length} tool call(s); duration ${duration}; cwd ${details.cwd}; tools ${toolSummary}.`;
+  const suffix = `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${toolCount} tool call(s); duration ${duration}; cwd ${details.cwd}; ${toolLabel} ${toolSummary}.`;
   if (!trimmed)
     return `## Summary\n- No completion report was produced.\n\n## Files changed\n- unknown\n\n## Validation\n- none\n\n## Problems encountered\n- The isolated developer session returned no assistant text.${suffix}`;
   return `${trimmed}${suffix}`;
@@ -554,6 +557,7 @@ export default function developerExtension(pi: ExtensionAPI) {
         cwd,
         task,
         turns: 0,
+        toolCallCount: 0,
         toolCalls: [],
         startedAt: Date.now(),
       };
@@ -660,6 +664,7 @@ export default function developerExtension(pi: ExtensionAPI) {
               emit();
               break;
             case "tool_execution_start":
+              details.toolCallCount += 1;
               details.toolCalls.push({
                 name: event.toolName,
                 args: event.args,

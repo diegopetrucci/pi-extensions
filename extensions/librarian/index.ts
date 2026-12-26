@@ -167,6 +167,7 @@ type LibrarianDetails = {
   cache: CacheDetails;
   model: LibrarianModelDetails;
   turns: number;
+  toolCallCount: number;
   toolCalls: ToolCall[];
   startedAt: number;
   endedAt?: number;
@@ -1376,7 +1377,7 @@ function describeNoAnswerReason(message: AssistantLikeMessage | undefined, turns
 function formatInternalFailure(details: LibrarianDetails, reason: string): string {
   return [
     `Internal librarian run failed: ${reason}.`,
-    `Diagnostics: status=${details.status}; model=${details.model.modelRef}; thinking=${details.model.thinkingLevel}; modelSelection=${details.model.autoSelected ? "auto" : "configured"}; turns=${details.turns}; toolCalls=${details.toolCalls.length}.`,
+    `Diagnostics: status=${details.status}; model=${details.model.modelRef}; thinking=${details.model.thinkingLevel}; modelSelection=${details.model.autoSelected ? "auto" : "configured"}; turns=${details.turns}; toolCalls=${details.toolCallCount ?? details.toolCalls.length}.`,
     'No answer was produced. This is not a reliable "no results found" signal; retry later or configure a different Librarian model with /librarian-config.',
   ].join("\n");
 }
@@ -1753,6 +1754,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         },
         model: selectedModel.details,
         turns: 0,
+        toolCallCount: 0,
         toolCalls: [],
         startedAt: Date.now(),
       };
@@ -1842,7 +1844,6 @@ export default function librarianExtension(pi: ExtensionAPI) {
         ): Promise<ReturnType<typeof inspectFinalAssistant>> => {
           details.model = candidate.details;
           details.turns = 0;
-          details.toolCalls = [];
           emit();
           signal?.throwIfAborted();
 
@@ -1877,6 +1878,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
                   emit();
                   break;
                 case "tool_execution_start":
+                  details.toolCallCount += 1;
                   details.toolCalls.push({
                     id: event.toolCallId,
                     name: event.toolName,
@@ -1889,10 +1891,13 @@ export default function librarianExtension(pi: ExtensionAPI) {
                   emit();
                   break;
                 case "tool_execution_end": {
-                  const call = details.toolCalls.find((item) => item.id === event.toolCallId);
-                  if (call) {
+                  // A fallback session can reuse a previous attempt's call IDs.
+                  for (let i = details.toolCalls.length - 1; i >= 0; i--) {
+                    const call = details.toolCalls[i];
+                    if (call.id !== event.toolCallId) continue;
                     call.endedAt = Date.now();
                     call.isError = event.isError;
+                    break;
                   }
                   emit();
                   break;
@@ -2070,9 +2075,10 @@ export default function librarianExtension(pi: ExtensionAPI) {
         details.cache.mode === "enabled"
           ? theme.fg("success", "cache:on")
           : theme.fg("muted", "cache:off");
+      const toolCount = details.toolCallCount ?? details.toolCalls.length;
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("librarian "))}${theme.fg(
         "dim",
-        `${details.turns} turns • ${details.toolCalls.length} tools • `,
+        `${details.turns} turns • ${toolCount} tools • `,
       )}${cacheLabel}`;
 
       const workspaceLine = `${theme.fg("muted", "workspace: ")}${theme.fg("toolOutput", details.workspace)}`;
@@ -2091,6 +2097,10 @@ export default function librarianExtension(pi: ExtensionAPI) {
           : renderAnswer(details)
         ).trim() || "(no output)";
 
+      const toolLabel = theme.fg(
+        "muted",
+        toolCount > details.toolCalls.length ? "Recent tools:" : "Tools:",
+      );
       const toolLines = details.toolCalls.slice(expanded ? 0 : -6).map((call) => {
         const callIcon = call.isError ? theme.fg("error", "✗") : theme.fg("dim", "→");
         return `${callIcon} ${theme.fg("toolOutput", formatToolCall(call))}`;
@@ -2099,7 +2109,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
 
       if (status === "running") {
         const parts = [header, workspaceLine, modelLine, cacheLine];
-        if (toolLines.length) parts.push("", theme.fg("muted", "Tools:"), ...toolLines);
+        if (toolLines.length) parts.push("", toolLabel, ...toolLines);
         parts.push("", theme.fg("muted", "Searching GitHub…"));
         return new Text(parts.join("\n"), 0, 0);
       }
@@ -2116,7 +2126,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         ];
         if (answer.split("\n").length > previewLines.length)
           parts.push(formatExpandHint(theme, context));
-        if (toolLines.length) parts.push("", theme.fg("muted", "Tools:"), ...toolLines);
+        if (toolLines.length) parts.push("", toolLabel, ...toolLines);
         return new Text(parts.join("\n"), 0, 0);
       }
 
@@ -2136,7 +2146,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
       }
       if (toolLines.length) {
         container.addChild(new Spacer(1));
-        container.addChild(new Text([theme.fg("muted", "Tools:"), ...toolLines].join("\n"), 0, 0));
+        container.addChild(new Text([toolLabel, ...toolLines].join("\n"), 0, 0));
       }
       container.addChild(new Spacer(1));
       container.addChild(new Markdown(answer, 0, 0, getMarkdownTheme()));

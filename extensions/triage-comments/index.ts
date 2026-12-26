@@ -117,6 +117,7 @@ type TriageDetails = {
   cwd: string;
   commentCount: number;
   turns: number;
+  toolCallCount: number;
   toolCalls: ToolCall[];
   startedAt: number;
   endedAt?: number;
@@ -1885,6 +1886,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         cwd,
         commentCount: input.comments.length,
         turns: 0,
+        toolCallCount: 0,
         toolCalls: [],
         startedAt: Date.now(),
       };
@@ -1988,6 +1990,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
               emit();
               break;
             case "tool_execution_start":
+              details.toolCallCount += 1;
               details.toolCalls.push({
                 id: event.toolCallId,
                 name: event.toolName,
@@ -2107,9 +2110,10 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
             : status === "aborted"
               ? theme.fg("warning", "◼")
               : theme.fg("warning", "⏳");
+      const toolCount = details.toolCallCount ?? details.toolCalls.length;
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("triage_comments "))}${theme.fg(
         "dim",
-        `${details.commentCount} comments • ${details.turns} turns • ${details.toolCalls.length} tools`,
+        `${details.commentCount} comments • ${details.turns} turns • ${toolCount} tools`,
       )}`;
       const cwdLine = `${theme.fg("muted", "checkout: ")}${theme.fg("toolOutput", details.cwd)}`;
       const answer =
@@ -2118,6 +2122,10 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           : renderAnswer(details)
         ).trim() || "(no output)";
 
+      const toolLabel = theme.fg(
+        "muted",
+        toolCount > details.toolCalls.length ? "Recent read-only checks:" : "Read-only checks:",
+      );
       const toolLines = details.toolCalls.slice(expanded ? 0 : -6).map((call) => {
         const callIcon = call.isError ? theme.fg("error", "✗") : theme.fg("dim", "→");
         return `${callIcon} ${theme.fg("toolOutput", formatToolCall(call))}`;
@@ -2126,7 +2134,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
 
       if (status === "running") {
         const parts = [header, cwdLine];
-        if (toolLines.length) parts.push("", theme.fg("muted", "Read-only checks:"), ...toolLines);
+        if (toolLines.length) parts.push("", toolLabel, ...toolLines);
         parts.push("", theme.fg("muted", "Triaging comments…"));
         return new Text(parts.join("\n"), 0, 0);
       }
@@ -2136,7 +2144,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         const previewLines = lines.slice(0, COLLAPSED_PREVIEW_LINES);
         const parts = [header, cwdLine, "", theme.fg("toolOutput", previewLines.join("\n"))];
         if (lines.length > previewLines.length) parts.push(formatExpandHint(theme, context));
-        if (toolLines.length) parts.push("", theme.fg("muted", "Read-only checks:"), ...toolLines);
+        if (toolLines.length) parts.push("", toolLabel, ...toolLines);
         return new Text(parts.join("\n"), 0, 0);
       }
 
@@ -2145,9 +2153,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
       container.addChild(new Text(cwdLine, 0, 0));
       if (toolLines.length) {
         container.addChild(new Spacer(1));
-        container.addChild(
-          new Text([theme.fg("muted", "Read-only checks:"), ...toolLines].join("\n"), 0, 0),
-        );
+        container.addChild(new Text([toolLabel, ...toolLines].join("\n"), 0, 0));
       }
       container.addChild(new Spacer(1));
       container.addChild(new Markdown(answer, 0, 0, getMarkdownTheme()));
