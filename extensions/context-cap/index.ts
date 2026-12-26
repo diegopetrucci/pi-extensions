@@ -185,7 +185,7 @@ function applyContextCap(
     changed,
     key,
     original: activeHold.original,
-    effective: activeHold.cap,
+    effective: model.contextWindow,
     holders: activeHold.holders.size,
   };
 }
@@ -272,7 +272,7 @@ export default function contextCapExtension(pi: ExtensionAPI) {
       unavailable
         ? "ctx cap unavailable"
         : result.original !== undefined && result.original > DEFAULT_MAX_CONTEXT_WINDOW
-          ? `ctx cap ${formatTokens(result.effective ?? result.original)}/${formatTokens(result.original)}`
+          ? `ctx cap ${formatWindow(result.effective)}/${formatTokens(result.original)}`
           : undefined,
     );
   });
@@ -295,7 +295,11 @@ export default function contextCapExtension(pi: ExtensionAPI) {
     const unavailable = unavailableReason(result);
     ctx.ui.setStatus(
       "context-cap",
-      unavailable ? "ctx cap unavailable" : `ctx cap ${formatTokens(DEFAULT_MAX_CONTEXT_WINDOW)}`,
+      unavailable
+        ? "ctx cap unavailable"
+        : result?.holders
+          ? `ctx cap ${formatWindow(result.effective)}`
+          : `ctx cap ceiling ${formatTokens(DEFAULT_MAX_CONTEXT_WINDOW)}`,
     );
     ctx.ui.notify(
       unavailable
