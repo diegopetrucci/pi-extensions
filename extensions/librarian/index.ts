@@ -985,9 +985,12 @@ function getBlockedBashReason(
   }
 
   if (
-    /\bgh\s+api\b(?=.*(?:(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE)\b|(?:-f|--field|-F|--raw-field|--input)\b))/i.test(
+    /\bgh\b(?=[^\n;&|]*\sapi\b)(?=.*(?:(?:-i?X|--method)[\s=]*(?:POST|PUT|PATCH|DELETE)\b|(?:-f|--field|-F|--raw-field|--input)\b))/i.test(
       scan,
-    )
+    ) ||
+    // A field in one word with its flag or after a grouped `-i`: told from the `cut -f1` or `grep -iF` of a pipeline by
+    // its `=`, or by what may hide one (a quoted value, an escape, a variable).
+    /\bgh\b(?=[^\n;&|]*\sapi\b).*\s-i?[fF]\s*(?:Q(?!\w)|\S*[=\\$])/.test(scan)
   ) {
     return "Librarian bash allows read-only GitHub API calls only.";
   }

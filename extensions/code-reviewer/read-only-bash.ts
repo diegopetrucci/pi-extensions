@@ -1,7 +1,56 @@
 // Generated copy of shared/read-only-bash/read-only-bash.ts.
 // Edit the canonical source, then run `npm run sync:shared`.
 // Do not edit this package-local copy directly.
+import { execFile } from "node:child_process";
 import * as path from "node:path";
+
+/** The git settings that name a program git may run while it reads. */
+const NAMES_A_PROGRAM =
+  /^(filter\..+\.(clean|smudge|process)|diff\.(external|.+\.(command|textconv))|merge\..+\.driver|gpg\.(.+\.)?(program|defaultkeycommand)|core\.(alternaterefscommand|askpass|editor|fsmonitor|gitproxy|pager|sshcommand)|credential\.(.+\.)?helper|pager\..+|alias\.whatchanged(\.command)?)$/is;
+const GIT_CONFIG_TIMEOUT_MS = 10_000;
+/** Linux takes at most 128 KiB in one argument, and the shell gets the whole command as one. */
+const MAX_OVERRIDES_BYTES = 64 * 1024;
+
+/** The name of every setting git has in `cwd`, wherever it is set; `undefined` when git can't say. */
+function readGitSettingNames(cwd: string): Promise<string[] | undefined> {
+  // `GIT_CONFIG` would point `git config`, and no other git command, at another file.
+  const { GIT_CONFIG: _, ...env } = process.env;
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["config", "--list", "--name-only", "-z"],
+      { cwd, env, timeout: GIT_CONFIG_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+      (error, stdout) => resolve(error ? undefined : stdout.split("\0")),
+    );
+  });
+}
+
+/**
+ * The environment that empties each setting that names a program. The guard refuses the flags known to run one; this
+ * holds for those it doesn't know. By environment, since `-c` can't name a setting with a `=` in it.
+ */
+function emptyProgramSettings(names: string[]): [name: string, value: string][] {
+  const settings = new Map([["gpg.program", ""]]);
+  for (const name of names) {
+    if (!NAMES_A_PROGRAM.test(name)) continue;
+    settings.set(name, "");
+    // A required filter that does nothing would fail the command.
+    if (/^filter\./i.test(name)) settings.set(name.replace(/[^.]+$/, "required"), "false");
+  }
+  // After those the environment already holds, such as a `safe.directory`.
+  const first = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  return [
+    // Reading an object a partial clone lacks would fetch it.
+    ["GIT_NO_LAZY_FETCH", "1"],
+    // What an outer `git -c` passed on, which would win over the settings below.
+    ["GIT_CONFIG_PARAMETERS", ""],
+    ["GIT_CONFIG_COUNT", String(first + settings.size)],
+    ...[...settings].flatMap(([name, value], index): [string, string][] => [
+      [`GIT_CONFIG_KEY_${first + index}`, name],
+      [`GIT_CONFIG_VALUE_${first + index}`, value],
+    ]),
+  ];
+}
 
 export function createReadOnlyBash(roleLabel: string) {
   const READ_ONLY_BASH_COMMANDS = new Set(["gh", "git", "pwd"]);
@@ -71,13 +120,18 @@ export function createReadOnlyBash(roleLabel: string) {
     "core.fsmonitor=false",
     "diff.external=",
     "log.showSignature=false",
+    "diff.submodule=short",
+    "status.submoduleSummary=false",
   ];
+  // A submodule's own configuration names programs too, and takes none of our overrides: `--ignore-submodules=dirty`
+  // keeps git from looking into one.
   const GIT_SUBCOMMAND_SAFE_FLAGS: Partial<Record<string, string[]>> = {
     blame: ["--no-textconv"],
-    diff: ["--no-ext-diff", "--no-textconv"],
-    log: ["--no-ext-diff", "--no-textconv"],
-    show: ["--no-ext-diff", "--no-textconv"],
-    whatchanged: ["--no-ext-diff", "--no-textconv"],
+    diff: ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"],
+    log: ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"],
+    show: ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"],
+    status: ["--ignore-submodules=dirty"],
+    whatchanged: ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"],
   };
   const GIT_OPTIONS_REQUIRING_LOCAL_FILE = [
     {
@@ -123,15 +177,8 @@ export function createReadOnlyBash(roleLabel: string) {
       },
     ],
   };
-  const GH_GLOBAL_OPTIONS_WITH_VALUE = new Set([
-    "--repo",
-    "-R",
-    "--hostname",
-    "--jq",
-    "-q",
-    "--template",
-  ]);
-  const MUTATING_GH_API_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+  const GH_ROOT_FLAGS = new Set(["--help", "-h", "--version"]);
+  const READ_ONLY_GH_API_METHODS = new Set(["GET", "HEAD"]);
 
   function stripTokenQuotes(token: string): string {
     if (
@@ -411,6 +458,16 @@ export function createReadOnlyBash(roleLabel: string) {
     return blockedPrefixes.some((prefix) => option.startsWith(prefix));
   }
 
+  /** Also in the short forms git takes: `--ignore-sub` for `--ignore-submodules`. */
+  function looksIntoSubmodules(subcommand: string | undefined, token: string): boolean {
+    if (/^--ignore-submodules(=(all|dirty))?$/.test(token)) return false;
+    if (/^--(submodule|recurse|ignore-su)/.test(token)) return true;
+    if (subcommand === "status") return /^--(no-)?ignore-/.test(token);
+    // `--dirty` and `--broken`.
+    if (subcommand === "describe") return /^--(di|b)/.test(token);
+    return subcommand === "ls-files" && token.startsWith("--rec");
+  }
+
   function getUnsafeGitArgumentReason(
     tokens: string[],
     parsed: { subcommand?: string; index: number },
@@ -447,6 +504,9 @@ export function createReadOnlyBash(roleLabel: string) {
       }
       if (token.includes("%G") || /%\((?:[^)]*signature[^)]*)\)/i.test(token)) {
         return `${roleLabel} blocks git signature format atoms because they can execute configured GPG helpers.`;
+      }
+      if (looksIntoSubmodules(parsed.subcommand, token)) {
+        return `${roleLabel} blocks git ${token.split("=", 1)[0]} because it can execute programs a submodule's configuration names.`;
       }
       if (token === "--output" || token.startsWith("--output=")) {
         return `${roleLabel} blocks git output-writing flags.`;
@@ -505,6 +565,12 @@ export function createReadOnlyBash(roleLabel: string) {
       }
       return undefined;
     }
+    if (
+      parsed.subcommand === "cat-file" &&
+      tokens.slice(parsed.index + 1).some((token) => token.startsWith("--"))
+    ) {
+      return `${roleLabel} blocks git cat-file long options because some execute configured filters; use -t, -s, -e, or -p.`;
+    }
     if (!READ_ONLY_GIT_SUBCOMMANDS.has(parsed.subcommand)) {
       return `${roleLabel} blocks git ${parsed.subcommand}; only known read-only git subcommands are allowed.`;
     }
@@ -516,11 +582,9 @@ export function createReadOnlyBash(roleLabel: string) {
     while (index < tokens.length) {
       const token = tokens[index];
       if (!token.startsWith("-")) break;
-      if (GH_GLOBAL_OPTIONS_WITH_VALUE.has(token)) {
-        index += 2;
-        continue;
-      }
-      index += 1;
+      // As gh reads it: before the command, any other flag without its value attached takes the next word.
+      const takesNext = token.startsWith("--") ? !token.includes("=") : token.length === 2;
+      index += takesNext && !GH_ROOT_FLAGS.has(token) ? 2 : 1;
     }
     return { command: tokens[index]?.toLowerCase(), subcommand: tokens[index + 1]?.toLowerCase() };
   }
@@ -538,6 +602,10 @@ export function createReadOnlyBash(roleLabel: string) {
     for (let index = 1; index < tokens.length; index += 1) {
       const token = tokens[index];
       const lowerToken = token.toLowerCase();
+      // `-i` is the one short flag without a value, so only after it can another hide.
+      if (/^-i[^=]/.test(token)) {
+        return `${roleLabel} blocks grouped gh api flags; pass each one on its own.`;
+      }
       if (
         token === "-f" ||
         token === "-F" ||
@@ -562,8 +630,8 @@ export function createReadOnlyBash(roleLabel: string) {
         method = normalizeFlagValue(token.slice(2).replace(/^=/, ""));
       else if (lowerToken.startsWith("--method="))
         method = normalizeFlagValue(token.slice("--method=".length));
-      if (method && MUTATING_GH_API_METHODS.has(method.toUpperCase())) {
-        return `${roleLabel} allows read-only gh api calls only; mutating methods are blocked.`;
+      if (method && !READ_ONLY_GH_API_METHODS.has(method.toUpperCase())) {
+        return `${roleLabel} allows read-only gh api calls only; methods other than GET and HEAD are blocked.`;
       }
     }
     return undefined;
@@ -656,10 +724,44 @@ export function createReadOnlyBash(roleLabel: string) {
     if (executable === "gh") return getBlockedGhReason(trimmed);
     return undefined;
   }
+
+  /** The command to run in `cwd` instead of `command`, or why it is refused. */
+  async function guardBashCommand(
+    command: string,
+    cwd: string,
+  ): Promise<{ command: string; reason?: undefined } | { reason: string }> {
+    const reason = getBlockedBashReason(command);
+    if (reason) return { reason };
+    const tokens = tokenizeSegment(command.trim());
+    const executable = getExecutableName(tokens[0] ?? "");
+    if (executable === "pwd") return { command };
+    const names = await readGitSettingNames(cwd);
+    // A name that isn't valid UTF-8 arrives garbled, so emptying it would miss the real one.
+    if (!names || names.some((name) => NAMES_A_PROGRAM.test(name) && name.includes("\ufffd"))) {
+      return {
+        reason: `${roleLabel} can't read the git configuration here, so it can't keep git from executing programs it names.`,
+      };
+    }
+    const overrides = emptyProgramSettings(names)
+      .map(([name, value]) => `${name}=${shellQuoteToken(value)}`)
+      .join(" ");
+    if (Buffer.byteLength(overrides) > MAX_OVERRIDES_BYTES) {
+      return {
+        reason: `${roleLabel} blocks ${executable} here because the git configuration names too many programs to turn off.`,
+      };
+    }
+    // For gh too: it runs git to find the repository. Each word is quoted again, so that the shell reads the command as
+    // the checks above did: to them `#` starts no comment.
+    const safeCommand =
+      executable === "git"
+        ? buildSafeGitCommand(tokens)
+        : tokens.map((token) => shellQuoteToken(token)).join(" ");
+    return { command: `${overrides} ${safeCommand}` };
+  }
+
   return {
     getBlockedBashReason,
+    guardBashCommand,
     buildSafeGitCommand,
-    tokenizeSegment,
-    getExecutableName,
   };
 }

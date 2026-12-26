@@ -197,6 +197,31 @@ test("librarian bash blocks command substitution and unsafe command spellings", 
   }
 
   for (const command of [
+    "gh api -iXDELETE repos/o/r",
+    "gh api -iX DELETE repos/o/r",
+    "gh api -iX=DELETE repos/o/r",
+    "gh api --method=DELETE repos/o/r",
+    "gh -XDELETE api repos/o/r",
+    "gh --method DELETE api repos/o/r",
+    "gh api -if a=b repos/o/r",
+    "gh api -iF a=b repos/o/r",
+    "gh api -ifa=b repos/o/r",
+    "gh api -fa=b repos/o/r",
+    'gh api repos/o/r -if "a b=c"',
+    "gh api repos/o/r -if a\\ b=c",
+  ]) {
+    assert.deepEqual(
+      await toolCall({ toolName: "bash", input: { command } }),
+      { block: true, reason: "Librarian bash allows read-only GitHub API calls only." },
+      command,
+    );
+  }
+
+  for (const command of [
+    "gh api -i repos/o/r",
+    "gh api 'repos/o/my-file/commits?per_page=5'",
+    "gh api repos/o/r/contents | cut -d, -f1",
+    "gh api repos/o/r/contents | grep -iF readme",
     "find . -name '*.ts'",
     "gh search code 'createSession' --limit 5",
     'gh search code "rm -rf"',

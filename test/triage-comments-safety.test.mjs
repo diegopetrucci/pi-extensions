@@ -454,27 +454,33 @@ test("triage-comments bash guard blocks helper-executing git flags and local-fil
 test("triage-comments rewrites allowed git commands with safe pager and config overrides", async () => {
   const { buildSafeGitCommand, getBlockedBashReason } = await loadTriageTestUtils();
   const safePrefix =
-    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false'";
+    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' '-c' 'diff.submodule=short' '-c' 'status.submoduleSummary=false'";
 
   assert.equal(getBlockedBashReason("git diff HEAD~1 -- README.md"), undefined);
   assert.equal(getBlockedBashReason("git branch --contains abc123def"), undefined);
   assert.equal(
     buildSafeGitCommand(["git", "diff", "HEAD~1", "--", "README.md"]),
-    `${safePrefix} 'diff' '--no-ext-diff' '--no-textconv' 'HEAD~1' '--' 'README.md'`,
+    `${safePrefix} 'diff' '--no-ext-diff' '--no-textconv' '--ignore-submodules=dirty' 'HEAD~1' '--' 'README.md'`,
   );
   assert.equal(
     buildSafeGitCommand(["git", "show", "--stat", "foo bar.ts"]),
-    `${safePrefix} 'show' '--no-ext-diff' '--no-textconv' '--stat' 'foo bar.ts'`,
+    `${safePrefix} 'show' '--no-ext-diff' '--no-textconv' '--ignore-submodules=dirty' '--stat' 'foo bar.ts'`,
   );
-  assert.equal(buildSafeGitCommand(["git", "status", "a'b"]), `${safePrefix} 'status' 'a'"'"'b'`);
+  assert.equal(
+    buildSafeGitCommand(["git", "status", "a'b"]),
+    `${safePrefix} 'status' '--ignore-submodules=dirty' 'a'"'"'b'`,
+  );
   assert.equal(
     buildSafeGitCommand(["git", "blame", "README.md"]),
     `${safePrefix} 'blame' '--no-textconv' 'README.md'`,
   );
-  assert.match(buildSafeGitCommand(["git", "log", "HEAD"]), /'-c' 'log.showSignature=false' 'log'/);
+  assert.match(
+    buildSafeGitCommand(["git", "log", "HEAD"]),
+    /'-c' 'log.showSignature=false' '-c' 'diff.submodule=short' '-c' 'status.submoduleSummary=false' 'log'/,
+  );
   assert.match(
     buildSafeGitCommand(["git", "whatchanged", "HEAD"]),
-    /'-c' 'log.showSignature=false' 'whatchanged'/,
+    /'-c' 'log.showSignature=false' '-c' 'diff.submodule=short' '-c' 'status.submoduleSummary=false' 'whatchanged'/,
   );
 });
 
@@ -508,9 +514,10 @@ test("triage-comments runtime guard enforces read-only tools, default timeout, a
 
   const gitInput = { command: "git diff HEAD~1 -- README.md" };
   assert.equal(await toolCall({ toolName: "bash", input: gitInput }), undefined);
+  assert.match(gitInput.command, /^GIT_NO_LAZY_FETCH='1' .*GIT_CONFIG_KEY_\d+='gpg.program' /);
   assert.equal(
-    gitInput.command,
-    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' 'diff' '--no-ext-diff' '--no-textconv' 'HEAD~1' '--' 'README.md'",
+    gitInput.command.slice(gitInput.command.indexOf("'git' ")),
+    "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' '-c' 'diff.submodule=short' '-c' 'status.submoduleSummary=false' 'diff' '--no-ext-diff' '--no-textconv' '--ignore-submodules=dirty' 'HEAD~1' '--' 'README.md'",
   );
 
   assert.deepEqual(await toolResult({ content: [{ type: "text", text: "ok" }] }), {
