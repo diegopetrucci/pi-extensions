@@ -1,4 +1,5 @@
-import { runPiChild } from "./subagent-cli.ts";
+import { formatExpandHint } from "./expand-hint.ts";
+import { renderCollapsedText, runPiChild } from "./subagent-cli.ts";
 import {
   isTransientErrorMessage,
   isUnavailableAfterRetries as isModelAvailabilityError,
@@ -122,7 +123,6 @@ interface OraclePreferences {
 }
 
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "xhigh";
-const COLLAPSED_LINE_LIMIT = 8;
 const ORACLE_STATUS_ID = "oracle";
 const ORACLE_WIDGET_ID = "oracle";
 const ORACLE_CONFIG_FILE = "oracle.json";
@@ -634,12 +634,6 @@ async function runOracle(
   };
 }
 
-function renderCollapsedText(text: string, lineLimit = COLLAPSED_LINE_LIMIT): string {
-  const lines = text.trim().split("\n");
-  if (lines.length <= lineLimit) return lines.join("\n");
-  return [...lines.slice(0, lineLimit), `... (${lines.length - lineLimit} more lines)`].join("\n");
-}
-
 type OracleExtensionDeps = {
   spawnImpl?: typeof spawn;
 };
@@ -659,14 +653,6 @@ export const __test__ = {
   resolveThinkingLevel,
   selectOracleModel,
 };
-
-function formatExpandHint(
-  theme: { fg(color: any, text: string): string },
-  context?: { keyHint?: (keybinding: any, description: string) => string },
-): string {
-  if (typeof context?.keyHint !== "function") return theme.fg("muted", "(Ctrl+O to expand)");
-  return `${theme.fg("muted", "(")}${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-}
 
 export default function oracleExtension(pi: ExtensionAPI) {
   createOracleExtension(pi);

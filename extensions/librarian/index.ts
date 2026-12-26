@@ -1,4 +1,5 @@
 import { isModelAvailabilityError } from "./model-errors.ts";
+import { formatExpandHint } from "./expand-hint.ts";
 import {
   createSubagentAbortController as createLibrarianAbortController,
   classifyRunFailure,
@@ -1288,14 +1289,6 @@ export const __test__ = {
   CLEANUP_LOCK_STALE_MS,
   CLEANUP_LOCK_MAX_LEASE_MS,
 };
-
-function formatExpandHint(
-  theme: { fg(color: any, text: string): string },
-  context?: { keyHint?: (keybinding: any, description: string) => string },
-): string {
-  if (typeof context?.keyHint !== "function") return theme.fg("muted", "(Ctrl+O to expand)");
-  return `${theme.fg("muted", "(")}${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-}
 
 export default function librarianExtension(pi: ExtensionAPI) {
   let cachePreference: CacheMode = DEFAULT_CACHE_MODE;

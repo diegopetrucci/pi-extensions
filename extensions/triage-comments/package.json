@@ -17,6 +17,7 @@
     "directory": "extensions/triage-comments"
   },
   "files": [
+    "expand-hint.ts",
     "index.ts",
     "subagent-tool-calls.ts",
     "checkout-path-guard.ts",

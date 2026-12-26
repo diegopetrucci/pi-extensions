@@ -1,3 +1,4 @@
+import { formatExpandHint } from "./expand-hint.ts";
 import {
   classifyRunFailure,
   createTurnGuard,
@@ -1764,14 +1765,6 @@ export const __test__ = {
   inspectFinalAssistant,
   classifyRunFailure,
 };
-
-function formatExpandHint(
-  theme: { fg(color: any, text: string): string },
-  context?: { keyHint?: (keybinding: any, description: string) => string },
-): string {
-  if (typeof context?.keyHint !== "function") return theme.fg("muted", "(Ctrl+O to expand)");
-  return `${theme.fg("muted", "(")}${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-}
 
 export default function triageCommentsExtension(pi: ExtensionAPI) {
   pi.on("tool_result", async (event) => {

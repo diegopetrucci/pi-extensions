@@ -211,3 +211,10 @@ export async function runPiChild({
 
   return { exitStatus, stderr, wasAborted, lastStopReason, lastErrorMessage, finalOutput };
 }
+
+const COLLAPSED_LINE_LIMIT = 8;
+export function renderCollapsedText(text: string, lineLimit = COLLAPSED_LINE_LIMIT): string {
+  const lines = text.trim().split("\n");
+  if (lines.length <= lineLimit) return lines.join("\n");
+  return [...lines.slice(0, lineLimit), `... (${lines.length - lineLimit} more lines)`].join("\n");
+}
