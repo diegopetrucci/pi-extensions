@@ -222,7 +222,13 @@ async function createHostileRepository(t) {
   await writeFile(path.join(root, "notes.txt"), "theirs\n");
   commit(root);
   git(root, "checkout", "-q", "-");
-  assert.throws(() => git(root, "merge", "-q", "side"));
+  assert.throws(() =>
+    git(
+      root,
+      ...["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "merge.ff=true"],
+      ...["merge", "-q", "side"],
+    ),
+  );
   await writeFile(path.join(root, "notes.txt"), "both\n");
   commit(root);
   const signed = git(root, "cat-file", "commit", "HEAD").replace(
