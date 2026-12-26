@@ -108,12 +108,10 @@ Anthropic Fast mode requires all of the following:
 
 - Provider `anthropic`.
 - API `anthropic-messages`.
-- Model `claude-opus-5`, `claude-opus-5-5`, `claude-fable-5-2`, or `claude-mythos-5-2`.
+- Model `claude-opus-5`, `claude-opus-5-5`, `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2`, or `claude-mythos-5-2`.
 - No existing `speed` field in the request payload.
 
-Claude Opus 5.6 and Claude Sonnet 5.6 are intentionally not supported yet: Anthropic's Fast mode page lists Opus 5.6 only for Claude Models on Google Cloud (its pricing table is ambiguous) and does not mention Sonnet 5.6. Tracking: [#270](https://github.com/diegopetrucci/pi-extensions/issues/270).
-
-Anthropic Fast mode supports both API-key and Claude Code OAuth access. Fast mode on Claude Opus 5.5 and Claude Fable 5.2 is generally available, subject to the account usage tier. Fast mode on Claude Opus 5 is a research preview and requires research-preview access. On Claude subscriptions (OAuth), Fast usage draws from usage credits.
+Anthropic Fast mode supports both API-key and Claude Code OAuth access. Fast mode on Claude Opus 5.5, Claude Opus 5.6, Claude Sonnet 5.6, and Claude Fable 5.2 is generally available, subject to the account usage tier. Fast mode on Claude Opus 5 is a research preview and requires research-preview access. On Claude subscriptions (OAuth), Fast usage draws from usage credits.
 
 ## Commands
 
@@ -207,7 +205,7 @@ The collection package loads this unified extension only (`extensions/fast/index
 - Authoritative support evidence: [OpenAI Fast mode](https://developers.openai.com/api/docs/guides/fast-mode) explicitly uses `gpt-6.1-sol` with `service_tier: "fast"` and documents `priority` as an equivalent alias for supported API models; the [GPT-6.1 Sol model page](https://developers.openai.com/api/docs/models/gpt-6.1-sol) documents the model itself. The [GPT-6.1 Terra model page](https://developers.openai.com/api/docs/models/gpt-6.1-terra) states Fast prices are 2x Standard, and the Fast mode guide lists GPT-5.6 Sol at 2x.
 - Codex `gpt-6.2-sol` and `gpt-6.2-astra` are enabled because openai/codex `codex-rs/models-manager/models.json` @ 6c0cee5 advertises `priority` for both. Direct API Fast for them follows [OpenAI data residency](https://developers.openai.com/api/docs/guides/data-residency), which lists GPT-6.2 Astra and Sol with Fast processing; [Ultrafast mode](https://developers.openai.com/api/docs/guides/ultrafast-mode) lists both as supported, and GPT-6.2 Ultrafast data residency is US-only.
 - Codex `gpt-6.3-astra` is enabled because openai/codex `codex-rs/models-manager/models.json` @ 219674a advertises `priority` for it. Direct API Fast follows [OpenAI data residency](https://developers.openai.com/api/docs/guides/data-residency), which lists GPT-6.3 Astra with Standard and Fast processing for US and EU data residency, and the [GPT-6.3 Astra model page](https://developers.openai.com/api/docs/models/gpt-6.3-astra), which lists Fast support. It is intentionally not in the Ultrafast allowlist: the model page says Ultrafast is unsupported and the [Ultrafast mode](https://developers.openai.com/api/docs/guides/ultrafast-mode) guide does not list it, so `/ultrafast` rejects it (fail-closed).
-- Codex `gpt-6.1-terra` is enabled because openai/codex `codex-rs/models-manager/models.json` @ b32ada5 advertises `priority` for it. Anthropic `claude-mythos-5-2` follows [Anthropic Fast mode](https://platform.claude.com/docs/en/build-with-claude/fast-mode), which lists Claude Mythos 5.2; the native ID is inferred from naming.
+- Codex `gpt-6.1-terra` is enabled because openai/codex `codex-rs/models-manager/models.json` @ b32ada5 advertises `priority` for it. Anthropic `claude-opus-5-6`, `claude-sonnet-5-6`, and `claude-mythos-5-2` follow [Anthropic Fast mode](https://platform.claude.com/docs/en/build-with-claude/fast-mode), which lists supported models; native IDs are inferred from naming.
 - Codex Fast availability depends on plan, client, workspace settings, and rollout. Local eligibility is not live-provider certification.
 - Pi's provider catalog remains the source of reported model pricing, including any tiered pricing; this extension does not apply guessed discounts or rewrite cost metadata.
 - OpenAI Codex Fast mode intentionally does not affect API-key models.

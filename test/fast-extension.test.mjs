@@ -38,6 +38,8 @@ const OPENAI_API_MODELS = [
 const ANTHROPIC_MODELS = [
   "claude-opus-5",
   "claude-opus-5-5",
+  "claude-opus-5-6",
+  "claude-sonnet-5-6",
   "claude-fable-5-2",
   "claude-mythos-5-2",
 ];
@@ -1355,6 +1357,51 @@ test("ultrafast supports gpt-6.1-sol and stays on when switching between eligibl
   context.ctx.model = ultrafastModel({ id: "gpt-6.1-sol-pro" });
   await modelSelect({ model: context.ctx.model }, context.ctx);
   assert.match(context.notifications.at(-1).message, /Ultrafast mode disabled/);
+});
+
+test("fast supports claude-opus-5-6 and claude-sonnet-5-6 payload injection and beta headers", async (t) => {
+  const { agentDir, projectDir } = setupTempDirs(t);
+  setAgentDir(t, agentDir);
+
+  const extension = await loadExtension("extensions/fast/index.ts");
+  const harness = createExtensionHarness();
+  extension(harness.pi);
+  const sessionStart = getHandler(harness, "session_start");
+  const beforeRequest = getHandler(harness, "before_provider_request");
+  const command = getCommand(harness);
+
+  for (const id of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+    const context = createContext({
+      cwd: projectDir,
+      model: { provider: "anthropic", api: "anthropic-messages", id },
+      oauth: false,
+    });
+    await sessionStart({}, context.ctx);
+    await command.handler("", context.ctx);
+
+    const payload = { model: id, messages: [], betas: ["existing-beta"] };
+    assert.deepEqual(await beforeRequest({ payload }, context.ctx), {
+      model: id,
+      messages: [],
+      betas: ["existing-beta", ANTHROPIC_FAST_BETA],
+      speed: "fast",
+    });
+  }
+
+  const unsupportedContext = createContext({
+    cwd: projectDir,
+    model: { provider: "anthropic", api: "anthropic-messages", id: "claude-sonnet-5" },
+    oauth: false,
+  });
+  await sessionStart({}, unsupportedContext.ctx);
+  await command.handler("", unsupportedContext.ctx);
+  assert.equal(
+    await beforeRequest(
+      { payload: { model: "claude-sonnet-5", messages: [] } },
+      unsupportedContext.ctx,
+    ),
+    undefined,
+  );
 });
 
 test("gpt-6.3-astra is Fast-eligible on Codex and direct API", async (t) => {
