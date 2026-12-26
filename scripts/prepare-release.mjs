@@ -12,6 +12,7 @@ import {
   formatChangelogHeading,
   parseChangelogEntries,
 } from "./changelog.mjs";
+import { evidenceMarker, readEvidenceMarker, packageEvidence } from "./release-evidence.mjs";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
 import {
   assertStablePackageVersion,
@@ -214,13 +215,9 @@ function packageLines(ordered, versions) {
   return ordered.map((pkg) => `- \`${pkg.name}@${versions[pkg.name]}\``).join("\n");
 }
 
-function packageEvidence(ordered, versions) {
-  return JSON.stringify(ordered.map((pkg) => [pkg.name, versions[pkg.name]]));
-}
-
 function scaffolds(version, ordered, versions, previousTag, bodyPath) {
   const packages = packageLines(ordered, versions);
-  const marker = `<!-- prepare-release:packages ${packageEvidence(ordered, versions)} -->`;
+  const marker = evidenceMarker(ordered, versions);
   return new Map([
     [
       `release-notes-v${version}.md`,
@@ -244,10 +241,10 @@ function scaffolds(version, ordered, versions, previousTag, bodyPath) {
 async function validateExistingDocument(filePath, expectedEvidence) {
   if (!(await exists(filePath))) return;
   const content = await readFile(filePath, "utf8");
-  const match = content.match(/<!-- prepare-release:packages (\[[^\n]*\]) -->/);
-  if (!match)
+  const raw = readEvidenceMarker(content);
+  if (!raw)
     throw new Error(`Existing release document lacks managed package evidence: ${filePath}`);
-  if (match[1] !== expectedEvidence)
+  if (raw !== expectedEvidence)
     throw new Error(`Existing release document has stale package evidence: ${filePath}`);
 }
 
