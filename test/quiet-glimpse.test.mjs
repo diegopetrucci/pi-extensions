@@ -74,6 +74,27 @@ for (const [name, source] of [
   ["annotate-git-diff", "extensions/annotate-git-diff/quiet-glimpse.ts"],
   ["annotate-last-message", "extensions/annotate-last-message/quiet-glimpse.ts"],
 ]) {
+  test(`${name} decodes a multibyte diagnostic across pipe reads`, async () => {
+    const host = path.join(tempRoot, `${name}-utf8.mjs`);
+    await writeFile(
+      host,
+      `
+      const diagnostic = Buffer.from("café");
+      process.stderr.write(diagnostic.subarray(0, -1));
+      process.stdin.once("data", () => {
+        process.stderr.write(diagnostic.subarray(-1));
+        process.stdin.destroy();
+        process.exitCode = 1;
+      });
+    `,
+    );
+    const { openQuietGlimpse } = await compileQuietGlimpse(source, name + "-utf8", host);
+    const { window, child } = await openWithChild(openQuietGlimpse);
+    child.stderr.once("data", () => window.send("continue"));
+    await waitFor(() => window.closed);
+    assert.equal(window.failure?.message, "café");
+  });
+
   test(`${name} drains a final message and diagnostic before reporting abnormal exit`, async () => {
     const host = path.join(tempRoot, `${name}-drain.mjs`);
     await writeFile(

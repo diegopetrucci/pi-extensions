@@ -52,8 +52,8 @@ class QuietGlimpseWindowImpl extends EventEmitter implements QuietGlimpseWindow 
     this.on("error", () => {});
 
     proc.stdin.on("error", () => {});
-    proc.stderr.on("data", (chunk) => {
-      this.#stderr += chunk.toString();
+    proc.stderr.setEncoding("utf8").on("data", (chunk) => {
+      this.#stderr += chunk;
     });
 
     const rl = createInterface({ input: proc.stdout, crlfDelay: Infinity });
