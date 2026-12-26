@@ -470,3 +470,93 @@ test("replay verifies possible old __proto__ collisions, preserving manual and u
     }
   }
 });
+
+test("malformed projected content skips unusable pairs without losing valid siblings or reviving omissions", async (t) => {
+  const branch = entries([
+    user(),
+    ...tool("omit", "hidden"),
+    ...tool("valid", "kept"),
+    ...tool("broken"),
+    ...age(),
+  ]);
+  const projected = structuredClone(branch.filter((e) => !["m1", "m2"].includes(e.id)));
+  projected[2].message.content = [{ type: "text", text: "abcd" }];
+  const s = await session(t, branch, projected);
+  const errors = t.mock.method(console, "error", () => {});
+  for (const index of [3, 4]) {
+    const original = projected[index].message.content;
+    for (const content of [
+      undefined,
+      null,
+      {},
+      [],
+      [null],
+      [{ type: "text", text: 42 }],
+      [{ type: "image" }],
+      [{ type: "toolCall", id: "broken", name: {}, arguments: {} }],
+    ]) {
+      projected[index].message.content = content;
+      s.ctx.hasUI = true;
+      await s.prune();
+      const options = s.selections.at(-1);
+      assert.equal(options.length, 2);
+      assert.match(options[0], /kept.*~1 tok/);
+      s.ctx.hasUI = false;
+      await s.prune();
+      assert.doesNotMatch(errors.mock.calls.at(-1).arguments[0], /hidden|lookup/);
+      const messages = dcp.sessionEntriesToMessages(projected);
+      const output = dcp.runDynamicContextPruningPipeline({
+        messages,
+        config: dcp.defaultConfig(),
+        persistedDecisions: [decision("broken")],
+        knownIdempotencyKeys: new Set(),
+      });
+      assert.deepEqual(output.messages, messages);
+      assert.deepEqual(output.newlyAppliedStats, []);
+      assert.equal(dcp.estimateDecisionSavings(messages, decision("broken")), undefined);
+      assert.ok(Number.isFinite(output.contextSizeSnapshot.rawTokens));
+    }
+    projected[index].message.content = original;
+  }
+  assert.deepEqual(writes(branch), []);
+});
+
+test("picker refresh rejects malformed projections and broken results at confirmation", async (t) => {
+  const branch = entries([user(), ...tool("omit", "hidden"), ...tool("valid", "kept"), ...age()]);
+  const projected = structuredClone(branch.filter((e) => !["m1", "m2"].includes(e.id)));
+  const s = await session(t, branch, projected);
+  await s.pick(0, () => {
+    projected[2].message.content = [null];
+    return true;
+  });
+  assert.deepEqual(writes(branch), []);
+  const count = s.selections.length;
+  s.ctx.sessionManager.buildSessionProjection = () => ({
+    entries: [{ sourceEntry: branch[0], messages: [null] }],
+  });
+  await s.prune();
+  assert.equal(s.selections.length, count);
+  delete s.ctx.sessionManager.buildSessionProjection;
+  await s.prune();
+  assert.equal(s.selections.at(-1).length, 3);
+});
+
+test("malformed blocks cannot abort live accounting or introduce a bogus dedupe match", async (t) => {
+  const [call] = tool("x");
+  call.content.unshift(null);
+  const messages = [
+    { role: "user", content: [null, { type: "text", text: 4 }] },
+    { role: "assistant", content: [null, { type: "thinking", thinking: 2 }] },
+    { role: "assistant", content: {} },
+    call,
+    tool("x")[1],
+    ...tool("other", "different"),
+    ...age(),
+  ];
+  const branch = entries(messages);
+  const s = await session(t, branch);
+  assert.deepEqual(await s.context(), messages);
+  assert.deepEqual(writes(branch), []);
+  await s.prune();
+  assert.ok(s.selections[0].some((o) => o.includes("different")));
+});

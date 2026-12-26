@@ -100,6 +100,39 @@ function isMinimalMessage(value: unknown): value is MinimalMessage {
   return isRecord(value) && typeof value.role === "string" && value.role.length > 0;
 }
 
+function isResultBlock(value: unknown): value is MinimalTextContent | MinimalImageContent {
+  if (!isRecord(value)) return false;
+  return (
+    (value.type === "text" && typeof value.text === "string") ||
+    (value.type === "image" && typeof value.data === "string" && typeof value.mimeType === "string")
+  );
+}
+
+function isToolCall(value: unknown): value is MinimalToolCallContent {
+  return (
+    isRecord(value) &&
+    value.type === "toolCall" &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    typeof value.name === "string" &&
+    value.name.length > 0 &&
+    isRecord(value.arguments) &&
+    !Array.isArray(value.arguments)
+  );
+}
+
+function isUsableResult(value: unknown): value is MinimalToolResultMessage {
+  return (
+    isRecord(value) &&
+    value.role === "toolResult" &&
+    typeof value.toolName === "string" &&
+    typeof value.isError === "boolean" &&
+    Array.isArray(value.content) &&
+    value.content.length > 0 &&
+    value.content.every(isResultBlock)
+  );
+}
+
 function isProjectionSourceEntry(value: unknown): value is MinimalSessionEntry {
   return (
     isRecord(value) &&
@@ -445,6 +478,7 @@ export function estimateTokensForContent(
   if (!Array.isArray(content)) return 0;
   let total = 0;
   for (const block of content) {
+    if (!isResultBlock(block)) continue;
     if (block.type === "text") total += estimateTokensForText(block.text);
     else if (block.type === "image") total += 1200; // rough fixed estimate, mirrors context-inspector's convention
   }
@@ -488,11 +522,14 @@ function estimateMessageTokens(message: MinimalMessage, estimateTokens: TokenEst
   }
   if (message.role === "assistant") {
     let total = 0;
-    for (const block of (message as MinimalAssistantMessage).content) {
-      if (block.type === "text") total += estimateTokens(block.text);
-      else if (block.type === "thinking") total += estimateTokens(block.thinking);
-      else if (block.type === "toolCall")
-        total += estimateTokens(JSON.stringify(block.arguments ?? {}));
+    const content = (message as MinimalAssistantMessage).content;
+    if (!Array.isArray(content)) return 0;
+    for (const block of content) {
+      if (block?.type === "text" && typeof block.text === "string")
+        total += estimateTokens(block.text);
+      else if (block?.type === "thinking" && typeof block.thinking === "string")
+        total += estimateTokens(block.thinking);
+      else if (isToolCall(block)) total += estimateTokens(JSON.stringify(block.arguments));
     }
     return total;
   }
@@ -550,7 +587,7 @@ export function isProtectedToolName(
   toolName: string | undefined,
   protections: PruneProtections,
 ): boolean {
-  if (!toolName) return false;
+  if (typeof toolName !== "string" || !toolName) return false;
   const normalized = toolName.trim().toLowerCase();
   return protections.toolNames.some((name) => name.trim().toLowerCase() === normalized);
 }
@@ -913,8 +950,8 @@ function isImageBearingToolResultTarget(
   const pair = findToolCallPairIndices(messages, decision.correlation.toolCallId, pairIndex);
   if (pair.resultIndex === undefined) return false;
   const target = messages[pair.resultIndex];
-  if (target?.role !== "toolResult") return false;
-  return (target as MinimalToolResultMessage).content.some((block) => block.type === "image");
+  if (!isUsableResult(target)) return false;
+  return target.content.some((block) => block.type === "image");
 }
 
 export interface ApplyResult {
@@ -935,9 +972,19 @@ export function applyPruneDecision(
 ): ApplyResult {
   const pair = findToolCallPairIndices(messages, decision.correlation.toolCallId, pairIndex);
 
+  if (
+    pair.assistantIndex === undefined ||
+    pair.toolCallBlockIndex === undefined ||
+    pair.resultIndex === undefined
+  )
+    return { applied: false, charsRemoved: 0 };
+  const resultMessage = messages[pair.resultIndex];
+  const assistantMessage = messages[pair.assistantIndex] as MinimalAssistantMessage;
+  const block = assistantMessage.content[pair.toolCallBlockIndex];
+  if (!isToolCall(block) || !isUsableResult(resultMessage))
+    return { applied: false, charsRemoved: 0 };
+
   if (decision.kind === "tool_result_content") {
-    if (pair.resultIndex === undefined) return { applied: false, charsRemoved: 0 };
-    const resultMessage = messages[pair.resultIndex] as MinimalToolResultMessage;
     const charsRemoved = contentTextLength(resultMessage.content);
     const placeholder = decision.placeholder ?? buildPlaceholderText(decision.reason, charsRemoved);
     messages[pair.resultIndex] = {
@@ -948,16 +995,8 @@ export function applyPruneDecision(
   }
 
   if (decision.kind === "tool_call_input") {
-    if (pair.assistantIndex === undefined || pair.toolCallBlockIndex === undefined) {
-      return { applied: false, charsRemoved: 0 };
-    }
-    if (pair.resultIndex === undefined) return { applied: false, charsRemoved: 0 };
-    const resultMessage = messages[pair.resultIndex] as MinimalToolResultMessage;
     // Only errored-call inputs may ever be redacted.
     if (!resultMessage.isError) return { applied: false, charsRemoved: 0 };
-
-    const assistantMessage = messages[pair.assistantIndex] as MinimalAssistantMessage;
-    const block = assistantMessage.content[pair.toolCallBlockIndex] as MinimalToolCallContent;
     const charsRemoved = JSON.stringify(block.arguments ?? {}).length;
     const newContent = assistantMessage.content.slice();
     newContent[pair.toolCallBlockIndex] = {
@@ -1482,10 +1521,12 @@ export function collectCompletedToolCallOccurrences(
   const occurrences: ToolCallOccurrence[] = [];
   messages.forEach((message, assistantIndex) => {
     if (message.role !== "assistant") return;
-    for (const block of (message as MinimalAssistantMessage).content) {
-      if (block.type !== "toolCall") continue;
+    const content = (message as MinimalAssistantMessage).content;
+    if (!Array.isArray(content)) return;
+    for (const block of content) {
+      if (!isToolCall(block)) continue;
       const resultIndex = pairIndex.get(block.id)?.resultIndex;
-      if (resultIndex === undefined) continue;
+      if (resultIndex === undefined || !isUsableResult(messages[resultIndex])) continue;
       occurrences.push({
         toolCallId: block.id,
         toolName: block.name,
@@ -2188,9 +2229,10 @@ function resolveSessionProjection(ctx: ExtensionContext): MinimalSessionProjecti
     };
     const buildProjection = sessionManager.buildSessionProjection;
     if (typeof buildProjection !== "function") return undefined;
-    return normalizeSessionProjection(buildProjection.call(sessionManager));
+    // A broken canonical view must not resurrect omitted raw messages.
+    return normalizeSessionProjection(buildProjection.call(sessionManager)) ?? { entries: [] };
   } catch {
-    return undefined;
+    return { entries: [] };
   }
 }
 
