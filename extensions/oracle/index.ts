@@ -26,6 +26,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
   getAgentDir,
+  getPackageDir,
   getMarkdownTheme,
   type AgentToolResult,
   type ExtensionAPI,
@@ -411,16 +412,18 @@ function shorten(text: string, max: number): string {
 }
 
 function getPiInvocation(args: string[]): { command: string; args: string[] } {
-  const currentScript = process.argv[1];
-  const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
-  if (currentScript && !isBunVirtualScript && existsSync(currentScript)) {
-    return { command: process.execPath, args: [currentScript, ...args] };
+  const execName = path.basename(process.execPath).toLowerCase();
+  if (/^pi(\.exe)?$/.test(execName) || process.argv[1]?.startsWith("/$bunfs/root/")) {
+    return { command: process.execPath, args };
   }
 
-  const execName = path.basename(process.execPath).toLowerCase();
-  const isGenericRuntime = /^(node|bun)(\.exe)?$/.test(execName);
-  if (!isGenericRuntime) {
-    return { command: process.execPath, args };
+  // In an SDK host argv[1] belongs to the embedding app. Use Pi's installed entry point.
+  if (/^(node(?:js)?|bun)(\.exe)?$/.test(execName)) {
+    const packageDir = getPackageDir();
+    for (const entry of ["dist/bundle/cli.js", "dist/cli.js"]) {
+      const cli = path.join(packageDir, entry);
+      if (existsSync(cli)) return { command: process.execPath, args: [cli, ...args] };
+    }
   }
 
   return { command: "pi", args };

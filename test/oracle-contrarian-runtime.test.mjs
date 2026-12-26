@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { getPackageDir } from "@earendil-works/pi-coding-agent";
 
 import { createExtensionHarness } from "./extension-test-helpers.mjs";
 import { loadRoleTestUtils } from "./support/provider-policy-contract-support.mjs";
@@ -542,6 +545,35 @@ for (const role of ["oracle", "contrarian"]) {
       assert.ok(result.content[0].text.includes(message));
     });
   }
+
+  test(`${role} launches Pi instead of replaying an embedding Node script`, async (t) => {
+    const utils = await loadRoleTestUtils(role);
+    const run = role === "oracle" ? utils.runOracle : utils.runContrarian;
+    const { spawnImpl, invocations } = createSpawnQueue([
+      { start: (proc) => emitJsonLines(proc, [messageEndEvent({ text: "answer" })]) },
+    ]);
+    const original = process.argv;
+    t.after(() => {
+      process.argv = original;
+    });
+    process.argv = [process.execPath, fileURLToPath(import.meta.url)];
+
+    await run(
+      { modelRef: "test/model", thinkingLevel: "off" },
+      { task: "inspect" },
+      undefined,
+      undefined,
+      "/repo",
+      spawnImpl,
+    );
+    const [{ command, args }] = invocations;
+    assert.equal(command, process.execPath);
+    assert.deepEqual(args.slice(0, 3), [
+      path.join(getPackageDir(), "dist", "bundle", "cli.js"),
+      "--mode",
+      "json",
+    ]);
+  });
 
   test(`${role} recovers streamed text from a completed answer after a tool call`, async () => {
     const updates = [];
