@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { sep } from "node:path";
 
 import {
   keyHint,
@@ -147,9 +148,16 @@ function invalidArgText(theme: RenderTheme): string {
   return theme.fg("error", "[invalid arg]");
 }
 
+function isPathSeparator(char: string | undefined): boolean {
+  return char === "/" || char === sep;
+}
+
 function shortenPath(path: string): string {
   const home = homedir();
-  return home && path.startsWith(home) ? `~${path.slice(home.length)}` : path;
+  if (!home || !path.startsWith(home)) return path;
+  if (path === home) return "~";
+  const boundary = isPathSeparator(home.at(-1)) ? home.length - 1 : home.length;
+  return isPathSeparator(path[boundary]) ? `~${path.slice(boundary)}` : path;
 }
 
 function formatToolTitle(toolName: string, theme: RenderTheme): string {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { homedir } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+import os, { homedir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -79,6 +80,24 @@ test("quiet-tools strips ANSI and control characters before building one-line su
     ),
     "label line next!",
   );
+});
+
+test("quiet-tools shortens the home directory and its children without rewriting sibling paths", (t) => {
+  let home = path.join("/Users", "al");
+  const mockHome = t.mock.method(os, "homedir", () => home);
+  syncBuiltinESMExports();
+  t.after(() => {
+    mockHome.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const read = (file) => formatQuietCallLine("read", { path: file }, theme);
+  const expected = (file) => `<toolTitle>*read*</toolTitle> <accent>${file}</accent>`;
+  const sibling = path.join("/Users", "alice", "file");
+  assert.equal(read(home), expected("~"));
+  assert.equal(read(path.join(home, "file")), expected(path.join("~", "file")));
+  assert.equal(read(sibling), expected(sibling));
+  home += path.sep;
+  assert.equal(read(path.join(home, "file")), expected(path.join("~", "file")));
 });
 
 test("quiet-tools formats focused call summaries for built-in tools without multiline spill", () => {
