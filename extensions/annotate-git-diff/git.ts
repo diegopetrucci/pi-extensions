@@ -105,20 +105,20 @@ async function hasHead(pi: ExtensionAPI, repoRoot: string): Promise<boolean> {
   return result.code === 0;
 }
 
-async function currentBranch(pi: ExtensionAPI, repoRoot: string): Promise<string> {
-  const output = await runGitAllowFailure(pi, repoRoot, ["branch", "--show-current"]);
-  return output.trim() || "HEAD";
-}
+async function getReviewUpstreamRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
+  const branch = (await runGitAllowFailure(pi, repoRoot, ["branch", "--show-current"])).trim();
+  if (!branch) return null;
 
-async function getUpstreamRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
+  // Both remote and branch names can contain slashes. Let Git identify the tracked branch.
+  const localRef = `refs/heads/${branch}`;
   const output = await runGitAllowFailure(pi, repoRoot, [
-    "rev-parse",
-    "--abbrev-ref",
-    "--symbolic-full-name",
-    "@{upstream}",
+    "for-each-ref",
+    "--format=%(upstream:short)%00%(upstream:remoteref)",
+    "--",
+    localRef,
   ]);
-  const value = output.trim();
-  return value.length > 0 ? value : null;
+  const [upstream, remoteRef] = output.trimEnd().split("\0");
+  return upstream && remoteRef !== localRef ? upstream : null;
 }
 
 async function getOriginHeadRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
@@ -131,18 +131,10 @@ async function getOriginHeadRef(pi: ExtensionAPI, repoRoot: string): Promise<str
   return value.length > 0 ? value : null;
 }
 
-function isSameBranchRef(ref: string, branch: string): boolean {
-  if (!branch || branch === "HEAD") return false;
-  return ref === branch || ref.endsWith(`/${branch}`);
-}
-
 async function findReviewBase(pi: ExtensionAPI, repoRoot: string): Promise<ReviewBaseInfo | null> {
-  const branch = await currentBranch(pi, repoRoot);
   const candidates: string[] = [];
-  const upstreamRef = await getUpstreamRef(pi, repoRoot);
-  if (upstreamRef && !isSameBranchRef(upstreamRef, branch)) {
-    candidates.push(upstreamRef);
-  }
+  const upstreamRef = await getReviewUpstreamRef(pi, repoRoot);
+  if (upstreamRef) candidates.push(upstreamRef);
 
   const originHeadRef = await getOriginHeadRef(pi, repoRoot);
   if (originHeadRef) {
