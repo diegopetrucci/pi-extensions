@@ -2,6 +2,7 @@ import type { ExtensionContext, SessionEntry, ToolInfo } from "@earendil-works/p
 import { computeMedian, pairToolCalls, toolCallName } from "./tool-pairing.ts";
 import { getMcpToolKind } from "./mcp-tools.ts";
 import { estimateCharacterTokens } from "./token-estimate.ts";
+import { branchIds } from "./session-branch.ts";
 
 // Cache-miss detection ported from pi-coding-agent@0.80.6 core/cache-stats.
 const NOISE_FLOOR_TOKENS = 1024;
@@ -325,7 +326,7 @@ export function analyzeSessionEntries(
   }
 
   const leafCount = allEntries.filter((entry) => !childCounts.has(entry.id)).length;
-  const activeBranchIds = collectActiveBranchIds(activeLeafId, byId);
+  const activeBranchIds = branchIds(activeLeafId, byId);
   // Spend and cache-miss baselines are scoped to the active branch only; sibling branches are
   // counted in session metadata but never contribute. An explicit null leaf (navigated to the
   // root) is an empty branch; an unknown leaf id fails closed (nothing analyzed) rather than
@@ -881,25 +882,6 @@ function numberFromUnknown(value: unknown): number | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-function collectActiveBranchIds(
-  activeLeafId: string | null | undefined,
-  byId: Map<string, SessionEntry>,
-): Set<string> {
-  const branch = new Set<string>();
-  if (!activeLeafId) {
-    return branch;
-  }
-  let currentId: string | null | undefined = activeLeafId;
-  while (currentId) {
-    if (branch.has(currentId)) {
-      break;
-    }
-    branch.add(currentId);
-    currentId = byId.get(currentId)?.parentId;
-  }
-  return branch;
 }
 
 // A result can precede its call or be the only event for a tool on the active branch.

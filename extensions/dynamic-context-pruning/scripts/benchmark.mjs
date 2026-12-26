@@ -4,6 +4,7 @@
  */
 
 import * as fs from "node:fs/promises";
+import { branchIds } from "../session-branch.ts";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -311,17 +312,7 @@ export function resolveActiveBranch(entries) {
   if (!hasTreeStructure) return entries;
 
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
-  const path = [];
-  const seen = new Set();
-  let current = entries[entries.length - 1];
-  while (current) {
-    if (seen.has(current.id)) break; // guard against malformed cycles
-    seen.add(current.id);
-    path.push(current);
-    current = current.parentId ? byId.get(current.parentId) : undefined;
-  }
-  path.reverse();
-  return path;
+  return Array.from(branchIds(entries.at(-1).id, byId), (id) => byId.get(id)).reverse();
 }
 
 // ============================================================================
