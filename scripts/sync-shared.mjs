@@ -226,6 +226,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/session-projection.ts`,
     }),
   ),
+  ...["context-cap", "context-inspector"].map((role) =>
+    Object.freeze({
+      source: "shared/model-window/model-window.ts",
+      destination: `extensions/${role}/model-window.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/read-only-bash/read-only-bash.ts",
     destination: "extensions/code-reviewer/read-only-bash.ts",

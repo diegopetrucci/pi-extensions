@@ -1,6 +1,7 @@
 import { isNonArrayRecord } from "./object-guards.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Model, Api } from "@earendil-works/pi-ai";
+import { isVirtualModel, isKnownContextWindow } from "./model-window.ts";
 
 const DEFAULT_MAX_CONTEXT_WINDOW = 350_000;
 const DEFAULT_RESERVE_TOKENS = 16_384;
@@ -52,16 +53,8 @@ function modelKey(model: AnyModel): string {
 
 const isRecord = isNonArrayRecord;
 
-function isKnownContextWindow(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
-}
-
 function isNonNegativeSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function isVirtualModel(model: AnyModel): boolean {
-  return (model as AnyModel & { api?: string }).api === "pi-virtual";
 }
 
 function readCapGuard(pi: ExtensionAPI, model: AnyModel): CapGuard {

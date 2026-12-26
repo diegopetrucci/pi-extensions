@@ -11,6 +11,7 @@ import {
   type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { normalizeSessionProjection } from "./session-projection.ts";
+import { isVirtualModel, isKnownContextWindow as isKnownPositiveNumber } from "./model-window.ts";
 
 import {
   IMAGE_TOKEN_ESTIMATE,
@@ -388,16 +389,8 @@ function safeJson(value: unknown): string {
 
 const isRecord = isObjectLike;
 
-function isKnownPositiveNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
-}
-
 function isKnownNonNegativeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function isVirtualModel(model: unknown): boolean {
-  return isRecord(model) && model.api === "pi-virtual";
 }
 
 function getContentBlocks(content: unknown): MinimalContentBlock[] {
