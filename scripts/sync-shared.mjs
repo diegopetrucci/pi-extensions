@@ -27,6 +27,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/model-errors.ts`,
     }),
   ),
+  ...["openai-fast", "claude-fast"].map((role) =>
+    Object.freeze({
+      source: "shared/legacy-fast/legacy-fast.ts",
+      destination: `extensions/${role}/legacy-fast.ts`,
+    }),
+  ),
   ...RANKED_MODEL_ROLES.map((role) =>
     Object.freeze({
       source: "shared/model-selection/model-ranking.ts",
