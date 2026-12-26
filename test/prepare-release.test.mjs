@@ -501,6 +501,29 @@ test("npm pack ETARGET no matching version output is treated as an absent baseli
   );
 });
 
+test("malformed versions maps and explicit release versions fail before npm work", async (t) => {
+  const { root, input } = await fixture(t);
+  for (const [invalid, error] of [
+    [{ versions: null }, /versions object/],
+    [{ versions: [] }, /versions object/],
+    [{ releaseVersion: ["1.2.3"] }, /releaseVersion/],
+    [{ releaseVersion: null }, /releaseVersion/],
+    [{ releaseVersion: "1.2" }, /releaseVersion/],
+  ]) {
+    await json(path.join(root, "release.json"), { ...input, ...invalid });
+    const calls = [];
+    await assert.rejects(
+      prepareRelease({
+        cwd: root,
+        inputPath: "release.json",
+        run: mockRunner(root, { local: { "@example/a": "changed" }, calls }),
+      }),
+      error,
+    );
+    assert.deepEqual(calls, []);
+  }
+});
+
 test("selected root rejects a mismatched explicit releaseVersion before document validation, while unchanged root keeps independent releaseVersion", async (t) => {
   const { root, input } = await fixture(t);
   await mkdir(path.join(root, "docs"), { recursive: true });

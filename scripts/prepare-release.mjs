@@ -50,6 +50,7 @@ async function defaultRun(file, args, options = {}) {
 
 const SEMVER_RE = "\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?";
 const TAG_RE = new RegExp(`^v${SEMVER_RE}$`);
+const RELEASE_VERSION_RE = new RegExp(`^${SEMVER_RE}$`);
 
 /** Previous release ref: explicit input, else latest reachable v* tag, else v<root version>. */
 async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
@@ -318,8 +319,13 @@ export async function prepareRelease({
   if (!inputPath) throw new Error("An explicit JSON input path is required");
   const root = await findRoot(cwd);
   const input = await readJson(path.resolve(cwd, inputPath));
-  if (!input || typeof input.versions !== "object" || Array.isArray(input.versions))
+  if (!input?.versions || typeof input.versions !== "object" || Array.isArray(input.versions))
     throw new Error("Input must contain a versions object");
+  if (
+    input.releaseVersion !== undefined &&
+    (typeof input.releaseVersion !== "string" || !RELEASE_VERSION_RE.test(input.releaseVersion))
+  )
+    throw new Error("Input releaseVersion must be an exact version string");
   const allPackages = await discoverPackages(root);
   const known = new Set(allPackages.map((pkg) => pkg.name));
   for (const name of Object.keys(input.versions))
@@ -346,7 +352,7 @@ export async function prepareRelease({
     );
   }
   const releaseVersion = input.releaseVersion ?? rootTargetVersion;
-  if (!releaseVersion || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(releaseVersion))
+  if (releaseVersion === undefined)
     throw new Error("Input needs an exact releaseVersion when the root package is unchanged");
   const docsDir = path.resolve(root, input.docsDir ?? "docs");
   const scaffoldEntries = [
