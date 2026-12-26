@@ -1,3 +1,4 @@
+import { scriptJson } from "./inline-script.js";
 import { createWindowResult } from "./window-result.js";
 // Standalone /annotate-git-diff extension.
 // Adapted from @ryan_nookpi/pi-extension-diff-review (MIT), itself inspired by
@@ -139,10 +140,6 @@ function isClipboardWritePayload(value: unknown): value is ReviewClipboardWriteP
     isString(value.text) &&
     (value.requestId === undefined || isString(value.requestId))
   );
-}
-
-function escapeForInlineScript(value: string): string {
-  return value.replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
 }
 
 function hasReviewFeedback(payload: ReviewSubmitPayload): boolean {
@@ -319,7 +316,7 @@ export default function (pi: ExtensionAPI) {
       const sendWindowMessage = (message: ReviewHostMessage, guard?: () => boolean): void => {
         if (!isLiveWindow()) return;
         if (guard != null && !guard()) return;
-        const payload = escapeForInlineScript(JSON.stringify(message));
+        const payload = scriptJson(message);
         window.send(`window.__reviewReceive(${payload});`);
       };
 

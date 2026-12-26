@@ -23,6 +23,7 @@
     "session.ts",
     "theme.ts",
     "types.ts",
+    "inline-script.ts",
     "ui.ts",
     "web",
     "glimpseui.d.ts",

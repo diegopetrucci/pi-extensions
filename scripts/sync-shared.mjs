@@ -85,6 +85,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/window-result.ts`,
     }),
   ),
+  ...["annotate-git-diff", "annotate-last-message", "context-inspector"].map((role) =>
+    Object.freeze({
+      source: "shared/inline-script/inline-script.ts",
+      destination: `extensions/${role}/inline-script.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/pi-tool-paths/pi-tool-paths.ts",
     destination: "extensions/agent-workflow-audit/pi-tool-paths.ts",

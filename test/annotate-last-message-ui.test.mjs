@@ -19,7 +19,7 @@ after(async () => {
 await mkdir(compiledExtensionDir, { recursive: true });
 await writeFile(path.join(compiledExtensionDir, "package.json"), '{"type":"module"}\n');
 
-for (const sourceName of ["theme", "ui"]) {
+for (const sourceName of ["theme", "inline-script", "ui"]) {
   const sourcePath = path.join(sourceExtensionDir, `${sourceName}.ts`);
   const source = await readFile(sourcePath, "utf8");
   const result = ts.transpileModule(source, {

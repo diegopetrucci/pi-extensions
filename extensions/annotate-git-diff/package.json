@@ -25,6 +25,7 @@
     "quiet-glimpse.ts",
     "review-server.ts",
     "types.ts",
+    "inline-script.ts",
     "ui.ts",
     "watch.ts",
     "web",
