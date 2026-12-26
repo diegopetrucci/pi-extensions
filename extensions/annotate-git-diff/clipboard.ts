@@ -122,14 +122,17 @@ function runClipboardCommand(
 }
 
 function runFirstAvailable(
-  commands: ClipboardCommand[],
-  runner: ClipboardCommandRunner,
+  getCommands: (platform: ClipboardPlatform) => ClipboardCommand[],
+  options: ClipboardOptions,
   input?: string,
 ): string {
+  const platform = options.platform ?? process.platform;
+  const commands = getCommands(platform);
   if (commands.length === 0) {
-    throw new Error(`System clipboard is unsupported on ${process.platform}.`);
+    throw new Error(`System clipboard is unsupported on ${platform}.`);
   }
 
+  const runner = options.runner ?? defaultRunner;
   const errors: string[] = [];
   for (const command of commands) {
     try {
@@ -143,15 +146,11 @@ function runFirstAvailable(
 }
 
 export function readSystemClipboard(options: ClipboardOptions = {}): string {
-  const platform = options.platform ?? process.platform;
-  const runner = options.runner ?? defaultRunner;
-  return runFirstAvailable(clipboardReadCommands(platform), runner);
+  return runFirstAvailable(clipboardReadCommands, options);
 }
 
 export function writeSystemClipboard(text: string, options: ClipboardOptions = {}): void {
-  const platform = options.platform ?? process.platform;
-  const runner = options.runner ?? defaultRunner;
-  runFirstAvailable(clipboardWriteCommands(platform), runner, text);
+  runFirstAvailable(clipboardWriteCommands, options, text);
 }
 
 export const __testing = {

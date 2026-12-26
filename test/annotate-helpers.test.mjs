@@ -144,18 +144,15 @@ test("annotate-git-diff clipboard helpers choose commands, fall back, and surfac
     }
   });
 
-  await t.test("unsupported platforms fail before invoking any clipboard command", () => {
-    assert.equal(clipboardReadCommands("freebsd").length, 0);
-    assert.equal(clipboardWriteCommands("freebsd").length, 0);
-
-    assert.throws(
-      () =>
-        writeSystemClipboard("text", {
-          platform: "freebsd",
-          runner: () => ({ status: 0, stdout: "" }),
-        }),
-      /System clipboard is unsupported on .*\./,
-    );
+  await t.test("unsupported platforms fail before invoking any clipboard command", (t) => {
+    const platform = process.platform === "freebsd" ? "openbsd" : "freebsd";
+    const runner = t.mock.fn();
+    const expected = { message: `System clipboard is unsupported on ${platform}.` };
+    assert.equal(clipboardReadCommands(platform).length, 0);
+    assert.equal(clipboardWriteCommands(platform).length, 0);
+    assert.throws(() => readSystemClipboard({ platform, runner }), expected);
+    assert.throws(() => writeSystemClipboard("text", { platform, runner }), expected);
+    assert.equal(runner.mock.callCount(), 0);
   });
 
   await t.test("clipboard failures include the attempted commands and stderr output", () => {
