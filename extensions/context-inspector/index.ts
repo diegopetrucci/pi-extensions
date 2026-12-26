@@ -1597,7 +1597,17 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		state.dataset = id;
 		render();
 	}
-	function setCategory(id) { state.category = id; $('category-filter').value = id; renderSegments(); }
+	function setCategory(id) {
+		state.category = id;
+		$('category-filter').value = id;
+		for (const item of $('legend').children) {
+			if (!item.value) continue;
+			const active = item.value === id;
+			item.className = active ? 'legend-item active' : 'legend-item';
+			item.setAttribute('aria-pressed', String(active));
+		}
+		renderSegments();
+	}
 	function filterBy(field, key) {
 		state.exact = { field, key };
 		state.search = $('search').value = field === 'turn' ? 'turn:' + key : key;
@@ -1642,7 +1652,7 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		$('donut-caption').textContent = ds.id === 'current' ? 'current context' : 'estimated tokens';
 		const legend = $('legend'); legend.replaceChildren();
 		for (const c of cats) {
-			legend.append(el('button', { class: 'legend-item' + (state.category === c.id ? ' active' : ''), onclick: () => setCategory(c.id) }, [
+			legend.append(el('button', { class: 'legend-item', value: c.id, onclick: () => setCategory(c.id) }, [
 				el('span', { class: 'swatch', style: 'background:' + c.color + '; color:' + c.color }),
 				el('span', {}, [el('span', { class: 'legend-label', text: c.label }), el('span', { class: 'legend-desc', text: c.description })]),
 				el('span', { class: 'legend-value', text: fmt(c.displayTokens) + ' · ' + pct(c.percent) }),
@@ -1749,14 +1759,14 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		renderAggregate('top-turns', ds.stats.topTurns, 'turn');
 		renderTopSegments(ds);
 		renderFilters(ds);
-		renderSegments();
+		setCategory(state.category);
 	}
 	$('dataset-current').addEventListener('click', () => setDataset('current'));
 	$('dataset-full').addEventListener('click', () => setDataset('full'));
 	$('search').addEventListener('input', (event) => { state.exact = null; state.search = event.target.value; renderSegments(); });
-	$('category-filter').addEventListener('change', (event) => { state.category = event.target.value; renderSegments(); });
+	$('category-filter').addEventListener('change', (event) => setCategory(event.target.value));
 	$('sort').addEventListener('change', (event) => { state.sort = event.target.value; renderSegments(); });
-	$('clear-filter').addEventListener('click', () => { state.exact = null; state.category = ''; state.search = ''; $('search').value = ''; $('category-filter').value = ''; renderSegments(); });
+	$('clear-filter').addEventListener('click', () => { state.exact = null; state.search = ''; $('search').value = ''; setCategory(''); });
 	render();
 })();
 </script>

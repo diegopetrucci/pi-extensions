@@ -1044,3 +1044,30 @@ test("tool and path buttons filter matching records and reset across datasets", 
   assert.equal(get("segments").children.length, 3);
   assert.equal(get("search").value, "");
 });
+
+test("legend selection follows clicks, category changes, dataset changes and clear", () => {
+  const branchEntries = [userEntry("hello")];
+  const get = renderReport(
+    buildReportData(
+      createPi(),
+      createContext({ branchEntries, currentEntries: [], systemPrompt: "x" }),
+      { defaultDataset: "full" },
+    ),
+  );
+  const active = () => get("legend").children.filter((n) => n.className.includes("active"));
+  const [user, system] = get("legend").children;
+  user.click();
+  assert.deepEqual(active(), [user]);
+  const select = get("category-filter");
+  select.value = "system";
+  select.change();
+  assert.deepEqual(active(), [system]);
+  get("clear-filter").click();
+  assert.deepEqual(active(), []);
+  user.click();
+  get("dataset-current").click();
+  assert.deepEqual(active(), []);
+  assert.equal(select.value, "");
+  get("dataset-full").click();
+  assert.deepEqual(active(), []);
+});
