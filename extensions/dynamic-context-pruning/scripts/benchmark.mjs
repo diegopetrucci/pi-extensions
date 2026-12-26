@@ -27,10 +27,11 @@ const {
   isProtectedToolName,
   isProtectedPath,
   collectArgStringValues,
+  resolveArgStringsForPair,
 } = dcp;
 
 const DEFAULT_SESSIONS_DIR = path.join(os.homedir(), ".pi", "agent", "sessions");
-const DEFAULT_RATIOS = [0.1];
+const DEFAULT_RATIOS = [dcp.defaultConfig().gate.cachedPriceRatio];
 
 // Compression-simulation mode defaults. See the "Compression-simulation
 // mode" section below for the full model these back.
@@ -58,7 +59,7 @@ function printUsage() {
       "",
       "Options:",
       "  --limit N     Only process the first N session files found.",
-      "  --ratio R     Cached-price ratio(s) to model (repeatable/comma-separated). Default: 0.1.",
+      `  --ratio R     Cached-price ratio(s) to model (repeatable/comma-separated). Default: ${DEFAULT_RATIOS[0]}.`,
       "  --sweep-max N Explicit ceiling for the auto-expanding threshold sweep (overrides the",
       "                corpus-derived ceiling). Default: auto-expand from 30 as needed.",
       "  --json        Emit a full machine-readable JSON dump instead of aligned text.",
@@ -467,22 +468,6 @@ export function replaySession(
 // ============================================================================
 
 /**
- * Collect the (shallow, depth-limited) string values embedded in a toolCall's
- * arguments for a given pair, mirroring index.ts's internal (unexported)
- * `resolveArgStringsForPair` using only exported building blocks.
- */
-function argStringsForPair(messages, pair) {
-  if (!pair || pair.assistantIndex === undefined || pair.toolCallBlockIndex === undefined)
-    return [];
-  const assistantMessage = messages[pair.assistantIndex];
-  const block = Array.isArray(assistantMessage?.content)
-    ? assistantMessage.content[pair.toolCallBlockIndex]
-    : undefined;
-  if (!block || block.type !== "toolCall") return [];
-  return collectArgStringValues(block.arguments);
-}
-
-/**
  * Per-message exclusion flags for range compression: a message is excluded
  * from EVER being part of a simulated range if it (or its paired
  * toolCall/toolResult counterpart) touches a protected tool name or a
@@ -509,7 +494,11 @@ export function computeSimulatedRangeExclusions(messages, pairIndex, protections
         return;
       }
       const pair = pairIndex.get(message.toolCallId);
-      if (argStringsForPair(messages, pair).some((value) => isProtectedPath(value, protections)))
+      if (
+        resolveArgStringsForPair(pair, messages).some((value) =>
+          isProtectedPath(value, protections),
+        )
+      )
         excluded[index] = true;
       return;
     }

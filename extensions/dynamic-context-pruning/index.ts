@@ -1002,13 +1002,16 @@ function resolveToolNameForPair(
   return undefined;
 }
 
-function resolveArgStringsForPair(pair: ToolCallPairIndices, messages: MinimalMessage[]): string[] {
-  if (pair.assistantIndex === undefined || pair.toolCallBlockIndex === undefined) return [];
-  const assistantMessage = messages[pair.assistantIndex] as MinimalAssistantMessage;
-  const block = assistantMessage.content[pair.toolCallBlockIndex] as
-    | MinimalToolCallContent
-    | undefined;
-  return collectArgStringValues(block?.arguments);
+export function resolveArgStringsForPair(
+  pair: ToolCallPairIndices | undefined,
+  messages: MinimalMessage[],
+): string[] {
+  if (pair?.assistantIndex === undefined || pair.toolCallBlockIndex === undefined) return [];
+  const message = messages[pair.assistantIndex];
+  const block = Array.isArray(message?.content)
+    ? message.content[pair.toolCallBlockIndex]
+    : undefined;
+  return block?.type === "toolCall" ? collectArgStringValues(block.arguments) : [];
 }
 
 export function isDecisionProtected(
