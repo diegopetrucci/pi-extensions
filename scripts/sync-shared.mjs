@@ -140,6 +140,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/cli-usage.ts`,
     }),
   ),
+  ...["token-report", "dynamic-context-pruning", "context-inspector"].map((role) =>
+    Object.freeze({
+      source: "shared/token-estimate/token-estimate.ts",
+      destination: `extensions/${role}/token-estimate.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/read-only-bash/read-only-bash.ts",
     destination: "extensions/code-reviewer/read-only-bash.ts",

@@ -9,7 +9,10 @@ import {
   type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 
-const IMAGE_TOKEN_ESTIMATE = 1200;
+import {
+  IMAGE_TOKEN_ESTIMATE,
+  estimateTokensForText as estimateTextTokens,
+} from "./token-estimate.ts";
 const DETAIL_TEXT_LIMIT = 16_000;
 const PREVIEW_TEXT_LIMIT = 700;
 const COMPACTION_SUMMARY_PREFIX =
@@ -355,11 +358,6 @@ function formatTokens(tokens: number | null | undefined): string {
   if (Math.abs(rounded) < 10_000) return `${(rounded / 1000).toFixed(1)}k`;
   if (Math.abs(rounded) < 1_000_000) return `${Math.round(rounded / 1000).toLocaleString()}k`;
   return `${(rounded / 1_000_000).toFixed(1)}M`;
-}
-
-function estimateTextTokens(text: string): number {
-  if (!text) return 0;
-  return Math.max(1, Math.ceil(text.length / 4));
 }
 
 function makeDetail(text: string, redact: boolean): string {

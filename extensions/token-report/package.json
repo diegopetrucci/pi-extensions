@@ -22,6 +22,7 @@
     "tokens-analyzer.ts",
     "tool-pairing.ts",
     "mcp-tools.ts",
+    "token-estimate.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

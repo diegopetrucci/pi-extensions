@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { IMAGE_TOKEN_ESTIMATE, estimateTokensForText } from "./token-estimate.ts";
 
 import {
   getAgentDir,
@@ -433,10 +434,7 @@ async function writeConfig(config: DynamicContextPruningConfig): Promise<void> {
   await fs.writeFile(configPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
 }
 
-export function estimateTokensForText(text: string): number {
-  if (!text) return 0;
-  return Math.max(0, Math.ceil(text.length / 4));
-}
+export { estimateTokensForText };
 
 export function estimateTokensForContent(
   content: string | (MinimalTextContent | MinimalImageContent)[],
@@ -446,7 +444,7 @@ export function estimateTokensForContent(
   let total = 0;
   for (const block of content) {
     if (block.type === "text") total += estimateTokensForText(block.text);
-    else if (block.type === "image") total += 1200; // rough fixed estimate, mirrors context-inspector's convention
+    else if (block.type === "image") total += IMAGE_TOKEN_ESTIMATE;
   }
   return total;
 }
