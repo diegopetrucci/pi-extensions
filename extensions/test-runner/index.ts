@@ -320,7 +320,7 @@ Wall-clock budget: ${options.maxRunSeconds} seconds.
 
 Available tools: bash and any configured MCP tools. bash is unrestricted and not sandboxed, so run only the assigned steps. MCP tools run without confirmation; use them only if a step explicitly calls for one. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.
 
-You are execution-only for repository operations. Never edit files, install dependencies, fix failures, update snapshots, or stage, commit, or push changes. Do not use a mutating shell command or start a long-lived watcher/server except where an assigned step is itself that command. Do not run anything that is not an assigned step, other than trivial read-only commands needed to report results. If a blocker prevents validation, report it in your final result and stop. There is no way to ask questions mid-run.
+You are execution-only for repository operations. Never edit files, fix failures, update snapshots, or stage, commit, or push changes. Install dependencies only as an explicitly assigned step. Never add an install to fix or retry a failed step. Do not use a mutating shell command or start a long-lived watcher/server except where an assigned step is itself that command. Do not run anything that is not an assigned step, other than trivial read-only commands needed to report results. If a blocker prevents validation, report it in your final result and stop. There is no way to ask questions mid-run.
 
 ## Run protocol
 
@@ -411,8 +411,8 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
     promptSnippet:
       "Delegate exact validation commands to an isolated test-runner child agent that runs them in order, stops at the first failure, and reports PASS/FAIL per step with run details.",
     promptGuidelines: [
-      "Use test_runner to run exact validation shell commands (for example npm ci, then npm test) in an isolated child agent; pass each command as one entry in steps, in order.",
-      "test_runner is instructed to run assigned steps as given, stop at the first failure, and avoid extra edits, fixes, installs, or commits. This is prompt guidance, not enforcement; bash is unrestricted and not sandboxed, so only pass commands you would run yourself.",
+      "Pass exact validation commands to test_runner in order, one per entry in steps. Include an install such as npm ci only if explicitly assigned. Never add an install to fix or retry a failed step.",
+      "test_runner is instructed to run assigned steps as given, stop at the first failure, and avoid extra edits, fixes, installs, or commits. These rules rely on prompt guidance. Bash is unrestricted and runs without a sandbox, so pass only commands you would run yourself.",
     ],
     parameters: TestRunnerParams,
 

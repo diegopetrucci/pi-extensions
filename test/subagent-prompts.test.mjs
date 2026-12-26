@@ -33,3 +33,21 @@ test("code-reviewer limits MCP use to read-only evidence even when the task requ
   assert.match(system, /Skip any tool whose side effects are unclear/);
   assert.doesNotMatch(system, /unless the task explicitly requires it/);
 });
+
+test("test-runner permits assigned installs and forbids adding them after a failure", async (t) => {
+  const fixture = await createRuntimeFixture(t);
+  const assigned = await capturePrompt(fixture, "test-runner", { steps: ["npm ci", "npm test"] });
+  const unassigned = await capturePrompt(fixture, "test-runner", {
+    steps: ["npm test"],
+    context: "A dependency may be missing.",
+  });
+  assert.match(assigned.user, /npm ci[\s\S]*npm test/);
+  assert.doesNotMatch(unassigned.user, /npm ci/);
+  for (const { system } of [assigned, unassigned]) {
+    assert.match(system, /Install dependencies only as an explicitly assigned step/);
+    assert.match(system, /Never add an install to fix or retry a failed step/);
+    assert.doesNotMatch(system, /Never edit files, install dependencies/);
+    assert.match(system, /Stop after the first failed step/);
+    assert.match(system, /Do not run later steps/);
+  }
+});
