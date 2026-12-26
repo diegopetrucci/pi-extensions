@@ -37,7 +37,7 @@ Then reload pi:
 - Tool name: `librarian`
 - Uses a restricted subagent with `bash`, `read`, and any configured MCP tools (MCP tools run without confirmation; may have side effects; use for evidence gathering only; requires host Pi >=1.0.4; older hosts degrade to no MCP, no error); the global `mcp.json` always applies; a project `.pi/mcp.json` is never loaded (the librarian subagent runs in a separate temp workspace)
 - Uses `gh` for GitHub search/API access
-- Uses cached local checkouts only when enabled
+- Uses cached local checkouts only when enabled. One call at a time holds the cache through cleanup, research and model retries. Concurrent calls use the GitHub API and temporary files without changing your preference.
 - Toggle cache behavior for future calls with `/librarian-cache on | off | toggle | status`
 - Configure internal subagent defaults with `/librarian-config status | model <provider/model|auto> | thinking <off|minimal|low|medium|high|xhigh|max|auto> | clear [all|model|thinking]`
 - Cleanup removes cached repos after more than 7 days without use. It uses the newest valid timestamp from the `.pi-librarian-cache-used` marker’s modification time and the `lastUsedAt`, `updatedAt`, and `createdAt` fields in `.pi-librarian-cache.json`. If no timestamp is available or a file cannot be read, cleanup keeps the checkout.

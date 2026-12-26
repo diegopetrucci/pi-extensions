@@ -467,22 +467,39 @@ async function tryAcquireCleanupLock(root: string): Promise<CleanupLock | undefi
         if (!leaseExpired && ageMs <= CLEANUP_LOCK_STALE_MS) return undefined;
       }
 
-      const stalePath = path.join(
-        root,
-        `${CLEANUP_LOCK_FILE}.stale-${process.pid}-${randomUUID()}`,
-      );
+      // Only one contender may move this inode. Otherwise an older contender
+      // can move a newly acquired lock and briefly admit a third cache user.
+      const claim = path.join(root, `${CLEANUP_LOCK_FILE}.reclaim-${stat.dev}-${stat.ino}`);
       try {
-        await fs.rename(lockPath, stalePath);
-      } catch (renameError) {
-        if ((renameError as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw renameError;
-      }
-      const movedStat = await fs.stat(stalePath).catch(() => undefined);
-      if (!movedStat || !sameFileIdentity(stat, movedStat)) {
-        await restoreMovedLock(stalePath, lockPath);
+        await fs.mkdir(claim);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        // A crash before the move can leave an empty claim behind.
+        const pending = await fs.lstat(claim).catch(() => undefined);
+        if (pending && now - pending.mtimeMs > CLEANUP_LOCK_STALE_MS) {
+          await fs.rmdir(claim).catch(() => undefined);
+        }
         return undefined;
       }
-      await fs.rm(stalePath, { force: true });
+      try {
+        const current = await getCleanupLockPathIdentity(lockPath);
+        if (!current || !sameFileIdentity(stat, current)) return undefined;
+        const stalePath = path.join(claim, owner.token);
+        try {
+          await fs.rename(lockPath, stalePath);
+        } catch (renameError) {
+          if ((renameError as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw renameError;
+        }
+        const movedStat = await fs.stat(stalePath).catch(() => undefined);
+        if (!movedStat || !sameFileIdentity(stat, movedStat)) {
+          await restoreMovedLock(stalePath, lockPath);
+          return undefined;
+        }
+        await fs.rm(stalePath, { force: true });
+      } finally {
+        await fs.rmdir(claim).catch(() => undefined);
+      }
     } finally {
       await existing.close().catch(() => undefined);
     }
@@ -496,15 +513,23 @@ async function heartbeatCleanupLock(lock: CleanupLock): Promise<void> {
 }
 
 async function releaseCleanupLock(lock: CleanupLock): Promise<void> {
-  await lock.handle.close().catch(() => undefined);
-  const currentStat = await fs.stat(lock.path).catch(() => undefined);
-  if (!currentStat || !sameFileIdentity(lock.identity, currentStat)) return;
   const releasePath = `${lock.path}.release-${process.pid}-${lock.owner.token}`;
   try {
-    await fs.rename(lock.path, releasePath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const currentStat = await fs.stat(lock.path);
+        if (!sameFileIdentity(lock.identity, currentStat)) return;
+        await fs.rename(lock.path, releasePath);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") return;
+        if (attempt >= 2 || (code !== "EBUSY" && code !== "EINTR" && code !== "EAGAIN"))
+          throw error;
+      }
+    }
+  } finally {
+    await lock.handle.close().catch(() => undefined);
   }
   const movedStat = await fs.stat(releasePath).catch(() => undefined);
   if (!movedStat || !sameFileIdentity(lock.identity, movedStat)) {
@@ -560,10 +585,13 @@ async function cleanupExpiredRepos(
   return { deleted, errors };
 }
 
-async function cleanupExpiredCache(
-  cacheRoot: string,
-): Promise<{ deleted: number; errors: string[] }> {
-  const now = Date.now();
+type CacheLease = {
+  root: string;
+  cleanup: { deleted: number; errors: string[] };
+  release: () => Promise<void>;
+};
+
+async function acquireCacheLease(cacheRoot: string): Promise<CacheLease | undefined> {
   // Lock and scan the same canonical directory, even for a symlinked cache.
   const lexical = path.resolve(cacheRoot);
   if (isFilesystemRoot(lexical)) throw new Error("Librarian cache cannot be a filesystem root.");
@@ -573,20 +601,30 @@ async function cleanupExpiredCache(
     return fs.realpath(lexical);
   });
   if (isFilesystemRoot(root)) throw new Error("Librarian cache cannot be a filesystem root.");
-  let lock: CleanupLock | undefined;
+  const lock = await tryAcquireCleanupLock(root);
+  if (!lock) return undefined;
   let heartbeat: NodeJS.Timeout | undefined;
-
+  let cleanup: CacheLease["cleanup"] | undefined;
+  const release = async () => {
+    if (heartbeat) clearInterval(heartbeat);
+    await releaseCleanupLock(lock).catch((error) => {
+      cleanup?.errors.push(
+        `cache lock release: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  };
   try {
-    lock = await tryAcquireCleanupLock(root);
-    if (!lock) return { deleted: 0, errors: [] };
     heartbeat = setInterval(() => {
-      if (lock) void heartbeatCleanupLock(lock).catch(() => undefined);
+      void heartbeatCleanupLock(lock).catch(() => undefined);
     }, CLEANUP_LOCK_HEARTBEAT_MS);
     heartbeat.unref?.();
-    return await cleanupExpiredRepos(root, now, lock);
-  } finally {
-    if (heartbeat) clearInterval(heartbeat);
-    if (lock) await releaseCleanupLock(lock).catch(() => undefined);
+    cleanup = await cleanupExpiredRepos(root, Date.now(), lock);
+    const lost = await cleanupLockOwnershipError(lock, "cache use");
+    if (lost) throw new Error(lost);
+    return { root, cleanup, release };
+  } catch (error) {
+    await release();
+    throw error;
   }
 }
 
@@ -1341,7 +1379,12 @@ export const __test__ = {
   classifyRunFailure,
   resolveLibrarianTerminalOutcome,
   createLibrarianAbortController,
-  cleanupExpiredCache,
+  async cleanupExpiredCache(cacheRoot: string) {
+    const lease = await acquireCacheLease(cacheRoot);
+    if (!lease) return { deleted: 0, errors: [] };
+    await lease.release();
+    return lease.cleanup;
+  },
   cleanupExpiredRepos,
   tryAcquireCleanupLock,
   heartbeatCleanupLock,
@@ -1617,12 +1660,22 @@ export default function librarianExtension(pi: ExtensionAPI) {
       const workspace = await fs.mkdtemp(path.join(workspaceBase, "run-"));
       await fs.mkdir(path.join(workspace, "repos"), { recursive: true });
 
-      const cacheRoot = getUserCacheReposRoot();
+      let cacheRoot = getUserCacheReposRoot();
+      let cacheLease: CacheLease | undefined;
       let cacheDecision = resolveCacheDecision(cachePreference);
       let cleanup: { deleted: number; errors: string[] } = { deleted: 0, errors: [] };
       if (cacheDecision.enabled) {
         try {
-          cleanup = await cleanupExpiredCache(cacheRoot);
+          cacheLease = await acquireCacheLease(cacheRoot);
+          if (cacheLease) {
+            cacheRoot = cacheLease.root;
+            cleanup = cacheLease.cleanup;
+          } else {
+            cacheDecision = {
+              enabled: false,
+              reason: "checkout cache busy, using GitHub API/temp files only",
+            };
+          }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           cacheDecision = {
@@ -1661,6 +1714,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         | undefined;
       let unsubscribe: (() => void) | undefined;
       let runTimeout: NodeJS.Timeout | undefined;
+      let timedOutPrompt: Promise<void> | undefined;
       let abortListenerAdded = false;
       const usage = createEmptyUsage();
 
@@ -1669,7 +1723,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
       };
 
       const abortController = createLibrarianAbortController(
-        () => void session?.abort(),
+        () => void session?.abort().catch(() => undefined),
         () => {
           details.status = "aborted";
           details.endedAt = Date.now();
@@ -1679,13 +1733,13 @@ export default function librarianExtension(pi: ExtensionAPI) {
       );
       const abortFromCaller = () => abortController.abortFromCaller();
 
-      if (signal?.aborted) abortFromCaller();
-      if (signal && !signal.aborted) {
-        signal.addEventListener("abort", abortFromCaller);
-        abortListenerAdded = true;
-      }
-
       try {
+        if (signal?.aborted) abortFromCaller();
+        if (signal && !signal.aborted) {
+          signal.addEventListener("abort", abortFromCaller);
+          abortListenerAdded = true;
+        }
+
         emit();
 
         const systemPrompt = buildSystemPrompt({
@@ -1794,12 +1848,13 @@ export default function librarianExtension(pi: ExtensionAPI) {
               );
               const timeoutPromise = new Promise<never>((_resolve, reject) => {
                 runTimeout = setTimeout(() => {
-                  abortController.abortForCleanup();
+                  timedOutPrompt = promptPromise;
                   reject(
                     new Error(
                       `Librarian timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`,
                     ),
                   );
+                  abortController.abortForCleanup();
                 }, MAX_RUN_MS);
               });
               await Promise.race([promptPromise, timeoutPromise]);
@@ -1893,10 +1948,19 @@ export default function librarianExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
-        if (runTimeout) clearTimeout(runTimeout);
-        if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
-        unsubscribe?.();
-        await disposeSubagentSession(session);
+        try {
+          if (runTimeout) clearTimeout(runTimeout);
+          if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
+          unsubscribe?.();
+          await disposeSubagentSession(session);
+        } finally {
+          // A timeout can return while Pi is still finishing a tool call.
+          if (timedOutPrompt && cacheLease) {
+            void timedOutPrompt.then(cacheLease.release, cacheLease.release);
+          } else {
+            await cacheLease?.release();
+          }
+        }
       }
     },
 

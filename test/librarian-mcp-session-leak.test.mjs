@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -166,4 +167,136 @@ test("librarian disposes a bind-failed session before the next model attempt", a
     ["dispose:1", "dispose:2"],
   );
   assert.equal(result.details.status, "done");
+});
+
+async function createRunFixture(t, cacheEnabled = true) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "librarian-run-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const agentDir = path.join(root, "agent");
+  const cacheRoot = path.join(root, "cache");
+  await mkdir(path.join(agentDir, "extensions"), { recursive: true });
+  await writeFile(
+    path.join(agentDir, "extensions/librarian.json"),
+    JSON.stringify({ cacheEnabled }),
+  );
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) setEnv(t, key, root);
+  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
+  setEnv(t, "PI_LIBRARIAN_CACHE_ROOT", cacheRoot);
+
+  const { librarian, sessionMock } = await loadLibrarianWithSessionHook(t);
+  const { pi, tools, handlers } = createExtensionHarness();
+  librarian.default(pi);
+  await handlers.get("session_start")();
+  const model = { provider: "test", id: "fake" };
+  const ctx = {
+    cwd: root,
+    isProjectTrusted: () => false,
+    modelRegistry: { getAvailable: () => [model] },
+  };
+
+  function run({ prompt, shutdown, signal, onUpdate } = {}) {
+    sessionMock.setCreateAgentSession((options) => {
+      const messages = [];
+      return {
+        session: {
+          state: { messages },
+          subscribe: () => () => {},
+          async prompt(input) {
+            await prompt?.(options, input);
+            messages.push({
+              role: "assistant",
+              stopReason: "stop",
+              content: [{ type: "text", text: "done" }],
+            });
+          },
+          async abort() {},
+          extensionRunner: { hasHandlers: () => true, emit: async () => shutdown?.(options) },
+          dispose() {},
+        },
+      };
+    });
+    return tools.get("librarian").execute("fixture", { query: "sample" }, signal, onUpdate, ctx);
+  }
+  return { root, cacheRoot, lock: path.join(cacheRoot, ".cleanup.lock"), run, handlers };
+}
+
+test("librarian protects active checkouts through research and child shutdown", async (t) => {
+  const { cacheRoot, lock, run } = await createRunFixture(t);
+  const repo = path.join(cacheRoot, "github.com", "acme", "demo");
+  const marker = path.join(repo, ".pi-librarian-cache-used");
+  const file = path.join(repo, "file");
+  await mkdir(path.join(repo, ".git"), { recursive: true });
+  await writeFile(marker, "");
+  await writeFile(file, "proof");
+
+  let during, closing, promptText, after;
+  const first = await run({
+    async prompt() {
+      assert.equal(await readFile(file, "utf8"), "proof");
+      // Make the marker expire between reads without racing a real clock.
+      await utimes(marker, new Date(0), new Date(0));
+      during = await run({
+        prompt({ resourceLoader }) {
+          promptText = resourceLoader.getSystemPrompt();
+        },
+      });
+      after = await readFile(file, "utf8");
+    },
+    async shutdown() {
+      closing = await run();
+    },
+  });
+  assert.equal(first.details.status, "done", first.content[0].text);
+  assert.equal(first.details.cache.mode, "enabled");
+  assert.equal(after, "proof");
+  assert.match(promptText, /cache is DISABLED/);
+  for (const call of [during, closing]) {
+    assert.equal(call.details.status, "done");
+    assert.equal(call.details.cache.mode, "disabled");
+    assert.match(call.details.cache.decisionReason, /busy/);
+    assert.equal(call.details.cache.cleanupDeleted, 0);
+  }
+  assert.equal(existsSync(lock), false);
+  const later = await run();
+  assert.equal(later.details.cache.mode, "enabled");
+  assert.equal(later.details.cache.cleanupDeleted, 1);
+  assert.equal(existsSync(repo), false);
+});
+
+test("librarian releases cache access after errors and caller cancellation", async (t) => {
+  const { run, lock } = await createRunFixture(t);
+  for (const mode of ["error", "aborted"]) {
+    const controller = new AbortController();
+    let held;
+    const result = await run({
+      signal: controller.signal,
+      prompt() {
+        held = existsSync(lock);
+        if (mode === "error") throw Error("synthetic failure");
+        controller.abort();
+      },
+    });
+    assert.equal(result.details.status, mode);
+    assert.equal(held, true);
+    assert.equal(existsSync(lock), false);
+  }
+});
+
+test("librarian timeout keeps the checkout leased until the child prompt settles", async (t) => {
+  const { run, lock } = await createRunFixture(t);
+  const pending = Promise.withResolvers();
+  const timer = globalThis.setTimeout;
+  const clock = t.mock.method(globalThis, "setTimeout", (fn, delay, ...args) =>
+    timer(fn, delay === 600_000 ? 0 : delay, ...args),
+  );
+  const result = await run({ prompt: () => pending.promise });
+  clock.mock.restore();
+  assert.match(result.details.error, /timed out/);
+  const concurrent = await run();
+  pending.reject(Error("late child shutdown"));
+  assert.equal(concurrent.details.cache.mode, "disabled");
+  for (let i = 0; i < 100 && existsSync(lock); i++)
+    await new Promise((resolve) => timer(resolve, 10));
+  assert.equal(existsSync(lock), false);
+  assert.equal((await run()).details.cache.mode, "enabled");
 });

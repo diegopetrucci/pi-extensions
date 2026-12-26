@@ -631,6 +631,69 @@ test("librarian cleanup reclaims live-pid locks once their absolute owner lease 
   assert.equal(existsSync(lockPath), false);
 });
 
+test("librarian serializes reclamation of the same abandoned lock", async (t) => {
+  const { tryAcquireCleanupLock, releaseCleanupLock, CLEANUP_LOCK_FILE } = (
+    await import("../extensions/librarian/index.ts")
+  ).__test__;
+  const { cacheRoot } = setupLibrarianEnv(t);
+  mkdirSync(cacheRoot, { recursive: true });
+  const file = path.join(cacheRoot, CLEANUP_LOCK_FILE);
+  writeFileSync(file, "");
+  utimesSync(file, new Date(0), new Date(0));
+
+  // Schedule a second reclaimer just before the first moves the stale lock.
+  const rename = fsPromises.rename;
+  let competing,
+    first,
+    contended = false;
+  const hook = t.mock.method(fsPromises, "rename", async (from, to) => {
+    if (from === file && !contended) {
+      contended = true;
+      competing = await tryAcquireCleanupLock(cacheRoot);
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    first = await tryAcquireCleanupLock(cacheRoot);
+    assert.ok(contended);
+    assert.equal(competing?.owner.token, undefined);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).token, first.owner.token);
+    assert.equal(await tryAcquireCleanupLock(cacheRoot), undefined);
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+    if (first) await releaseCleanupLock(first);
+    if (competing) await releaseCleanupLock(competing);
+  }
+});
+
+test("librarian retries transient cache release failures and reports persistent errors", async (t) => {
+  const { cleanupExpiredCache, CLEANUP_LOCK_FILE } = (
+    await import("../extensions/librarian/index.ts")
+  ).__test__;
+  const { cacheRoot } = setupLibrarianEnv(t);
+  const rename = fsPromises.rename;
+  let failures = 1;
+  const hook = t.mock.method(fsPromises, "rename", async (from, to) => {
+    if (from === path.join(cacheRoot, CLEANUP_LOCK_FILE) && failures-- > 0) {
+      throw Object.assign(new Error("locked by OS"), { code: "EBUSY" });
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await cleanupExpiredCache(cacheRoot), { deleted: 0, errors: [] });
+    assert.equal(existsSync(path.join(cacheRoot, CLEANUP_LOCK_FILE)), false);
+    failures = Infinity;
+    const result = await cleanupExpiredCache(cacheRoot);
+    assert.match(result.errors[0], /release.*locked by OS/);
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("librarian cleanup reclaims abandoned locks", async (t) => {
   const { cleanupExpiredCache, CLEANUP_LOCK_FILE, CLEANUP_LOCK_STALE_MS } = (
     await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
