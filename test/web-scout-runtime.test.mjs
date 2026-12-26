@@ -235,3 +235,52 @@ test("package metadata registers web-scout in the collection", async () => {
   const changelog = await readFile("extensions/web-scout/CHANGELOG.md", "utf8");
   assert.equal(changelog.match(/^## \[(\d+\.\d+\.\d+)\]/m)?.[1], pkg.version);
 });
+
+test("Exa body failures distinguish disconnects, caller aborts, and deadlines from empty responses", async () => {
+  const { callExaTool } = (await loadRuntime()).__test__;
+  const request = (text, opts = {}) =>
+    callExaTool(
+      "web_search_exa",
+      {},
+      {
+        fetchImpl: async (_url, { signal }) => ({
+          status: 200,
+          ok: true,
+          text: () => text(signal),
+        }),
+        apiKey: "test/key",
+        ...opts,
+      },
+    );
+  await assert.rejects(
+    request(async () => {
+      throw new Error("disconnect test/key test%2Fkey");
+    }),
+    /network request failed: disconnect \[redacted\] \[redacted\]/,
+  );
+  const cancel = new AbortController();
+  await assert.rejects(
+    request(
+      async (signal) => {
+        cancel.abort();
+        signal.throwIfAborted();
+      },
+      { signal: cancel.signal },
+    ),
+    { name: "AbortError" },
+  );
+  await assert.rejects(
+    request(
+      async (signal) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        signal.throwIfAborted();
+      },
+      { timeoutMs: 1 },
+    ),
+    /timed out/,
+  );
+  await assert.rejects(
+    request(async () => ""),
+    /empty response/,
+  );
+});

@@ -154,6 +154,7 @@ async function callExaTool(
   const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? EXA_REQUEST_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
   let response: Response;
+  let body: string;
   try {
     response = await fetchImpl(buildExaUrl(apiKey), {
       method: "POST",
@@ -169,8 +170,9 @@ async function callExaTool(
       }),
       signal,
     });
+    body = response.status === 429 ? "" : await response.text();
   } catch (error) {
-    if (options.signal?.aborted) throw error;
+    if (options.signal?.aborted) throw options.signal.reason;
     if (timeoutSignal.aborted)
       throw new ExaError(
         `Exa request timed out after ${Math.round((options.timeoutMs ?? EXA_REQUEST_TIMEOUT_MS) / 1000)} seconds.`,
@@ -182,7 +184,6 @@ async function callExaTool(
     throw new ExaError(
       "Exa rate limit reached (HTTP 429). Wait before retrying; setting EXA_API_KEY raises limits.",
     );
-  const body = await response.text().catch(() => "");
   if (!response.ok)
     throw new ExaError(
       `Exa request failed with HTTP ${response.status}: ${truncateText(redactSecret(body, apiKey), 500)}`,
