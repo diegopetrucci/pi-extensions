@@ -349,7 +349,7 @@ export function analyzeSessionEntries(
     (entry) => entry.type === "message" && entry.message.role === "assistant",
   ).length;
   const toolCatalogByName = new Map(toolCatalog.map((tool) => [tool.name, tool]));
-  const primaryTotals = createUsageTotals();
+
   const primaryAssistantUsage = createUsageTotals();
   const primaryCacheWarmUsage = createUsageTotals();
   const primarySummaryUsage = createUsageTotals();
@@ -401,7 +401,6 @@ export function analyzeSessionEntries(
       // Summary generation is provider spend but not an assistant turn.
       const usage = normalizeUsage((entry as { usage?: unknown }).usage);
       if (usage) {
-        addUsage(primaryTotals, usage, { turns: 0, assistantMessages: 0 });
         addUsage(primarySummaryUsage, usage, { turns: 0, assistantMessages: 0 });
       }
       continue;
@@ -415,7 +414,7 @@ export function analyzeSessionEntries(
         // Usage entries represent provider spend but not an assistant turn.
         // Include their tokens/cost in primary totals and model attribution while
         // keeping turn/message counts tied to assistant messages.
-        addUsage(primaryTotals, usage, { turns: 0, assistantMessages: 0 });
+
         if (isCacheWarm) {
           addUsage(primaryCacheWarmUsage, usage, { turns: 0, assistantMessages: 0 });
           primaryCacheWarmRequestCount += 1;
@@ -454,12 +453,11 @@ export function analyzeSessionEntries(
       primaryCoverage.assistantMessages += 1;
       if (usage) {
         primaryCoverage.withUsage += 1;
-        addUsage(primaryTotals, usage, { turns: 1, assistantMessages: 1 });
+
         addUsage(primaryAssistantUsage, usage, { turns: 1, assistantMessages: 1 });
       } else {
         primaryCoverage.withoutUsage += 1;
-        primaryTotals.turns += 1;
-        primaryTotals.assistantMessages += 1;
+
         primaryAssistantUsage.turns += 1;
         primaryAssistantUsage.assistantMessages += 1;
       }
@@ -569,6 +567,9 @@ export function analyzeSessionEntries(
     },
   }));
 
+  const primaryTotals = cloneUsageTotals(primaryAssistantUsage);
+  for (const bucket of [primaryCacheWarmUsage, primarySummaryUsage, primaryOtherUsage])
+    addUsage(primaryTotals, bucket);
   const combinedTotals = cloneUsageTotals(primaryTotals);
   // Native Pi records are the source of truth.
   addUsage(combinedTotals, toolResultTotals);

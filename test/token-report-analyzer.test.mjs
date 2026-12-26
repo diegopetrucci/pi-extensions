@@ -1272,3 +1272,21 @@ test("routed replies use the served model for spend and the requested route for 
     ["served-a", "served-b"],
   );
 });
+
+test("primary totals equal the disjoint buckets including turns without usage", () => {
+  const a = analyzeSessionEntries([
+    assistantEntry("a", null, "t"),
+    { type: "usage", id: "u", parentId: "a", kind: "other", usage: { input: 7, costUsd: 1 } },
+    { type: "branch_summary", id: "s", parentId: "u", usage: { output: 3, costUsd: 2 } },
+  ]);
+  for (const key of ["totalTokens", "costUsd", "turns", "assistantMessages"])
+    assert.equal(
+      a.totals.primary[key],
+      ["assistantTurnUsage", "cacheWarmUsage", "summaryUsage", "otherUsage"].reduce(
+        (sum, k) => sum + a.primaryAssistant[k][key],
+        0,
+      ),
+    );
+  assert.equal(a.totals.primary.turns, 1);
+  assert.equal(a.totals.primary.totalTokens, 10);
+});
