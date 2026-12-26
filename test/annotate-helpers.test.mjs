@@ -4,10 +4,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import {
-  composeAnnotateLastMessagePrompt,
-  hasAnnotateLastMessageFeedback,
-} from "../extensions/annotate-last-message/prompt.ts";
+import { composeAnnotateLastMessagePrompt } from "../extensions/annotate-last-message/prompt.ts";
 import { findLastAssistantMessage } from "../extensions/annotate-last-message/session.ts";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -761,7 +758,6 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
     ],
   };
 
-  assert.equal(hasAnnotateLastMessageFeedback(payload), true);
   assert.equal(
     composeAnnotateLastMessagePrompt(message, payload),
     [
@@ -797,12 +793,12 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
     ].join("\n"),
   );
   assert.equal(
-    hasAnnotateLastMessageFeedback({
+    composeAnnotateLastMessagePrompt(message, {
       type: "submit",
       overallComment: "   ",
       inlineComments: [{ line: 1, body: "   " }],
       sectionComments: [{ sectionId: "section-1", body: "   " }],
     }),
-    false,
+    "",
   );
 });

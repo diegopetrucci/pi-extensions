@@ -130,13 +130,6 @@ const isClipboardWritePayload = requestGuard("clipboard-write", {
   requestId: (value): value is string | undefined => value === undefined || isString(value),
 });
 
-function hasReviewFeedback(payload: ReviewSubmitPayload): boolean {
-  return (
-    payload.overallComment.trim().length > 0 ||
-    payload.comments.some((comment) => comment.body.trim().length > 0)
-  );
-}
-
 function appendReviewPrompt(ctx: ExtensionCommandContext, prompt: string): void {
   const prefix = ctx.ui.getEditorText().trim().length > 0 ? "\n\n" : "";
   ctx.ui.pasteToEditor(`${prefix}${prompt}`);
@@ -702,9 +695,8 @@ export default function (pi: ExtensionAPI) {
             ctx.ui.notify("Review cancelled.", "info");
             return;
           }
-          if (!hasReviewFeedback(message)) return;
-
           const prompt = composeReviewPrompt([...historicalFiles.values()], message);
+          if (!prompt) return;
           if (message.draft === true) {
             appendReviewPrompt(ctx, prompt);
             ctx.ui.notify("Appended review feedback to the editor.", "info");

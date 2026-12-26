@@ -260,11 +260,9 @@ function annotateLastMessageStubs(stateKey) {
     "./prompt.js": `
       const state = globalThis[${JSON.stringify(stateKey)}];
       export function composeAnnotateLastMessagePrompt(sourceData, payload) {
+        if (!state.hasFeedback(payload)) return "";
         state.composeCalls.push({ sourceData, payload });
         return state.composePromptResult;
-      }
-      export function hasAnnotateLastMessageFeedback(payload) {
-        return state.hasFeedback(payload);
       }
     `,
     "./session.js": `
@@ -329,6 +327,7 @@ function annotateGitDiffStubs(stateKey) {
     "./prompt.js": `
       const state = globalThis[${JSON.stringify(stateKey)}];
       export function composeReviewPrompt(files, payload) {
+        if (!payload.overallComment.trim() && !payload.comments.some(c=>c.body.trim())) return "";
         state.composeCalls.push({ files, payload });
         return state.composePromptResult;
       }

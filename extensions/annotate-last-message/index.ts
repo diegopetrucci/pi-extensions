@@ -2,7 +2,7 @@ import { createWindowResult } from "./window-result.js";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { openQuietGlimpse, type QuietGlimpseWindow } from "./quiet-glimpse.js";
-import { composeAnnotateLastMessagePrompt, hasAnnotateLastMessageFeedback } from "./prompt.js";
+import { composeAnnotateLastMessagePrompt } from "./prompt.js";
 import { findLastAssistantMessage } from "./session.js";
 import type {
   AnnotateLastMessageCancelPayload,
@@ -168,12 +168,12 @@ function registerAnnotateLastMessageCommand(pi: ExtensionAPI): void {
             ctx.ui.notify("Annotation cancelled.", "info");
             return;
           }
-          if (!hasAnnotateLastMessageFeedback(result)) {
+          const prompt = composeAnnotateLastMessagePrompt(sourceData, result);
+          if (!prompt) {
             ctx.ui.notify("No annotation feedback submitted.", "info");
             return;
           }
 
-          const prompt = composeAnnotateLastMessagePrompt(sourceData, result);
           pi.sendUserMessage(prompt, { deliverAs: "followUp" });
           ctx.ui.notify("Annotation feedback sent to the agent.", "info");
         } catch (error) {

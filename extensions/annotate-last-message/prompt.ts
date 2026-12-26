@@ -34,16 +34,6 @@ function formatSectionComment(section: LastAssistantMessageSection | undefined):
   return `Section ${section.index} (${formatSectionLineRange(section)}) — “${section.preview}”`;
 }
 
-export function hasAnnotateLastMessageFeedback(payload: AnnotateLastMessageSubmitPayload): boolean {
-  if (payload.overallComment.trim().length > 0) {
-    return true;
-  }
-  if (payload.inlineComments.some((comment) => comment.body.trim().length > 0)) {
-    return true;
-  }
-  return payload.sectionComments.some((comment) => comment.body.trim().length > 0);
-}
-
 export function composeAnnotateLastMessagePrompt(
   message: LastAssistantMessageData,
   payload: AnnotateLastMessageSubmitPayload,
@@ -60,6 +50,8 @@ export function composeAnnotateLastMessagePrompt(
         (sectionMap.get(left.sectionId)?.index ?? Number.MAX_SAFE_INTEGER) -
         (sectionMap.get(right.sectionId)?.index ?? Number.MAX_SAFE_INTEGER),
     );
+  const overallComment = payload.overallComment.trim();
+  if (!overallComment && !inlineComments.length && !sectionComments.length) return "";
   const lines: string[] = [];
 
   lines.push(
@@ -74,7 +66,6 @@ export function composeAnnotateLastMessagePrompt(
   lines.push("- do not auto-apply anything outside the normal response flow.");
   lines.push("");
 
-  const overallComment = payload.overallComment.trim();
   if (overallComment.length > 0) {
     lines.push("## Overall guidance");
     lines.push(overallComment);
