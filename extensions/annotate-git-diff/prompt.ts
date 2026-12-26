@@ -15,13 +15,9 @@ function formatScopeLabel(comment: DiffReviewComment): string {
   }
 }
 
-function getCommentFilePath(file: ReviewFile | undefined): string {
-  if (file == null) return "(unknown file)";
-  return file.gitDiff?.displayPath ?? file.path;
-}
-
 function formatLocation(comment: DiffReviewComment, file: ReviewFile | undefined): string {
-  const filePath = getCommentFilePath(file);
+  const comparison = comment.scope === "all" ? null : file?.gitDiff;
+  const filePath = comparison?.displayPath ?? file?.path ?? "(unknown file)";
   const scopePrefix = `[${formatScopeLabel(comment)}] `;
 
   if (comment.side === "file" || comment.startLine == null) {
