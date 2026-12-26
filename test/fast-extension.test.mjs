@@ -1417,3 +1417,26 @@ test("ultrafast verifies configured auth at activation and before each request",
   configured = true;
   assert.equal(await request(), undefined);
 });
+
+test("Ultrafast uses a single auth decision for each command and request", async (t) => {
+  const { projectDir, agentDir } = setupTempDirs(t);
+  setAgentDir(t, agentDir);
+  const harness = createExtensionHarness();
+  (await loadExtension("extensions/fast/index.ts"))(harness.pi);
+  const { ctx, statuses } = createContext({ cwd: projectDir, model: ultrafastModel() });
+  await getHandler(harness, "session_start")({}, ctx);
+  let checks = 0;
+  ctx.modelRegistry.isUsingOAuth = () => {
+    checks++;
+    return false;
+  };
+  await getCommand(harness, "ultrafast").handler("", ctx);
+  assert.equal(checks, 1);
+  const result = await getHandler(harness, "before_provider_request")(
+    { payload: { model: ctx.model.id } },
+    ctx,
+  );
+  assert.equal(checks, 2);
+  assert.equal(result.service_tier, "ultrafast");
+  assert.equal(statuses.at(-1).value, "ultrafast");
+});
