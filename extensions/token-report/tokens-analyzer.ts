@@ -360,10 +360,6 @@ export function analyzeSessionEntries(
   const primaryCoverage: UsageCoverage = { assistantMessages: 0, withUsage: 0, withoutUsage: 0 };
   const modelUsage = new Map<string, ModelUsage>();
   const toolUsage = new Map<string, ToolUsage>();
-  const toolSourceUsage = new Map<
-    string,
-    { source: ToolSourceEstimate; callCount: number; approxTokens: number; tools: Set<string> }
-  >();
   const timeline: MutableTurn[] = [];
   let currentTurn: MutableTurn | undefined;
   let totalToolResults = 0;
@@ -373,6 +369,27 @@ export function analyzeSessionEntries(
 
   // Cache-miss detection is kept separate so the session aggregation below only coordinates it.
   const cacheMissAnalyzer = createCacheMissAnalyzer(priceSource);
+
+  function getToolUsage(toolName: string): ToolUsage {
+    const existing = toolUsage.get(toolName);
+    if (existing) {
+      return existing;
+    }
+    const source = estimateToolSource(toolName, toolCatalogByName.get(toolName));
+    const tool: ToolUsage = {
+      toolName,
+      callCount: 0,
+      resultCount: 0,
+      errorCount: 0,
+      approxTokens: 0,
+      nestedUsage: createUsageTotals(),
+      nestedUsageResultCount: 0,
+      mcp: source.kind === "mcp-proxy" || source.kind === "mcp-direct",
+      source,
+    };
+    toolUsage.set(toolName, tool);
+    return tool;
+  }
 
   for (const entry of entries) {
     // Cache-miss detection: compaction and branch_summary legitimately change context — clear prev.
@@ -489,39 +506,15 @@ export function analyzeSessionEntries(
             continue;
           }
 
-          const source = estimateToolSource(block.name, toolCatalogByName.get(block.name));
-          const existing = toolUsage.get(block.name) ?? {
-            toolName: block.name,
-            callCount: 0,
-            resultCount: 0,
-            errorCount: 0,
-            approxTokens: 0,
-            nestedUsage: createUsageTotals(),
-            nestedUsageResultCount: 0,
-            mcp: source.kind === "mcp-proxy" || source.kind === "mcp-direct",
-            source,
-          };
-          existing.callCount += 1;
-          const argApproxTokens = Math.ceil(safeArgChars(block.arguments) / CHARS_PER_TOKEN);
-          existing.approxTokens += argApproxTokens;
-          toolUsage.set(block.name, existing);
-
-          const sourceBucket = toolSourceUsage.get(source.key) ?? {
-            source,
-            callCount: 0,
-            approxTokens: 0,
-            tools: new Set<string>(),
-          };
-          sourceBucket.callCount += 1;
-          sourceBucket.approxTokens += argApproxTokens;
-          sourceBucket.tools.add(block.name);
-          toolSourceUsage.set(source.key, sourceBucket);
+          const tool = getToolUsage(block.name);
+          tool.callCount += 1;
+          tool.approxTokens += Math.ceil(safeArgChars(block.arguments) / CHARS_PER_TOKEN);
 
           turn.toolCalls.total += 1;
           turn.toolCallCounts.set(block.name, (turn.toolCallCounts.get(block.name) ?? 0) + 1);
-          if (source.kind === "mcp-proxy" || source.kind === "mcp-direct") {
+          if (tool.mcp) {
             turn.toolCalls.mcp += 1;
-            if (source.kind === "mcp-proxy") {
+            if (tool.source.kind === "mcp-proxy") {
               mcpProxyCalls += 1;
             } else {
               mcpDirectCalls += 1;
@@ -548,29 +541,12 @@ export function analyzeSessionEntries(
     }
 
     if (typeof message.toolName === "string") {
-      const source = estimateToolSource(message.toolName, toolCatalogByName.get(message.toolName));
-      const existing = toolUsage.get(message.toolName) ?? {
-        toolName: message.toolName,
-        callCount: 0,
-        resultCount: 0,
-        errorCount: 0,
-        approxTokens: 0,
-        nestedUsage: createUsageTotals(),
-        nestedUsageResultCount: 0,
-        mcp: source.kind === "mcp-proxy" || source.kind === "mcp-direct",
-        source,
-      };
-      existing.resultCount += 1;
+      const tool = getToolUsage(message.toolName);
+      tool.resultCount += 1;
       if (message.isError) {
-        existing.errorCount += 1;
+        tool.errorCount += 1;
       }
-      const resultApproxTokens = Math.ceil(resultContentChars(message.content) / CHARS_PER_TOKEN);
-      existing.approxTokens += resultApproxTokens;
-      toolUsage.set(message.toolName, existing);
-      const resultSourceBucket = toolSourceUsage.get(source.key);
-      if (resultSourceBucket) {
-        resultSourceBucket.approxTokens += resultApproxTokens;
-      }
+      tool.approxTokens += Math.ceil(resultContentChars(message.content) / CHARS_PER_TOKEN);
     }
 
     // Pi-standard ToolResultMessage.usage is the source of truth for tool spend.
@@ -624,6 +600,14 @@ export function analyzeSessionEntries(
     toolEntry.observedLatency = { medianMs, maxMs, pairedCount: latencies.length };
   }
 
+  const byTool = [...toolUsage.values()].sort(
+    (left, right) =>
+      right.approxTokens - left.approxTokens ||
+      right.callCount - left.callCount ||
+      right.resultCount - left.resultCount ||
+      left.toolName.localeCompare(right.toolName),
+  );
+
   return {
     cacheMisses: cacheMissAnalyzer.summarize(),
     session: {
@@ -662,38 +646,16 @@ export function analyzeSessionEntries(
     },
     tools: {
       precision: "estimated",
-      totalCalls: [...toolUsage.values()].reduce((sum, tool) => sum + tool.callCount, 0),
+      totalCalls: byTool.reduce((sum, tool) => sum + tool.callCount, 0),
       totalResults: totalToolResults,
       totalErrors: totalToolErrors,
       mcpCalls: mcpProxyCalls + mcpDirectCalls,
       mcpProxyCalls,
       mcpDirectCalls,
-      byTool: [...toolUsage.values()].sort(
-        (left, right) =>
-          right.approxTokens - left.approxTokens ||
-          right.callCount - left.callCount ||
-          right.resultCount - left.resultCount ||
-          left.toolName.localeCompare(right.toolName),
-      ),
-      mcpApproxTokens: [...toolUsage.values()].reduce(
-        (sum, tool) => (tool.mcp ? sum + tool.approxTokens : sum),
-        0,
-      ),
-      totalToolApproxTokens: [...toolUsage.values()].reduce(
-        (sum, tool) => sum + tool.approxTokens,
-        0,
-      ),
-      bySource: [...toolSourceUsage.values()]
-        .map((bucket) => ({
-          source: bucket.source,
-          callCount: bucket.callCount,
-          approxTokens: bucket.approxTokens,
-          tools: [...bucket.tools].sort((left, right) => left.localeCompare(right)),
-        }))
-        .sort(
-          (left, right) =>
-            right.callCount - left.callCount || left.source.label.localeCompare(right.source.label),
-        ),
+      byTool,
+      mcpApproxTokens: byTool.reduce((sum, tool) => (tool.mcp ? sum + tool.approxTokens : sum), 0),
+      totalToolApproxTokens: byTool.reduce((sum, tool) => sum + tool.approxTokens, 0),
+      bySource: groupToolsBySource(byTool),
     },
     caveats: [
       "Primary token and cost totals use provider-reported assistant usage plus session usage entries (cache_warm and other kinds) and compaction/branch-summary spend; usage entries are not assistant messages or turns.",
@@ -979,6 +941,28 @@ function collectActiveBranchIds(
     currentId = byId.get(currentId)?.parentId;
   }
   return branch;
+}
+
+// A result can precede its call or be the only event for a tool on the active branch.
+function groupToolsBySource(tools: readonly ToolUsage[]): ToolSourceUsage[] {
+  const groups = new Map<string, ToolSourceUsage>();
+  for (const tool of tools) {
+    let group = groups.get(tool.source.key);
+    if (!group) {
+      group = { source: tool.source, callCount: 0, approxTokens: 0, tools: [] };
+      groups.set(tool.source.key, group);
+    }
+    group.callCount += tool.callCount;
+    group.approxTokens += tool.approxTokens;
+    group.tools.push(tool.toolName);
+  }
+  for (const group of groups.values()) {
+    group.tools.sort((left, right) => left.localeCompare(right));
+  }
+  return [...groups.values()].sort(
+    (left, right) =>
+      right.callCount - left.callCount || left.source.label.localeCompare(right.source.label),
+  );
 }
 
 function estimateToolSource(toolName: string, catalogEntry?: ToolCatalogEntry): ToolSourceEstimate {
