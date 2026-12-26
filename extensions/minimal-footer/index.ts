@@ -5,6 +5,8 @@ import { basename } from "node:path";
 import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
+  USAGE_SLOTS,
+  type UsageSummaryWindowsConfig,
   fetchOpenAICodexUsage,
   formatUsageStatus,
   formatUsageSummary,
@@ -95,16 +97,7 @@ interface MinimalFooterConfig {
     enabled: boolean;
     cacheTtlMs: number;
     requestTimeoutMs: number;
-    windows: {
-      primary: {
-        enabled: boolean;
-        label: string;
-      };
-      secondary: {
-        enabled: boolean;
-        label: string;
-      };
-    };
+    windows: UsageSummaryWindowsConfig;
   };
   experimentalMarker: {
     enabled: boolean;
@@ -163,8 +156,15 @@ function mergeConfig(
   const context = overrides.context;
   const dumbZone = context?.dumbZone;
   const codexUsage = overrides.codexUsage;
-  const primaryWindow = codexUsage?.windows?.primary;
-  const secondaryWindow = codexUsage?.windows?.secondary;
+  const windows = { ...base.codexUsage.windows };
+  for (const slot of USAGE_SLOTS) {
+    const override = codexUsage?.windows?.[slot];
+    const defaults = windows[slot];
+    windows[slot] = {
+      enabled: normalizeBoolean(override?.enabled, defaults.enabled),
+      label: normalizeLabel(override?.label, defaults.label),
+    };
+  }
   const experimentalMarker = overrides.experimentalMarker;
   const gitStatus = overrides.gitStatus;
 
@@ -188,22 +188,7 @@ function mergeConfig(
         codexUsage?.requestTimeoutMs,
         base.codexUsage.requestTimeoutMs,
       ),
-      windows: {
-        primary: {
-          enabled: normalizeBoolean(
-            primaryWindow?.enabled,
-            base.codexUsage.windows.primary.enabled,
-          ),
-          label: normalizeLabel(primaryWindow?.label, base.codexUsage.windows.primary.label),
-        },
-        secondary: {
-          enabled: normalizeBoolean(
-            secondaryWindow?.enabled,
-            base.codexUsage.windows.secondary.enabled,
-          ),
-          label: normalizeLabel(secondaryWindow?.label, base.codexUsage.windows.secondary.label),
-        },
-      },
+      windows,
     },
     experimentalMarker: {
       enabled: normalizeBoolean(experimentalMarker?.enabled, base.experimentalMarker.enabled),
@@ -255,8 +240,7 @@ function loadConfig(ctx: ProjectConfigContext): MinimalFooterConfig {
 
 function shouldShowCodexUsage(config: MinimalFooterConfig): boolean {
   return (
-    config.codexUsage.enabled &&
-    (config.codexUsage.windows.primary.enabled || config.codexUsage.windows.secondary.enabled)
+    config.codexUsage.enabled && USAGE_SLOTS.some((slot) => config.codexUsage.windows[slot].enabled)
   );
 }
 
