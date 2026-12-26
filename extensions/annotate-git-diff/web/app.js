@@ -474,11 +474,12 @@ function renderBinaryPreview(file, contents) {
 
   const showComparison = state.currentScope !== "all";
   const cards = [];
+  const noPreview = file.kind === "image" ? "No image preview available" : "Binary file present";
   const pushCard = (label, exists, previewUrl) => {
     const body = exists
       ? file.kind === "image" && previewUrl
         ? `<img class="binary-preview-image" src="${previewUrl}" alt="${escapeHtml(label)} preview">`
-        : `<div class="binary-preview-empty">Binary file present</div>`
+        : `<div class="binary-preview-empty">${noPreview}</div>`
       : `<div class="binary-preview-empty">Not present in this side</div>`;
     cards.push(`
 			<div class="binary-preview-card">

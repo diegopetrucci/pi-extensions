@@ -99,17 +99,21 @@ test("annotate-git-diff terminates Git revision parsing before diff-tree and tex
   );
   await assertSentinelUnchanged(tempRoot, sentinelPath);
 
-  for (const kind of ["binary", "image"]) {
-    const contents = await loadReviewFileContents(
-      pi,
-      repoRoot,
-      createReviewFile(kind),
-      "commits",
-      maliciousSha,
-    );
-    assert.equal(contents.kind, kind);
-    await assertSentinelUnchanged(tempRoot, sentinelPath);
-  }
+  await assert.rejects(
+    loadReviewFileContents(pi, repoRoot, createReviewFile("image"), "commits", maliciousSha),
+    /git ls-tree exited with/,
+  );
+  await assertSentinelUnchanged(tempRoot, sentinelPath);
+
+  const binary = await loadReviewFileContents(
+    pi,
+    repoRoot,
+    createReviewFile("binary"),
+    "commits",
+    maliciousSha,
+  );
+  assert.equal(binary.modifiedExists, false);
+  await assertSentinelUnchanged(tempRoot, sentinelPath);
 });
 
 test("getCommitFiles stops before diff-tree when first-parent lookup times out", async () => {
@@ -416,6 +420,103 @@ test("binary comparisons check presence without reading the worktree or returnin
   );
 });
 
+test("image snapshots distinguish committed deletions, local deletions and empty files", async (t) => {
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-image-states-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  const local = "a file's [1].png";
+  await writeFile(path.join(repoDir, "deleted.png"), MINIMAL_PNG);
+  await writeFile(path.join(repoDir, local), MINIMAL_PNG);
+  await writeFile(path.join(repoDir, "empty.png"), "");
+  await writeFile(path.join(repoDir, "local-empty.png"), "");
+  git(repoDir, "add", ".");
+  git(repoDir, "commit", "-m", "images");
+  git(repoDir, "switch", "-c", "topic");
+  git(repoDir, "rm", "deleted.png");
+  git(repoDir, "commit", "-m", "remove image");
+  await rm(path.join(repoDir, local));
+  await rm(path.join(repoDir, "local-empty.png"));
+
+  const data = await getReviewWindowData(pi, repoDir);
+  const files = new Map(data.files.map((file) => [file.path, file]));
+  const url = `data:image/png;base64,${MINIMAL_PNG.toString("base64")}`;
+  for (const [name, exists, preview] of [
+    ["deleted.png", false, null],
+    [local, true, url],
+    ["empty.png", true, null],
+    ["local-empty.png", true, null],
+  ]) {
+    const snapshot = await loadReviewFileContents(
+      pi,
+      repoDir,
+      files.get(name),
+      "all",
+      null,
+      data.branchMergeBaseSha,
+    );
+    assert.equal(snapshot.modifiedExists, exists, name);
+    assert.equal(snapshot.modifiedPreviewUrl, preview, name);
+  }
+  const diff = await loadReviewFileContents(
+    pi,
+    repoDir,
+    files.get("deleted.png"),
+    "branch",
+    null,
+    data.branchMergeBaseSha,
+  );
+  assert.equal(diff.originalPreviewUrl, url);
+  assert.equal(diff.modifiedExists, false);
+});
+
+test("image symlinks are present without a preview in the working tree and HEAD", async (t) => {
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-image-link-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  const link = path.join(repoDir, "link.png");
+  await writeFile(path.join(scratchDir, "target.png"), MINIMAL_PNG);
+  try {
+    await fsPromises.symlink("../target.png", link);
+  } catch (error) {
+    if (process.platform !== "win32" || error.code !== "EPERM") throw error;
+    return t.skip("Creating symlinks requires permission on Windows");
+  }
+  git(repoDir, "add", "link.png");
+  git(repoDir, "commit", "-m", "image link");
+  for (const inWorkingTree of [true, false]) {
+    if (!inWorkingTree) await rm(link);
+    const { files } = await getReviewWindowData(pi, repoDir);
+    assert.equal(files[0].hasWorkingTreeFile, inWorkingTree);
+    const snapshot = await loadReviewFileContents(pi, repoDir, files[0], "all");
+    assert.equal(snapshot.modifiedExists, true);
+    assert.equal(snapshot.modifiedPreviewUrl, null);
+  }
+});
+
+test("image previews reject failures in either pipeline stage even with partial output", async (t) => {
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-image-failure-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  await writeFile(path.join(repoDir, "image.png"), MINIMAL_PNG);
+  git(repoDir, "add", ".");
+  git(repoDir, "commit", "-m", "image");
+  await rm(path.join(repoDir, "image.png"));
+  const { files } = await getReviewWindowData(pi, repoDir);
+  for (const stage of ["git", "base64"]) {
+    const failingPi = {
+      exec(command, args, options) {
+        if (command !== "bash") return pi.exec(command, args, options);
+        const fail = `${stage}() { printf YQ==; echo '${stage} failed' >&2; return 9; }`;
+        return pi.exec(command, [args[0], `${fail}\n${args[1]}`], options);
+      },
+    };
+    await assert.rejects(
+      loadReviewFileContents(failingPi, repoDir, files[0], "all"),
+      new RegExp(`${stage} failed`),
+    );
+  }
+});
+
 for (const kind of ["text", "image", "binary"]) {
   test(`interrupted ${kind} reads report an error instead of empty or missing content`, async () => {
     const read = (result) =>
@@ -493,27 +594,33 @@ function denyFileAccess(t, module, method) {
   });
 }
 
-test("unreadable working files report the read error in every text view", async (t) => {
+test("unreadable working files report the read error in every text and image view", async (t) => {
   const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-denied-"));
   t.after(() => rm(scratchDir, { recursive: true, force: true }));
   const { pi, git, repoDir } = await createRepo(scratchDir);
   const pathName = path.join(repoDir, "story.txt");
+  const imagePath = path.join(repoDir, "photo.png");
   await writeFile(pathName, "before\n");
+  await writeFile(imagePath, "");
   git(repoDir, "add", ".");
   git(repoDir, "commit", "-m", "base");
   await writeFile(pathName, "after\n");
+  await writeFile(imagePath, MINIMAL_PNG);
   const { files, commits, branchMergeBaseSha } = await getReviewWindowData(pi, repoDir);
-  const [workingFile] = await getCommitFiles(pi, repoDir, commits[0].sha);
+  const workingFiles = await getCommitFiles(pi, repoDir, commits[0].sha);
   denyFileAccess(t, fsPromises, "readFile");
-  for (const [file, scope, sha] of [
-    [files[0], "all", null],
-    [files[0], "branch", null],
-    [workingFile, "commits", commits[0].sha],
+  for (const [entries, scope, sha] of [
+    [files, "all", null],
+    [files, "branch", null],
+    [workingFiles, "commits", commits[0].sha],
   ]) {
-    await assert.rejects(
-      loadReviewFileContents(pi, repoDir, file, scope, sha, branchMergeBaseSha),
-      { code: "EACCES" },
-    );
+    assert.deepEqual(sortedPaths(entries), ["photo.png", "story.txt"]);
+    for (const file of entries) {
+      await assert.rejects(
+        loadReviewFileContents(pi, repoDir, file, scope, sha, branchMergeBaseSha),
+        { code: "EACCES" },
+      );
+    }
   }
 });
 
@@ -690,18 +797,22 @@ test("returns the working tree for all file kinds in an unborn repository", asyn
   const { pi, git, repoDir } = await createRepo(scratchDir);
   await writeFile(path.join(repoDir, "unstaged.txt"), "unstaged content\n");
   await writeFile(path.join(repoDir, "staged.txt"), "staged content\n");
-  await writeFile(path.join(repoDir, "removed.txt"), "only in the index\n");
-  git(repoDir, "add", "staged.txt", "removed.txt");
-  await rm(path.join(repoDir, "removed.txt"));
+  const removedNames = ["removed.txt", "removed.png"];
+  for (const name of removedNames) await writeFile(path.join(repoDir, name), "only in the index\n");
+  git(repoDir, "add", "staged.txt", ...removedNames);
+  for (const name of removedNames) await rm(path.join(repoDir, name));
   await writeFile(path.join(repoDir, "empty.txt"), "");
   await writeFile(path.join(repoDir, "photo.png"), MINIMAL_PNG);
 
   const data = await getReviewWindowData(pi, repoDir);
   assert.equal(data.repositoryHasHead, false);
   assert.equal(data.branchMergeBaseSha, null);
-  const removed = data.files.find((file) => file.path === "removed.txt");
-  const missing = await loadReviewFileContents(pi, repoDir, removed, "all");
-  assert.equal(missing.modifiedExists, false);
+  for (const name of removedNames) {
+    const removed = data.files.find((file) => file.path === name);
+    const missing = await loadReviewFileContents(pi, repoDir, removed, "all");
+    assert.equal(missing.modifiedExists, false);
+    assert.equal(missing.modifiedPreviewUrl, null);
+  }
   const branchFiles = data.files.filter((file) => file.inGitDiff);
   const workingTreeFiles = await getCommitFiles(pi, repoDir, "__tlh_working_tree__");
 

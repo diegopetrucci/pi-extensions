@@ -2631,6 +2631,25 @@ test(
       },
     );
 
+    await t.test("distinguishes an image without a preview from a missing image", async () => {
+      const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+      const [file] = data.files;
+      file.kind = "image";
+      file.mimeType = "image/png";
+      const { context, elements } = await loadAnnotateGitDiffUiFixture(data);
+      context.contents = {
+        originalExists: true,
+        originalPreviewUrl: null,
+        modifiedExists: false,
+        modifiedPreviewUrl: null,
+      };
+      vm.runInContext("renderBinaryPreview(activeFile(), contents)", context);
+      const html = elements.get("binary-preview").innerHTML;
+      assert.match(html, /present<\/span>[\s\S]*No image preview available/);
+      assert.match(html, /absent<\/span>[\s\S]*Not present/);
+      assert.doesNotMatch(html, /<img/);
+    });
+
     await t.test("shows a T badge for a file type change", async () => {
       const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
       data.files[0].gitDiff.status = "type-changed";
