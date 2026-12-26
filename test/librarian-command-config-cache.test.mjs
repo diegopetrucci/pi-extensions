@@ -10,6 +10,8 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -470,6 +472,34 @@ test("librarian rejects partial error text, lets caller abort win partial text, 
     status: "done",
     content: "final answer",
   });
+});
+
+test("librarian rejects a cache resolving to a filesystem root before locking", async (t) => {
+  const { cleanupExpiredCache } = (await import("../extensions/librarian/index.ts")).__test__;
+  const { cacheRoot } = setupLibrarianEnv(t);
+  const volume = path.parse(cacheRoot).root;
+  const resolve = t.mock.method(fsPromises, "realpath", async () => volume);
+  const open = t.mock.method(fsPromises, "open", () => assert.fail("unexpected cache lock"));
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(cleanupExpiredCache(cacheRoot), /filesystem root/);
+    assert.equal(open.mock.callCount(), 0);
+  } finally {
+    open.mock.restore();
+    resolve.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("librarian prepares a missing cache directory and releases its cleanup lock", async (t) => {
+  const { cleanupExpiredCache, CLEANUP_LOCK_FILE } = (
+    await import("../extensions/librarian/index.ts")
+  ).__test__;
+  const { cacheRoot } = setupLibrarianEnv(t);
+  assert.equal(existsSync(cacheRoot), false);
+  assert.deepEqual(await cleanupExpiredCache(cacheRoot), { deleted: 0, errors: [] });
+  assert.ok(statSync(cacheRoot).isDirectory());
+  assert.equal(existsSync(path.join(cacheRoot, CLEANUP_LOCK_FILE)), false);
 });
 
 test("librarian cleanup preserves recent live owners despite delayed heartbeats", async (t) => {

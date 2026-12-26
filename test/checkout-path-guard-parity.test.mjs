@@ -42,6 +42,14 @@ test("checkout path-guard copies share one containment policy", async (t) => {
   }
 
   for (const { name, module } of modules) {
+    const volume = path.parse(fixture.checkout).root;
+    for (const tool of ["read", "grep", "find", "ls"]) {
+      assert.equal(
+        await module.assertToolPathInsideCwd(volume, fixture.checkout, tool),
+        undefined,
+        name + ": " + tool + " under an explicit filesystem root",
+      );
+    }
     assert.equal(
       await module.assertToolPathInsideCwd(fixture.checkout, "README.md", "read"),
       undefined,

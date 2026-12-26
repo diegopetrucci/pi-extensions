@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { resolveRunCwd, resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
-import { isInside } from "./is-inside.ts";
+import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -287,6 +287,8 @@ async function assertMutationPathInsideCwd(
   try {
     const root = await fs.realpath(cwd).catch(() => path.resolve(cwd));
     const lexicalCwd = path.resolve(cwd);
+    if (isFilesystemRoot(lexicalCwd) || isFilesystemRoot(root))
+      return `${toolName} requires a checkout below the filesystem root.`;
     const escapes = (resolved: string) =>
       !isInside(root, resolved) && !isInside(lexicalCwd, resolved);
     const { strict, fallbacks } = toolPathCandidates(toolName, rawPath, cwd);
