@@ -77,6 +77,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/notification-eligibility.ts`,
     }),
   ),
+  ...["quiet-tools", "token-report", "developer"].map((role) =>
+    Object.freeze({
+      source: "shared/builtin-tools/builtin-tools.ts",
+      destination: `extensions/${role}/builtin-tools.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/footer/git-status.ts",
     destination: "extensions/minimal-footer/git-status.ts",

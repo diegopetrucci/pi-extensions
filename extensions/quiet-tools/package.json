@@ -16,6 +16,7 @@
     "directory": "extensions/quiet-tools"
   },
   "files": [
+    "builtin-tools.ts",
     "index.ts",
     "read-range.ts",
     "README.md",

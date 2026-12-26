@@ -19,6 +19,7 @@
     "index.ts",
     "subagent-thinking.ts",
     "subagent-tool-calls.ts",
+    "builtin-tools.ts",
     "subagent-mcp.ts",
     "pi-tool-paths.ts",
     "is-inside.ts",
