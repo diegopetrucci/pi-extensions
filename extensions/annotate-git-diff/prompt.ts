@@ -6,7 +6,9 @@ function formatScopeLabel(comment: DiffReviewComment): string {
       return "branch diff";
     case "commits":
       return comment.commitKind === "working-tree"
-        ? "working tree changes"
+        ? comment.beforeRefresh === true
+          ? "working tree changes before refresh, location may be outdated"
+          : "working tree changes"
         : comment.commitShort
           ? `commit ${comment.commitShort}`
           : "commit";

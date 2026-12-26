@@ -7,33 +7,24 @@
 <script>
 __INLINE_TAILWIND_JS__
 </script>
-<style>
-  :root {
-              --color-review-bg: #0d1117;
-              --color-review-inset: #010409;
-              --color-review-panel: #151b23;
-              --color-review-panel-hover: #1f242c;
-              --color-review-border: #3d444d;
-              --color-review-border-muted: #2f353d;
-              --color-review-text: #f0f6fc;
-              --color-review-muted: #9198a1;
-              --color-review-subtle: #6e7681;
-              --color-review-accent: #4493f8;
-              --color-review-accent-emphasis: #1f6feb;
-              --color-review-success: #3fb950;
-              --color-review-success-emphasis: #238636;
-              --color-review-danger: #f85149;
-              --color-review-attention: #d29922;
-            }
-
-            .bg-review-bg { background-color: var(--color-review-bg); }
-            .bg-review-panel { background-color: var(--color-review-panel); }
-            .border-review-border { border-color: var(--color-review-border); }
-            .text-review-text { color: var(--color-review-text); }
-            .text-review-muted { color: var(--color-review-muted); }
-            .placeholder\:text-review-muted::placeholder { color: var(--color-review-muted); }
-            .focus\:border-review-accent:focus { border-color: var(--color-review-accent); }
-            .focus\:ring-review-accent:focus { --tw-ring-color: var(--color-review-accent); }
+<style type="text/tailwindcss">
+  @theme {
+    --color-review-bg: #0d1117;
+    --color-review-inset: #010409;
+    --color-review-panel: #151b23;
+    --color-review-panel-hover: #1f242c;
+    --color-review-border: #3d444d;
+    --color-review-border-muted: #2f353d;
+    --color-review-text: #f0f6fc;
+    --color-review-muted: #9198a1;
+    --color-review-subtle: #6e7681;
+    --color-review-accent: #4493f8;
+    --color-review-accent-emphasis: #1f6feb;
+    --color-review-success: #3fb950;
+    --color-review-success-emphasis: #238636;
+    --color-review-danger: #f85149;
+    --color-review-attention: #d29922;
+  }
 </style>
 <style>
   html, body {
@@ -650,6 +641,10 @@ __INLINE_TAILWIND_JS__
   </div>
 
   <div id="paste-error" role="alert" class="max-h-24 shrink-0 overflow-auto border-b border-[#da3633] bg-[#2d1216] px-4 py-2 text-sm text-[#ffb3af] [overflow-wrap:anywhere] empty:hidden"></div>
+  <details id="previous-notes" hidden class="max-h-[35vh] shrink-0 overflow-auto border-b border-review-border">
+    <summary class="cursor-pointer px-4 py-2 text-sm text-[#d29922]">Working tree notes from before refresh · Locations may be outdated</summary>
+    <div id="previous-notes-list"></div>
+  </details>
   <div id="content-layout" class="flex min-h-0 flex-1">
     <aside id="sidebar" class="flex min-h-0 shrink-0 flex-col border-r border-review-border bg-[#0d1117]" style="width: 280px; min-width: 280px; flex-basis: 280px; overflow: hidden;">
     <div class="border-b border-review-border px-4 py-3">
@@ -674,7 +669,7 @@ __INLINE_TAILWIND_JS__
     <main id="main-pane" class="flex min-h-0 min-w-0 flex-1 flex-col bg-[#0d1117]">
     <div class="flex items-center justify-between gap-4 border-b border-review-border bg-[#0d1117] px-4 py-2">
       <div class="gh-file-header min-w-0 flex-1">
-        <button type="button" id="file-collapse-button" class="icon-button" title="Collapse file" aria-label="Collapse file" style="width:22px;height:22px;">
+        <button type="button" id="file-collapse-button" class="icon-button" title="Collapse file" aria-label="Collapse file" aria-controls="editor-container" aria-expanded="true" style="width:22px;height:22px;">
           <svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="currentColor"><path d="M12.78 6.22a.749.749 0 0 1 0 1.06l-4.25 4.25a.749.749 0 0 1-1.06 0L3.22 7.28a.749.749 0 1 1 1.06-1.06L8 9.939l3.72-3.719a.749.749 0 0 1 1.06 0Z"/></svg>
         </button>
         <span id="file-status-badge" class="gh-status" style="display:none;"></span>
@@ -923,6 +918,7 @@ window.__reviewAssetConfig = __INLINE_ASSET_CONFIG__;
       const key = e.key.toLowerCase();
       if (key === "w") {
         e.preventDefault();
+        if (typeof submitDraftOnClose === "function") submitDraftOnClose();
         if (window.glimpse && typeof window.glimpse.close === "function") window.glimpse.close();
         else if (typeof window.close === "function") window.close();
         return;
