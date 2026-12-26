@@ -1,0 +1,19 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { discoverPackages } from "../scripts/release-workspace.mjs";
+import { collectionEntries } from "../scripts/sync-collection.mjs";
+import { repoRoot } from "./workspace-package-helpers.mjs";
+
+const packages = await discoverPackages(repoRoot);
+const root = packages.find((pkg) => pkg.umbrella).manifest;
+const read = (file) => readFileSync(path.join(repoRoot, file), "utf8");
+test("collection entries are current and ordered", () => {
+  const { extensions, skills } = root.pi;
+  assert.deepEqual(
+    { extensions, skills },
+    collectionEntries(packages),
+    "run npm run sync:collection",
+  );
+});
