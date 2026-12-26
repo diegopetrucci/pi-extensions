@@ -297,7 +297,11 @@ function createWebScoutCustomTools(
       fetchImpl: options.fetchImpl,
       apiKey: getExaApiKey(options.env),
     });
-    return { content: [{ type: "text" as const, text }], details: undefined };
+    const retrievedAt = new Date().toISOString();
+    return {
+      content: [{ type: "text" as const, text: `Retrieved at ${retrievedAt}\n\n${text}` }],
+      details: undefined,
+    };
   };
   const search = defineTool({
     name: "web_search",
@@ -556,7 +560,7 @@ Stay tightly scoped to the caller's stated research question. Do not broaden int
 
 ## Citation discipline
 
-Every factual claim must be tied to a URL, a UTC retrieval timestamp, and a verbatim quote of <= 25 words from the source. Flag any source whose publication date is older than 12 months at the time of retrieval.
+Every factual claim must be tied to a URL, a UTC retrieval timestamp, and a verbatim quote of <= 25 words from the source. Use the leading "Retrieved at" timestamp supplied by web_search or fetch_url for that retrieval. Flag any source whose publication date is older than 12 months at the time of retrieval.
 
 ## No fabrication
 
@@ -592,7 +596,7 @@ Return a concise markdown report:
 ## Research target and scope
 
 ## Key findings
-- Each finding with citation (URL, UTC retrieval date, <= 25-word verbatim quote).
+- Each finding with citation (URL, UTC retrieval timestamp, <= 25-word verbatim quote).
 
 ## Limitations
 - Access problems, stale sources, or unverifiable claims.

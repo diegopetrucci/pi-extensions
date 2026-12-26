@@ -95,7 +95,7 @@ test("web_search calls Exa statelessly without a key and parses SSE", async () =
   const fetchImpl = mockFetch(() => okResponse("result text"));
   const [search] = createWebScoutCustomTools({ fetchImpl, env: {} });
   const result = await search.execute("id", { query: "q", numResults: 99 });
-  assert.equal(result.content[0].text, "result text");
+  assert.match(result.content[0].text, /^Retrieved at [^\n]+Z\n\nresult text$/);
   const call = fetchImpl.calls[0];
   assert.equal(call.url, "https://mcp.exa.ai/mcp");
   assert.equal(call.init.method, "POST");
@@ -334,4 +334,21 @@ test("Exa limits floor and clamp explicit numbers and default only when absent",
     await fetchUrl.execute("id", { url: "https://example.test", maxCharacters: requested });
     assert.equal(fetchImpl.calls.at(-1).body.params.arguments.maxCharacters, chars);
   }
+});
+
+test("each web tool includes a host UTC timestamp from completed retrieval", async (t) => {
+  const { createWebScoutCustomTools, buildSystemPrompt } = (await loadRuntime()).__test__;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-03-16T23:59:58Z") });
+  const fetchImpl = mockFetch(() => {
+    t.mock.timers.tick(1000);
+    return okResponse("content");
+  });
+  const [search, fetchUrl] = createWebScoutCustomTools({ fetchImpl, env: {} });
+  const first = await search.execute("1", { query: "q" });
+  const second = await fetchUrl.execute("2", { url: "https://example.test" });
+  assert.equal(first.content[0].text, "Retrieved at 2026-03-16T23:59:59.000Z\n\ncontent");
+  assert.equal(second.content[0].text, "Retrieved at 2026-03-17T00:00:00.000Z\n\ncontent");
+  const prompt = buildSystemPrompt({ cwd: "/x", maxTurns: 8, maxRunSeconds: 480 });
+  assert.match(prompt, /URL, UTC retrieval timestamp,/);
+  assert.match(prompt, /Retrieved at/);
 });
