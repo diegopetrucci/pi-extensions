@@ -929,6 +929,52 @@ test("diff badges count terminated lines without discarding real blank lines", a
   }
 });
 
+for (const stage of ["frame", "timer"]) {
+  test(`late diff ${stage} cannot reveal a replacement model or dispose its listener`, async (t) => {
+    const { diff, ready, sentPayloads, window, context, elements } = await loadMonacoReview(t);
+    const frames = [];
+    context.requestAnimationFrame = (callback) => frames.push(callback);
+    const flushFrames = () => {
+      while (frames.length) frames.shift()();
+    };
+    const listeners = [];
+    diff.onDidUpdateDiff = (notify) => {
+      const listener = { notify, dispose: t.mock.fn() };
+      listeners.push(listener);
+      return listener;
+    };
+    ready();
+    const [placeholder] = listeners;
+    placeholder.notify();
+    if (stage === "timer") flushFrames();
+    const request = sentPayloads.find((p) => p.type === "request-file");
+    window.__reviewReceive({
+      ...request,
+      type: "file-data",
+      kind: "text",
+      originalContent: "old",
+      modifiedContent: "new",
+    });
+    const current = listeners[1];
+    assert.equal(placeholder.dispose.mock.callCount(), 1);
+    flushFrames();
+    t.mock.timers.tick(100);
+    if (stage === "frame") {
+      current.notify();
+      flushFrames();
+      t.mock.timers.tick(39);
+    } else {
+      t.mock.timers.tick(499);
+    }
+    const cover = elements.get("editor-cover");
+    assert.equal(cover.dataset.active, "true");
+    assert.equal(current.dispose.mock.callCount(), 0);
+    t.mock.timers.tick(1);
+    assert.equal(cover.dataset.active, "false");
+    assert.equal(current.dispose.mock.callCount(), 1);
+  });
+}
+
 async function loadClipboardReview(t) {
   const ui = await loadMonacoReview(t);
   ui.ready();

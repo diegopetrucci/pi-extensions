@@ -99,7 +99,8 @@ let singleEditor = null;
 let originalModel = null;
 let modifiedModel = null;
 let singleModel = null;
-let pendingDiffReveal = null; // { dispose: Disposable, timeoutId: number }
+let mountVersion = 0;
+let pendingDiffReveal = null;
 let originalDecorations = [];
 let modifiedDecorations = [];
 let singleDecorations = [];
@@ -1723,7 +1724,7 @@ function updateFileHeaderMeta(file) {
 function cancelPendingReveal() {
   if (!pendingDiffReveal) return;
   try {
-    pendingDiffReveal.dispose?.dispose();
+    pendingDiffReveal.subscription?.dispose();
   } catch {
     // Ignore stale Monaco disposables during remounts.
   }
@@ -1741,40 +1742,38 @@ function hideEditorForMount() {
   if (editorCoverEl) editorCoverEl.dataset.active = "true";
 }
 
-function armDiffRevealListener(onSettled) {
-  // Attach listener BEFORE setModel to avoid missing a synchronously-fired
-  // onDidUpdateDiff event (Monaco can compute diffs synchronously for small files).
-  cancelPendingReveal();
-  if (!diffEditor || typeof diffEditor.onDidUpdateDiff !== "function") {
-    pendingDiffReveal = { dispose: null, timeoutId: setTimeout(onSettled, 0) };
+function armDiffRevealListener(version) {
+  // Disposing a listener cannot revoke frames or timers it already scheduled.
+  const settleOnce = () => {
+    if (version !== mountVersion || !pendingDiffReveal) return;
+    cancelPendingReveal();
+    revealEditorNow();
+  };
+  if (typeof diffEditor.onDidUpdateDiff !== "function") {
+    pendingDiffReveal = { timeoutId: setTimeout(settleOnce, 0) };
     return;
   }
-  let fired = false;
-  const settleOnce = () => {
-    if (fired) return;
-    fired = true;
-    onSettled();
-  };
-  const dispose = diffEditor.onDidUpdateDiff(() => {
+  const subscription = diffEditor.onDidUpdateDiff(() => {
     // onDidUpdateDiff only signals that diff DATA is ready. Monaco still needs
     // follow-up frames to insert hide-unchanged view zones and repaint the
     // folded geometry. Wait RAF → force layout → RAF → small setTimeout so the
     // paint pipeline is guaranteed to have flushed before we drop the cover.
     requestAnimationFrame(() => {
+      if (version !== mountVersion) return;
       try {
         layoutEditor();
       } catch {
         // Ignore transient layout failures while Monaco settles.
       }
       requestAnimationFrame(() => {
-        setTimeout(settleOnce, 40);
+        if (version === mountVersion) setTimeout(settleOnce, 40);
       });
     });
   });
   // Safety net: force-reveal after 600ms so the UI never stays hidden on edge
   // cases where onDidUpdateDiff doesn't fire (identical models, Monaco quirks).
   const timeoutId = setTimeout(settleOnce, 600);
-  pendingDiffReveal = { dispose: { dispose: () => dispose.dispose() }, timeoutId };
+  pendingDiffReveal = { subscription, timeoutId };
 }
 
 function revealEditorNow() {
@@ -1783,6 +1782,8 @@ function revealEditorNow() {
 
 function mountFile(options = {}) {
   if (!diffEditor || !singleEditor || !monacoApi) return;
+  const version = ++mountVersion;
+  cancelPendingReveal();
   const file = activeFile();
   if (!file) {
     hideBinaryPreview();
@@ -1795,6 +1796,7 @@ function mountFile(options = {}) {
       singleModel.dispose();
       singleModel = null;
     }
+    if (originalModel || modifiedModel) diffEditor.setModel(null);
     if (originalModel) originalModel.dispose();
     if (modifiedModel) modifiedModel.dispose();
     originalModel = null;
@@ -1805,10 +1807,7 @@ function mountFile(options = {}) {
     // correct hideUnchangedRegions / renderSideBySide / added-only state.
     applyEditorOptions();
     hideEditorForMount();
-    armDiffRevealListener(() => {
-      cancelPendingReveal();
-      revealEditorNow();
-    });
+    armDiffRevealListener(version);
     diffEditor.setModel({ original: originalModel, modified: modifiedModel });
     updateDecorations();
     renderFileComments();
@@ -1828,7 +1827,6 @@ function mountFile(options = {}) {
   updateFileHeaderMeta(file);
 
   if (file.kind !== "text") {
-    cancelPendingReveal();
     revealEditorNow();
     renderBinaryPreview(file, contents);
     renderFileComments();
@@ -1837,13 +1835,13 @@ function mountFile(options = {}) {
   }
 
   hideBinaryPreview();
+  if (originalModel || modifiedModel) diffEditor.setModel(null);
   if (originalModel) originalModel.dispose();
   if (modifiedModel) modifiedModel.dispose();
   originalModel = null;
   modifiedModel = null;
 
   if (activeFileUsesSingleEditor()) {
-    cancelPendingReveal();
     setTextEditorMode("single");
     if (singleModel) {
       singleEditor.setModel(null);
@@ -1857,8 +1855,10 @@ function mountFile(options = {}) {
     updateDecorations();
     renderFileComments();
     requestAnimationFrame(() => {
+      if (version !== mountVersion) return;
       layoutEditor();
       requestAnimationFrame(() => {
+        if (version !== mountVersion) return;
         layoutEditor();
         revealEditorNow();
       });
@@ -1884,10 +1884,7 @@ function mountFile(options = {}) {
   hideEditorForMount();
   // Arm the reveal listener BEFORE setModel so a synchronously-fired
   // onDidUpdateDiff (possible for small files) can't be missed.
-  armDiffRevealListener(() => {
-    cancelPendingReveal();
-    revealEditorNow();
-  });
+  armDiffRevealListener(version);
   diffEditor.setModel({ original: originalModel, modified: modifiedModel });
   // Re-apply editor options AFTER setModel: Monaco can derive original-side
   // wrap overrides (`wordWrapOverride1`) from the swapped-in model, leaving the
@@ -1898,10 +1895,12 @@ function mountFile(options = {}) {
   updateDecorations();
   renderFileComments();
   requestAnimationFrame(() => {
+    if (version !== mountVersion) return;
     layoutEditor();
     if (options.restoreFileScroll) restoreFileScrollPosition();
     if (options.preserveScroll) restoreScrollState(scrollState);
     setTimeout(() => {
+      if (version !== mountVersion) return;
       layoutEditor();
       if (options.restoreFileScroll) restoreFileScrollPosition();
       if (options.preserveScroll) restoreScrollState(scrollState);
@@ -2224,6 +2223,7 @@ function resolveMonacoWorkerPath(vsBaseUrl, label) {
 }
 
 function disposeFailedMonacoSetup() {
+  mountVersion++;
   cancelPendingReveal();
   editorResizeObserver?.disconnect();
   editorResizeObserver = null;
