@@ -87,3 +87,7 @@ Then reload pi:
 
   Choose this alternative or the extension; do not combine them. The extension deliberately skips a model with an explicit `modelOverrides` entry, and older extension copies may not detect it.
 - `/context-cap status` reports the process-wide original/effective window and how many other extension holders still hold the cap. No settings or session files are written by this extension.
+
+### Context limit and footer warning
+
+Context Cap limits the active model’s window to 350,000 tokens when the model and its reserves allow it. Minimal Footer’s default warning also uses 350,000 tokens, but measures actual usage strictly above its threshold. Changing the footer warning leaves the cap alone. Adjust the defaults independently when either policy changes.
