@@ -215,8 +215,24 @@ const DEFAULT_MIN_CHARS_SAVED = 200;
 /** Default "older than N turns" threshold for the error-input purge strategy. */
 const DEFAULT_ERROR_PURGE_MIN_TURNS_OLD = 4;
 
-const DEDUPE_STRATEGY_ID = "dedupe";
-const ERROR_PURGE_STRATEGY_ID = "error-purge";
+const STRATEGY_DEFINITIONS = {
+  dedupe: { id: "dedupe", defaults: { enabled: true } },
+  errorPurge: {
+    id: "error-purge",
+    defaults: { enabled: true, minTurnsOld: DEFAULT_ERROR_PURGE_MIN_TURNS_OLD },
+  },
+  supersededFileOps: { id: "superseded-file-ops", defaults: { enabled: true } },
+} as const;
+export type StrategyKey = keyof typeof STRATEGY_DEFINITIONS;
+const strategyKeys = Object.keys(STRATEGY_DEFINITIONS) as StrategyKey[];
+const STRATEGY_ALIASES = new Map<string, StrategyKey>();
+for (const key of strategyKeys) {
+  const { id } = STRATEGY_DEFINITIONS[key];
+  for (const alias of [id, key.toLowerCase(), id.replaceAll("-", "_")])
+    STRATEGY_ALIASES.set(alias, key);
+}
+const DEDUPE_STRATEGY_ID = STRATEGY_DEFINITIONS.dedupe.id;
+const ERROR_PURGE_STRATEGY_ID = STRATEGY_DEFINITIONS.errorPurge.id;
 
 export interface PruneProtections {
   /** Tool names (case-insensitive) whose calls are never pruned. */
@@ -293,9 +309,9 @@ export function defaultConfig(): DynamicContextPruningConfig {
       minCharsSaved: DEFAULT_MIN_CHARS_SAVED,
     },
     strategies: {
-      dedupe: { enabled: true },
-      errorPurge: { enabled: true, minTurnsOld: DEFAULT_ERROR_PURGE_MIN_TURNS_OLD },
-      supersededFileOps: { enabled: true },
+      dedupe: { ...STRATEGY_DEFINITIONS.dedupe.defaults },
+      errorPurge: { ...STRATEGY_DEFINITIONS.errorPurge.defaults },
+      supersededFileOps: { ...STRATEGY_DEFINITIONS.supersededFileOps.defaults },
     },
     gate: {
       mode: "on",
@@ -1694,7 +1710,7 @@ export const errorPurgeStrategy: PruneStrategy = {
   },
 };
 
-const SUPERSEDED_FILE_OPS_STRATEGY_ID = "superseded-file-ops";
+const SUPERSEDED_FILE_OPS_STRATEGY_ID = STRATEGY_DEFINITIONS.supersededFileOps.id;
 
 type FileOpKind = "read" | "write" | "edit";
 
@@ -2437,24 +2453,6 @@ export function formatPrunableItemsReport(items: PrunableItem[]): string[] {
   return items.map((item, index) => `${index + 1}. ${formatPrunableItemOption(item)}`);
 }
 
-export type StrategyKey = "dedupe" | "errorPurge" | "supersededFileOps";
-
-const STRATEGY_ALIASES: Record<string, StrategyKey> = {
-  dedupe: "dedupe",
-  "error-purge": "errorPurge",
-  errorpurge: "errorPurge",
-  error_purge: "errorPurge",
-  "superseded-file-ops": "supersededFileOps",
-  supersededfileops: "supersededFileOps",
-  superseded_file_ops: "supersededFileOps",
-};
-
-const STRATEGY_DISPLAY_NAMES: Record<StrategyKey, string> = {
-  dedupe: "dedupe",
-  errorPurge: "error-purge",
-  supersededFileOps: "superseded-file-ops",
-};
-
 export type ContextPruningSubcommand =
   | { kind: "help" }
   | { kind: "status" }
@@ -2490,10 +2488,7 @@ export function parseContextPruningArgs(rawArgs: string): ContextPruningSubcomma
     case "strategy": {
       const [nameRaw, valueRaw] = rest;
       const normalizedName = nameRaw?.toLowerCase();
-      const key =
-        normalizedName && Object.hasOwn(STRATEGY_ALIASES, normalizedName)
-          ? STRATEGY_ALIASES[normalizedName]
-          : undefined;
+      const key = STRATEGY_ALIASES.get(normalizedName);
       const value = valueRaw?.toLowerCase();
       if (!key || (value !== "on" && value !== "off")) return { kind: "unknown", raw: rawArgs };
       return { kind: "strategy", strategy: key, value: value === "on" };
@@ -2516,7 +2511,7 @@ export function contextPruningUsage(): string {
     "  status                        Show enabled state, strategies, protections, and context size.",
     "  stats                         Show cumulative tokens saved per strategy.",
     "  on | off | toggle             Enable/disable dynamic context pruning entirely.",
-    "  strategy <name> on|off        Toggle one strategy: dedupe | error-purge | superseded-file-ops.",
+    `  strategy <name> on|off        Toggle one strategy: ${strategyKeys.map((key) => STRATEGY_DEFINITIONS[key].id).join(" | ")}.`,
     "  gate on|off|always-apply      Control the net-benefit gate: reject/bypass/model-only.",
   ].join("\n");
 }
@@ -2557,7 +2552,7 @@ export function applyContextPruningConfigMutation(
     };
     return {
       config: { ...config, strategies },
-      message: `Strategy "${STRATEGY_DISPLAY_NAMES[subcommand.strategy]}" ${subcommand.value ? "enabled" : "disabled"}.`,
+      message: `Strategy "${STRATEGY_DEFINITIONS[subcommand.strategy].id}" ${subcommand.value ? "enabled" : "disabled"}.`,
     };
   }
   return {
@@ -2581,13 +2576,11 @@ export function formatStatusReport(input: StatusReportInput): string[] {
     `Gate: mode=${config.gate.mode} thresholds={idle:${resolveBreakEvenThreshold(config.gate, "idle")}, mid_loop:${resolveBreakEvenThreshold(config.gate, "mid_loop")}} cachedPriceRatio=${config.gate.cachedPriceRatio}`,
   );
   lines.push("Strategies:");
-  lines.push(`  dedupe: ${config.strategies.dedupe.enabled ? "on" : "off"}`);
-  lines.push(
-    `  error-purge: ${config.strategies.errorPurge.enabled ? "on" : "off"} (minTurnsOld=${config.strategies.errorPurge.minTurnsOld})`,
-  );
-  lines.push(
-    `  superseded-file-ops: ${config.strategies.supersededFileOps.enabled ? "on" : "off"}`,
-  );
+  for (const key of strategyKeys) {
+    const options = config.strategies[key];
+    const extra = "minTurnsOld" in options ? ` (minTurnsOld=${options.minTurnsOld})` : "";
+    lines.push(`  ${STRATEGY_DEFINITIONS[key].id}: ${options.enabled ? "on" : "off"}${extra}`);
+  }
   lines.push(
     `Protections: recentTurns=${config.protections.recentTurns}, protectedTools=${config.protections.toolNames.length}, protectedPathGlobs=${config.protections.pathGlobs.length}`,
   );
