@@ -4,6 +4,11 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import {
+  composeAnnotateLastMessagePrompt,
+  hasAnnotateLastMessageFeedback,
+} from "../extensions/annotate-last-message/prompt.ts";
+import { findLastAssistantMessage } from "../extensions/annotate-last-message/session.ts";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -49,12 +54,6 @@ const { __testing: gitTesting, getCommitFiles } = await importTsModule(
 );
 const { composeReviewPrompt } = await importTsModule("extensions/annotate-git-diff/prompt.ts");
 const { __testing: watchTesting } = await importTsModule("extensions/annotate-git-diff/watch.ts");
-const { composeAnnotateLastMessagePrompt, hasAnnotateLastMessageFeedback } = await importTsModule(
-  "extensions/annotate-last-message/prompt.ts",
-);
-const { findLastAssistantMessage } = await importTsModule(
-  "extensions/annotate-last-message/session.ts",
-);
 
 const { clipboardReadCommands, clipboardWriteCommands } = clipboardTesting;
 const { parseNameStatusZ, parseStatusPorcelainZ, shouldNormalizeBranchChanges } = gitTesting;
@@ -700,6 +699,29 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
       },
     });
   });
+});
+
+test("annotation excerpts stop before split emoji and combining sequences", () => {
+  for (const [kind, limit] of [
+    ["section", 96],
+    ["inline", 120],
+  ]) {
+    for (const grapheme of ["😀", "e\u0301", "👩‍💻"]) {
+      const prefix = "a".repeat(limit - 2);
+      const text = prefix + grapheme + "rest";
+      const { data } = findLastAssistantMessage([
+        createAssistantEntry({ content: [{ type: "text", text }] }),
+      ]);
+      const prompt = composeAnnotateLastMessagePrompt(data, {
+        overallComment: "",
+        inlineComments: kind === "inline" ? [{ line: 1, body: "test" }] : [],
+        sectionComments: kind === "section" ? [{ sectionId: "section-1", body: "test" }] : [],
+      });
+      assert.equal(data.lines[0].text, text);
+      assert.ok(prompt.includes(`“${prefix}…”`), `${kind} split ${grapheme}`);
+      assert.ok(prompt.isWellFormed());
+    }
+  }
 });
 
 test("annotate-last-message prompt helper filters blank feedback and composes sorted section and inline notes", () => {

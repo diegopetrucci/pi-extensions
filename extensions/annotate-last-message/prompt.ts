@@ -1,3 +1,4 @@
+import { truncateExcerpt } from "./session.ts";
 import type {
   AnnotateLastMessageInlineComment,
   AnnotateLastMessageSubmitPayload,
@@ -8,13 +9,6 @@ import type {
 
 const EXCERPT_LIMIT = 120;
 
-function truncateExcerpt(value: string, limit = EXCERPT_LIMIT): string {
-  const normalized = value.replace(/\s+/g, " ").trim();
-  if (normalized.length === 0) return "(blank line)";
-  if (normalized.length <= limit) return normalized;
-  return `${normalized.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
-}
-
 function formatLineLabel(line: number): string {
   return `line ${line}`;
 }
@@ -23,7 +17,7 @@ function formatLineComment(
   comment: AnnotateLastMessageInlineComment,
   line: LastAssistantMessageLine | undefined,
 ): string {
-  const excerpt = truncateExcerpt(line?.text ?? "");
+  const excerpt = truncateExcerpt(line?.text ?? "", EXCERPT_LIMIT) || "(blank line)";
   return `${formatLineLabel(comment.line)} — “${excerpt}”`;
 }
 
@@ -37,7 +31,7 @@ function formatSectionComment(section: LastAssistantMessageSection | undefined):
   if (section == null) {
     return "Unknown section";
   }
-  return `Section ${section.index} (${formatSectionLineRange(section)}) — “${truncateExcerpt(section.preview)}”`;
+  return `Section ${section.index} (${formatSectionLineRange(section)}) — “${section.preview}”`;
 }
 
 export function hasAnnotateLastMessageFeedback(payload: AnnotateLastMessageSubmitPayload): boolean {

@@ -8,10 +8,13 @@ import type {
 
 const SECTION_PREVIEW_LIMIT = 96;
 
-function truncatePreview(value: string, limit = SECTION_PREVIEW_LIMIT): string {
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+export function truncateExcerpt(value: string, limit: number): string {
   const normalized = value.replace(/\s+/g, " ").trim();
   if (normalized.length <= limit) return normalized;
-  return `${normalized.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
+  const cut = graphemes.segment(normalized).containing(limit - 1);
+  return `${normalized.slice(0, cut?.index ?? 0).trimEnd()}…`;
 }
 
 function assistantMessageText(
@@ -46,14 +49,12 @@ function buildSections(lines: string[]): LastAssistantMessageSection[] {
 
   const flushSection = (endIndex: number): void => {
     if (startIndex == null) return;
-    const sectionLines = lines.slice(startIndex, endIndex + 1);
-    const previewSource = sectionLines.find((line) => line.trim().length > 0) ?? "";
     sections.push({
       id: `section-${sections.length + 1}`,
       index: sections.length + 1,
       startLine: startIndex + 1,
       endLine: endIndex + 1,
-      preview: truncatePreview(previewSource),
+      preview: truncateExcerpt(lines[startIndex], SECTION_PREVIEW_LIMIT),
     });
     startIndex = null;
   };
