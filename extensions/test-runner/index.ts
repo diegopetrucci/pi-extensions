@@ -428,7 +428,7 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
         throw new Error(
           "Invalid parameters: expected steps to be a non-empty array of non-empty strings.",
         );
-      const cwd = await resolveRunCwd(ctx.cwd, params.cwd);
+      const cwd = signal?.aborted ? ctx.cwd : await resolveRunCwd(ctx.cwd, params.cwd);
 
       const input = {
         steps,
@@ -477,6 +477,7 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
 
       try {
         emit();
+        signal?.throwIfAborted();
 
         const model = ctx.model as PiModel | undefined;
         if (!model)
@@ -513,6 +514,7 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
         });
 
         await resourceLoader.reload();
+        signal?.throwIfAborted();
 
         const thinking = resolveThinkingLevel(model, DEFAULT_THINKING_LEVEL);
         applyModelAttemptDetails(details, model, thinking);
@@ -528,8 +530,10 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
           tools: [...BUILTIN_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
         });
         session = created.session;
+        signal?.throwIfAborted();
         // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
         await (created.session as any).bindExtensions?.({ mode: "json" });
+        signal?.throwIfAborted();
         unsubscribe = session.subscribe((event) => {
           guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
@@ -589,6 +593,7 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: report }], details, usage };
       } catch (error) {
+        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
         const failure = classifyRunFailure(error, callerAborted);
         details.status = failure.status;
         details.error = failure.error;

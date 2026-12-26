@@ -1570,6 +1570,9 @@ async function runAudit(
   const callerAbortPromise = new Promise<void>((resolve) => {
     resolveCallerAbort = resolve;
   });
+  const checkCancelled = () => {
+    if (abortController.callerAborted) throw new Error("Aborted");
+  };
   const abortFromCaller = () => {
     abortController.abortFromCaller();
     resolveCallerAbort();
@@ -1615,6 +1618,7 @@ async function runAudit(
     }
 
     emit();
+    checkCancelled();
     const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
     // "streaming" restricts cache warming to the active run, so cache_warm usage
     // cannot arrive after the recorder unsubscribes. Older Pi ignores the key.
@@ -1650,6 +1654,7 @@ async function runAudit(
     });
 
     await resourceLoader.reload();
+    checkCancelled();
 
     const tools = options.planOnly
       ? ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS]
@@ -1669,8 +1674,10 @@ async function runAudit(
     // even if binding fails partway through (e.g. a server starts then an
     // extension's session_start throws).
     session = created.session;
+    checkCancelled();
     // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
     await (created.session as any).bindExtensions?.({ mode: "json" });
+    checkCancelled();
     unsubscribe = session.subscribe((event) => {
       (lateRecorder ?? usageRecorder).handleEvent(event);
       // Pi may await auth/preflight before the run is active, so an earlier abort() had
@@ -1786,6 +1793,7 @@ async function runAudit(
     lastContent = message;
     outcomeSet = true;
     emit();
+    if (abortController.callerAborted) return { report: message, details };
     return { report: `## Agent Workflow Audit failed\n\n${message}`, details };
   } finally {
     if (runTimeout) clearTimeout(runTimeout);

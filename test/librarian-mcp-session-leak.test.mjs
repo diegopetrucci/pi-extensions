@@ -381,3 +381,18 @@ for (const cacheEnabled of [false, true]) {
     },
   );
 }
+
+test("pre-cancelled research leaves expired cache entries alone", async (t) => {
+  const { cacheRoot, lock, run } = await createRunFixture(t);
+  const repo = path.join(cacheRoot, "github.com", "acme", "expired");
+  const marker = path.join(repo, ".pi-librarian-cache-used");
+  await mkdir(path.join(repo, ".git"), { recursive: true });
+  await writeFile(marker, "");
+  await utimes(marker, new Date(0), new Date(0));
+  const result = await run({ signal: AbortSignal.abort() });
+  assert.equal(result.details.status, "aborted");
+  assert.ok(existsSync(repo));
+  assert.equal(existsSync(lock), false);
+  assert.equal((await run()).details.cache.cleanupDeleted, 1);
+  assert.equal(existsSync(repo), false);
+});

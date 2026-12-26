@@ -542,7 +542,7 @@ export default function developerExtension(pi: ExtensionAPI) {
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       const task = typeof params.task === "string" ? params.task.trim() : "";
       if (!task) throw new Error("Invalid parameters: expected task to be a non-empty string.");
-      const cwd = await resolveRunCwd(ctx.cwd, params.cwd);
+      const cwd = signal?.aborted ? ctx.cwd : await resolveRunCwd(ctx.cwd, params.cwd);
 
       const input = {
         task,
@@ -592,6 +592,7 @@ export default function developerExtension(pi: ExtensionAPI) {
 
       try {
         emit();
+        signal?.throwIfAborted();
 
         const model = ctx.model as PiModel | undefined;
         if (!model)
@@ -628,6 +629,7 @@ export default function developerExtension(pi: ExtensionAPI) {
         });
 
         await resourceLoader.reload();
+        signal?.throwIfAborted();
 
         const thinking = resolveThinkingLevel(model, normalizeThinkingLevel(pi.getThinkingLevel()));
         applyModelAttemptDetails(details, model, thinking);
@@ -643,8 +645,10 @@ export default function developerExtension(pi: ExtensionAPI) {
           tools: [...BUILTIN_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
         });
         session = created.session;
+        signal?.throwIfAborted();
         // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
         await (created.session as any).bindExtensions?.({ mode: "json" });
+        signal?.throwIfAborted();
         unsubscribe = session.subscribe((event) => {
           guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
@@ -704,6 +708,7 @@ export default function developerExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: report }], details, usage };
       } catch (error) {
+        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
         const failure = classifyRunFailure(error, callerAborted);
         details.status = failure.status;
         details.error = failure.error;

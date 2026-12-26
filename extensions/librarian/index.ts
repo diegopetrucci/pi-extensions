@@ -544,6 +544,7 @@ async function cleanupExpiredRepos(
   root: string,
   now: number,
   lock: CleanupLock,
+  signal?: AbortSignal,
 ): Promise<{ deleted: number; errors: string[] }> {
   const errors: string[] = [];
   let deleted = 0;
@@ -560,6 +561,7 @@ async function cleanupExpiredRepos(
       const ownerDir = path.join(hostDir, owner.name);
       const repos = await safeReadDir(ownerDir);
       for (const repo of repos) {
+        if (signal?.aborted) return { deleted, errors };
         if (!repo.isDirectory()) continue;
         const repoDir = path.join(ownerDir, repo.name);
         if (!isInside(root, repoDir)) continue;
@@ -573,6 +575,7 @@ async function cleanupExpiredRepos(
             `deleting ${repoDir}`,
           );
           if (ownershipBeforeDelete) return { deleted, errors: [...errors, ownershipBeforeDelete] };
+          if (signal?.aborted) return { deleted, errors };
           await fs.rm(repoDir, { recursive: true, force: true });
           deleted += 1;
         } catch (error) {
@@ -622,7 +625,10 @@ type CacheLease = {
   release: () => Promise<void>;
 };
 
-async function acquireCacheLease(cacheRoot: string): Promise<CacheLease | undefined> {
+async function acquireCacheLease(
+  cacheRoot: string,
+  signal?: AbortSignal,
+): Promise<CacheLease | undefined> {
   // Lock and scan the same canonical directory, even for a symlinked cache.
   const lexical = path.resolve(cacheRoot);
   if (isFilesystemRoot(lexical)) throw new Error("Librarian cache cannot be a filesystem root.");
@@ -632,6 +638,7 @@ async function acquireCacheLease(cacheRoot: string): Promise<CacheLease | undefi
     return fs.realpath(lexical);
   });
   if (isFilesystemRoot(root)) throw new Error("Librarian cache cannot be a filesystem root.");
+  signal?.throwIfAborted();
   const lock = await tryAcquireCleanupLock(root);
   if (!lock) return undefined;
   let heartbeat: NodeJS.Timeout | undefined;
@@ -649,7 +656,8 @@ async function acquireCacheLease(cacheRoot: string): Promise<CacheLease | undefi
       void heartbeatCleanupLock(lock).catch(() => undefined);
     }, CLEANUP_LOCK_HEARTBEAT_MS);
     heartbeat.unref?.();
-    cleanup = await cleanupExpiredRepos(root, Date.now(), lock);
+    signal?.throwIfAborted();
+    cleanup = await cleanupExpiredRepos(root, Date.now(), lock, signal);
     const lost = await cleanupLockOwnershipError(lock, "cache use");
     if (lost) throw new Error(lost);
     return { root, cleanup, release };
@@ -1691,11 +1699,17 @@ export default function librarianExtension(pi: ExtensionAPI) {
         parseThinkingLevel((params as { thinkingLevel?: unknown }).thinkingLevel) ??
         explicitModel.thinkingLevel ??
         thinkingPreference;
+      const abortedBeforeSetup = () => ({
+        content: [{ type: "text" as const, text: "Aborted" }],
+        details: { status: "aborted" as const },
+      });
+      if (signal?.aborted) return abortedBeforeSetup();
       const candidates = await buildLibrarianCandidates(
         ctx,
         explicitModel.model ?? modelPreference,
         thinkingLevel,
       );
+      if (signal?.aborted) return abortedBeforeSetup();
       const selectedModel = candidates[0];
 
       let cacheRoot = getUserCacheReposRoot();
@@ -1704,9 +1718,9 @@ export default function librarianExtension(pi: ExtensionAPI) {
       let cacheLease: CacheLease | undefined;
       let cacheDecision = resolveCacheDecision(cachePreference);
       let cleanup: { deleted: number; errors: string[] } = { deleted: 0, errors: [] };
-      if (cacheDecision.enabled) {
+      if (cacheDecision.enabled && !signal?.aborted) {
         try {
-          cacheLease = await acquireCacheLease(cacheRoot);
+          cacheLease = await acquireCacheLease(cacheRoot, signal);
           if (cacheLease) {
             cacheRoot = cacheLease.root;
             cleanup = cacheLease.cleanup;
@@ -1781,6 +1795,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         }
 
         emit();
+        signal?.throwIfAborted();
 
         const systemPrompt = buildSystemPrompt({
           workspace,
@@ -1820,6 +1835,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         });
 
         await resourceLoader.reload();
+        signal?.throwIfAborted();
 
         const runAttempt = async (
           candidate: LibrarianCandidate,
@@ -1828,6 +1844,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
           details.turns = 0;
           details.toolCalls = [];
           emit();
+          signal?.throwIfAborted();
 
           const created = await createAgentSession({
             cwd: workspace,
@@ -1845,9 +1862,11 @@ export default function librarianExtension(pi: ExtensionAPI) {
           // extension's session_start throws).
           session = created.session as typeof session;
           try {
+            signal?.throwIfAborted();
             // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
             await (created.session as any).bindExtensions?.({ mode: "json" });
-            if (abortController.callerAborted) abortController.abortForCleanup();
+            signal?.throwIfAborted();
+
             unsubscribe = (created.session as any).subscribe((event: any) => {
               guard.onEvent(created.session, event.type);
               addSessionEventUsage(usage, event);
@@ -2031,7 +2050,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
 
     renderResult(result, { expanded, isPartial }, theme, context) {
       const details = result.details as LibrarianDetails | undefined;
-      if (!details) {
+      if (!details?.cache) {
         const first = result.content[0];
         return new Text(first?.type === "text" ? first.text : "(no output)", 0, 0);
       }

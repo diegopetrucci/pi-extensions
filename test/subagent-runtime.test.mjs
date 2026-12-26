@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
-import { AgentSession } from "@earendil-works/pi-coding-agent";
+import { AgentSession, DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { createRuntimeFixture, tools } from "./support/subagent-runtime.mjs";
 
@@ -86,4 +86,43 @@ test("a prompt released after timeout stays guarded until a single disposal", as
   await disposed.promise;
   assert.equal(requests, 0);
   assert.equal(calls.mock.callCount(), 1);
+});
+
+test("pre-cancelled roles skip loading and cancellation in reload prevents binding", async (t) => {
+  const { run } = await createRuntimeFixture(t);
+  const reload = DefaultResourceLoader.prototype.reload;
+  let controller;
+  const loads = t.mock.method(DefaultResourceLoader.prototype, "reload", function (...args) {
+    controller.abort();
+    return reload.apply(this, args);
+  });
+  const binds = t.mock.method(AgentSession.prototype, "bindExtensions");
+  for (const role of [...tools, "agent-workflow-audit"]) {
+    controller = new AbortController();
+    controller.abort();
+    const before = loads.mock.callCount();
+    const pre = await run(role, controller);
+    assert.equal(pre.details.status, "aborted", role);
+    assert.equal(loads.mock.callCount(), before, role);
+    controller = new AbortController();
+    const result = await run(role, controller);
+    assert.equal(result.details.status, "aborted", role);
+    assert.equal(loads.mock.callCount(), before + 1, role);
+    assert.equal(binds.mock.callCount(), 0, role);
+  }
+});
+
+test("cancelled Code Reviewer does not bind a fallback after an unavailable model", async (t) => {
+  const { run } = await createRuntimeFixture(t, { fallback: true });
+  let controller;
+  const binds = t.mock.method(AgentSession.prototype, "bindExtensions");
+  t.mock.method(AgentSession.prototype, "prompt", async function () {
+    controller?.abort();
+    throw new Error("model not found");
+  });
+  assert.equal((await run("code-reviewer")).details.status, "error");
+  assert.equal(binds.mock.callCount(), 2);
+  controller = new AbortController();
+  assert.equal((await run("code-reviewer", controller)).details.status, "aborted");
+  assert.equal(binds.mock.callCount(), 3);
 });

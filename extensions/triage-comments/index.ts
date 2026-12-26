@@ -1923,6 +1923,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
 
       try {
         emit();
+        signal?.throwIfAborted();
 
         const systemPrompt = buildSystemPrompt({
           cwd,
@@ -1955,6 +1956,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         });
 
         await resourceLoader.reload();
+        signal?.throwIfAborted();
 
         const created = await createAgentSession({
           cwd,
@@ -1971,8 +1973,10 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         // even if binding fails partway through (e.g. a server starts then an
         // extension's session_start throws).
         session = created.session;
+        signal?.throwIfAborted();
         // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
         await (created.session as any).bindExtensions?.({ mode: "json" });
+        signal?.throwIfAborted();
         unsubscribe = session.subscribe((event) => {
           guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
@@ -2045,6 +2049,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           usage,
         };
       } catch (error) {
+        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
         const failure = classifyRunFailure(error, callerAborted);
         const { message } = failure;
         details.status = failure.status;

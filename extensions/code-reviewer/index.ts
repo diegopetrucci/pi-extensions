@@ -1253,6 +1253,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
 
       try {
         emit();
+        signal?.throwIfAborted();
 
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
@@ -1283,14 +1284,17 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         });
 
         await resourceLoader.reload();
+        signal?.throwIfAborted();
 
         const modelSelection = await selectCodeReviewerModel(ctx);
+        signal?.throwIfAborted();
         if (!modelSelection.ok) throw new Error(modelSelection.error);
 
         let answer = "";
         let lastAttemptError: string | undefined;
         const activeThinkingLevel = normalizeThinkingLevel(pi.getThinkingLevel());
         for (let index = 0; index < modelSelection.ordered.length; index += 1) {
+          if (callerAborted) break;
           const candidate = modelSelection.ordered[index];
           const thinking = resolveThinkingLevel(candidate, activeThinkingLevel);
           applyModelAttemptDetails(details, candidate, thinking);
@@ -1311,8 +1315,10 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             });
             attemptSession = created.session;
             session = attemptSession;
+            signal?.throwIfAborted();
             // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
             await (created.session as any).bindExtensions?.({ mode: "json" });
+            signal?.throwIfAborted();
             attemptUnsubscribe = attemptSession.subscribe((event) => {
               guard.onEvent(created.session, event.type);
               addSessionEventUsage(usage, event);
@@ -1367,6 +1373,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             }
             lastAttemptError = outcome.reason;
             const canFallBack =
+              !callerAborted &&
               index < modelSelection.ordered.length - 1 &&
               outcome.stopReason === "error" &&
               isModelAvailabilityError(outcome.errorMessage || outcome.reason);
@@ -1375,7 +1382,9 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             const message = error instanceof Error ? error.message : String(error);
             lastAttemptError = message;
             const canFallBack =
-              index < modelSelection.ordered.length - 1 && isModelAvailabilityError(message);
+              !callerAborted &&
+              index < modelSelection.ordered.length - 1 &&
+              isModelAvailabilityError(message);
             if (!canFallBack) throw error;
           } finally {
             if (runTimeout) {
@@ -1412,6 +1421,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: report }], details, usage };
       } catch (error) {
+        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
         const failure = classifyRunFailure(error, callerAborted);
         const { message } = failure;
         details.status = failure.status;

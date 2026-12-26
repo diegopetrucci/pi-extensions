@@ -758,7 +758,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
     parameters: WebScoutParams,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
-      const cwd = await resolveRunCwd(ctx.cwd, params.cwd);
+      const cwd = signal?.aborted ? ctx.cwd : await resolveRunCwd(ctx.cwd, params.cwd);
 
       if (typeof params.task !== "string" || !params.task.trim())
         throw new Error("Invalid parameters: task must be a non-empty research question.");
@@ -805,6 +805,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
 
       try {
         emit();
+        signal?.throwIfAborted();
 
         const model = ctx.model as PiModel | undefined;
         if (!model)
@@ -844,6 +845,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         });
 
         await resourceLoader.reload();
+        signal?.throwIfAborted();
 
         const thinking = resolveThinkingLevel(model, DEFAULT_THINKING_LEVEL);
         applyModelAttemptDetails(details, model, thinking);
@@ -860,8 +862,10 @@ export default function webScoutExtension(pi: ExtensionAPI) {
           tools: ["read", "grep", "find", "ls", "web_search", "fetch_url", ...SUBAGENT_MCP_TOOLS],
         });
         session = created.session;
+        signal?.throwIfAborted();
         // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
         await (created.session as any).bindExtensions?.({ mode: "json" });
+        signal?.throwIfAborted();
         unsubscribe = session.subscribe((event) => {
           guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
@@ -921,6 +925,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: report }], details, usage };
       } catch (error) {
+        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
         const failure = classifyRunFailure(error, callerAborted);
         details.status = failure.status;
         details.error = failure.error;
