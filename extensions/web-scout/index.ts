@@ -25,6 +25,7 @@ import {
   isMcpCompatibleVersion,
   isSubagentMcpTool,
 } from "./subagent-mcp.ts";
+import { createEmptyUsage, addUsage } from "./child-usage.ts";
 
 import type {
   AgentSession,
@@ -364,42 +365,6 @@ type CreateAgentSessionModel = CreateAgentSessionOptions["model"];
 
 function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
   return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
-}
-
-function createEmptyUsage(): Usage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
-
-// Tracks whether every usage record added to an accumulator was provider-billed.
-// Absent entry = empty accumulator (flag omitted).
-const providerBilledCostState = new WeakMap<Usage, boolean>();
-
-function addUsage(total: Usage, usage: Usage): void {
-  total.input += usage.input || 0;
-  total.output += usage.output || 0;
-  total.cacheRead += usage.cacheRead || 0;
-  total.cacheWrite += usage.cacheWrite || 0;
-  if (usage.cacheWrite1h !== undefined)
-    total.cacheWrite1h = (total.cacheWrite1h ?? 0) + usage.cacheWrite1h;
-  if (usage.reasoning !== undefined) total.reasoning = (total.reasoning ?? 0) + usage.reasoning;
-  total.totalTokens += usage.totalTokens || 0;
-  total.cost.input += usage.cost?.input || 0;
-  total.cost.output += usage.cost?.output || 0;
-  total.cost.cacheRead += usage.cost?.cacheRead || 0;
-  total.cost.cacheWrite += usage.cost?.cacheWrite || 0;
-  total.cost.total += usage.cost?.total || 0;
-  const allProviderBilled =
-    (providerBilledCostState.get(total) ?? true) && usage.cost?.totalFromProvider === true;
-  providerBilledCostState.set(total, allProviderBilled);
-  if (allProviderBilled) total.cost.totalFromProvider = true;
-  else delete total.cost.totalFromProvider;
 }
 
 function addAssistantMessageUsage(total: Usage, message: unknown): void {
