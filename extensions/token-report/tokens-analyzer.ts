@@ -672,30 +672,22 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
     totalMissedCost: 0,
   };
 
-  const updatePreviousFromUsage = (
-    message: CacheMissMessage,
-    timestamp: string,
-    usage: UsageTotals,
-    reportedCache: boolean,
-  ): void => {
-    const {
-      inputTokens: cmInput,
-      cacheReadTokens: cmCacheRead,
-      cacheWriteTokens: cmCacheWrite,
-    } = usage;
-    const cmPromptTokens = cmInput + cmCacheRead + cmCacheWrite;
-    if (cmPromptTokens <= 0) return;
-
-    const cmProvider = typeof message.provider === "string" ? message.provider : "";
-    const cmModel = typeof message.model === "string" ? message.model : "";
-    const cmTimestampMs = Date.parse(timestamp);
-    state.previous = {
-      promptTokens: cmPromptTokens,
-      timestamp: Number.isFinite(cmTimestampMs) ? cmTimestampMs : 0,
-      modelKey: `${cmProvider}/${cmModel}`,
-      reportedCache: reportedCache || cmCacheRead + cmCacheWrite > 0,
+  function requestSnapshot(message: CacheMissMessage, timestamp: string, usage: UsageTotals) {
+    const provider = typeof message.provider === "string" ? message.provider : "";
+    const model = typeof message.model === "string" ? message.model : "";
+    const ms = Date.parse(timestamp);
+    return {
+      provider,
+      model,
+      modelKey: `${provider}/${model}`,
+      timestamp: Number.isFinite(ms) ? ms : 0,
+      promptTokens: usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens,
     };
-  };
+  }
+
+  function remember(request: ReturnType<typeof requestSnapshot>, reportedCache: boolean) {
+    if (request.promptTokens > 0) state.previous = { ...request, reportedCache };
+  }
 
   return {
     reset() {
@@ -712,18 +704,20 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
         cacheReadTokens: cmCacheRead,
         cacheWriteTokens: cmCacheWrite,
       } = usage;
-      const cmPromptTokens = cmInput + cmCacheRead + cmCacheWrite;
+      const request = requestSnapshot(message, timestamp, usage);
+      const {
+        provider: cmProvider,
+        model: cmModel,
+        modelKey: cmModelKey,
+        timestamp: cmTimestamp,
+        promptTokens: cmPromptTokens,
+      } = request;
 
       const rawCost = isRecord(rawMsgUsage?.cost) ? rawMsgUsage.cost : undefined;
       const cmCostInput = numberFromUnknown(rawCost?.input) ?? 0;
       const cmCostCacheWrite = numberFromUnknown(rawCost?.cacheWrite) ?? 0;
       const cmCostCacheRead = numberFromUnknown(rawCost?.cacheRead) ?? 0;
 
-      const cmProvider = typeof message.provider === "string" ? message.provider : "";
-      const cmModel = typeof message.model === "string" ? message.model : "";
-      const cmModelKey = `${cmProvider}/${cmModel}`;
-      const cmTimestampMs = Date.parse(timestamp);
-      const cmTimestamp = Number.isFinite(cmTimestampMs) ? cmTimestampMs : 0;
       const previous = state.previous;
 
       // Evaluate miss: skip when no prev, zero promptTokens, or no cache activity ever seen.
@@ -756,14 +750,14 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
       }
 
       // Update prev for next iteration (only when promptTokens > 0).
-      updatePreviousFromUsage(message, timestamp, usage, previous?.reportedCache ?? false);
+      remember(request, !!previous?.reportedCache || cmCacheRead + cmCacheWrite > 0);
       state.assistantTurnIndex += 1;
     },
     recordCacheWarm(message, timestamp, usage) {
       // Pi's cache warmer appends a usage entry for a provider request that is
       // newer than the last assistant message. It is a new cache baseline, not
       // an assistant turn and therefore does not advance assistantTurnIndex.
-      updatePreviousFromUsage(message, timestamp, usage, true);
+      remember(requestSnapshot(message, timestamp, usage), true);
     },
     summarize() {
       const worstMisses = [...state.events]
