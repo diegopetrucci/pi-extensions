@@ -71,3 +71,16 @@ test("GitHub runs the same queued validation command as local development", () =
   assert.equal(root.scripts.ci, "node scripts/run-ci.mjs");
   assert.match(read(".github/workflows/ci.yml"), /^ +run: npm run ci\s*$/m);
 });
+
+test("the README badge points to the generated branch and JSON file", () => {
+  const workflow = read(".github/workflows/download-badge.yml");
+  const branch = workflow.match(/git push origin (\S+)/)?.[1];
+  const file = workflow.match(/git add (\S+\.json)/)?.[1];
+  assert.ok(branch && file);
+  assert.ok(workflow.includes("github.repository == '" + REPOSITORY + "'"));
+  assert.ok(workflow.includes('--output "$RUNNER_TEMP/' + file + '"'));
+  const raw = decodeURIComponent(
+    read("README.md").match(/img\.shields\.io\/endpoint\?url=([^)]*)/)[1],
+  );
+  assert.equal(raw, "https://raw.githubusercontent.com/" + REPOSITORY + "/" + branch + "/" + file);
+});
