@@ -187,8 +187,7 @@ function getEligibility(ctx: ExtensionContext, includeServiceTier = true): Eligi
       return {
         eligible: false,
         modelKey: key,
-        reason:
-          "Fast mode is only enabled for Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2, and Claude Mythos 5.2",
+        reason: `Fast mode is only enabled for ${[...ANTHROPIC_SUPPORTED_MODELS].join(", ")}`,
       };
     }
 
@@ -233,7 +232,7 @@ function getEligibility(ctx: ExtensionContext, includeServiceTier = true): Eligi
       return {
         eligible: false,
         modelKey: key,
-        reason: `current API is ${model.api}, not openai-responses or openai-completions`,
+        reason: `current API is ${model.api}, not ${[...OPENAI_API_IDS].join(" or ")}`,
       };
     }
 
@@ -241,8 +240,7 @@ function getEligibility(ctx: ExtensionContext, includeServiceTier = true): Eligi
       return {
         eligible: false,
         modelKey: key,
-        reason:
-          "Fast mode is only enabled for GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.2 Astra, GPT-6.1 Sol, GPT-6.1 Terra, GPT-5.6 Sol, GPT-6 Astra, GPT-6 Sol, and GPT-6 Luna on direct OpenAI APIs",
+        reason: `Fast mode is only enabled for ${[...OPENAI_API_SUPPORTED_MODELS].join(", ")} on direct OpenAI APIs`,
       };
     }
 
