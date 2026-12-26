@@ -112,7 +112,7 @@ class QuietToolsDelegateToDefault extends Error {
 
 function sanitizeInlineText(text: string): string {
   return text
-    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
     .replace(/[\r\n\t]+/g, " ")
     .replace(/[\x00-\x08\x0B-\x1F\x7F]/g, "");

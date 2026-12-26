@@ -10,6 +10,7 @@ import {
   initTheme,
 } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalFormatting } from "../scripts/check-quiet-tools-runtime.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -81,6 +82,16 @@ test("quiet-tools strips ANSI and control characters before building one-line su
     "label line next!",
   );
 });
+
+for (const strip of [sanitizeInlineText, stripTerminalFormatting]) {
+  test(`${strip.name} preserves visible text between OSC 8 hyperlink controls`, () => {
+    const link = (label, end) => `\x1b]8;;https://example.test/${end}${label}\x1b]8;;${end}`;
+    for (const end of ["\x07", "\x1b\\"]) {
+      assert.equal(strip(`read ${link("one", end)} and ${link("two", end)}`), "read one and two");
+    }
+    assert.equal(strip(link("one", "\x1b\\") + " " + link("two", "\x07")), "one two");
+  });
+}
 
 test("quiet-tools shortens the home directory and its children without rewriting sibling paths", (t) => {
   let home = path.join("/Users", "al");
