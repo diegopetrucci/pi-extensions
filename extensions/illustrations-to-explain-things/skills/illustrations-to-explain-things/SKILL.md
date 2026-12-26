@@ -59,7 +59,28 @@ Default to 4-8 images. For very short pieces, 1-3 may be enough. Even for long p
 
 If the user clearly asks you to generate, output, or make images, do not pause for confirmation. Use the built-in `image_gen` tool and generate each image separately. Do not combine multiple concepts into one image.
 
-If no `image_gen` tool is available (for example in Pi), use the `codemode` tool instead: pick a model from `models.getAvailableOfType("image")`, call `models.generateImages(model, { input: [{ type: "text", text: prompt }] }, { aspectRatio: "16:9" })`, require `result.stopReason === "stop"` and at least one `image` block in `result.output` (otherwise report the failure and output the prompt instead of claiming success), and attach each `image` block with `image(block)`. Pi saves attached images to temp files named in the result; copy them as described in step 5, keeping the extension that matches the image's `mimeType` (PNG, JPEG, or WebP). This requires codemode to be enabled (for example `defaultTools` with `+codemode`) and an available image model (OpenRouter or Radius in Pi 1.7.0). If neither `image_gen` nor a usable codemode image model is available, say so and output the prompts instead.
+For edits, give `image_gen` the source image and the requested changes. If `image_gen` is unavailable, Pi's `codemode` can use an available image model. For a **new image**, use a text block in `models.generateImages(model, { input: [{ type: "text", text: prompt }] }, { aspectRatio: "16:9" })`.
+
+For an **edit**, use the user's source file and an image-input model that supports editing. Set `sourcePath` and `prompt` for the requested edit and preserve the original aspect ratio unless instructed otherwise.
+
+```js
+const source = await tools.read({ path: sourcePath });
+if (source?.type !== "image" || !source.data || !source.mimeType) return "Source image unavailable";
+const available = await models.getAvailableOfType("image");
+const model = available.find(m => m.input.includes("image") && m.input.includes("text"));
+if (!model) return "No image-input model available";
+const input = [
+  { type: "text", text: prompt },
+  { type: "image", data: source.data, mimeType: source.mimeType },
+];
+const result = await models.generateImages(model, { input });
+if (result.stopReason !== "stop") return result.errorMessage ?? "Edit failed";
+const images = result.output.filter(block => block.type === "image");
+if (!images.length) return "No edited image returned";
+for (const block of images) image(block);
+```
+
+For either task, require a successful stop and at least one output image. Attach each image with `image(block)` and copy the resulting temporary files as in step 5. If the tool, required source or suitable model is unavailable, or generation fails, explain the limitation and provide the prompt. Never substitute text-only generation for an edit.
 
 Each image should express only one core structure. The prompt must include:
 
