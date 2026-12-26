@@ -64,6 +64,7 @@ test("agent-workflow-audit bash guard keeps execution to documented read-only or
 
   for (const command of [
     "git status --short --branch",
+    "git status && npm test",
     "gh pr view 12",
     "npm test",
     "cargo check",
@@ -72,6 +73,10 @@ test("agent-workflow-audit bash guard keeps execution to documented read-only or
   }
 
   const blockedCases = [
+    ["&&", /non-empty command segments/],
+    ["&& git status", /non-empty command segments/],
+    ["git status &&", /non-empty command segments/],
+    ["git status &&  && npm test", /non-empty command segments/],
     ["git checkout main", /blocks git checkout/],
     ["gh pr review 12", /blocks gh pr review/],
     ["npm publish", /blocks package registry\/account\/config mutation commands/],

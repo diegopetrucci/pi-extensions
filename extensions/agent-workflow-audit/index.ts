@@ -466,10 +466,7 @@ function splitShellSegments(command: string): string[] | { reason: string } {
       reason: "Agent Workflow Audit bash allows only simple commands optionally joined by &&.",
     };
   }
-  return command
-    .split(/&&/)
-    .map((segment) => segment.trim())
-    .filter(Boolean);
+  return command.split("&&").map((segment) => segment.trim());
 }
 
 function tokenizeSegment(segment: string): TokenizedSegment {
