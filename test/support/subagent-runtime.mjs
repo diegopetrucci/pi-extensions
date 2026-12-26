@@ -5,7 +5,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createExtensionHarness } from "../extension-test-helpers.mjs";
 
-export const tools = [
+const sdkToolRoles = [
   "developer",
   "code-reviewer",
   "librarian",
@@ -16,6 +16,10 @@ export const tools = [
   "web-scout",
 ];
 
+export const toolNames = Object.fromEntries(
+  [...sdkToolRoles, "oracle", "contrarian"].map((role) => [role, role.replaceAll("-", "_")]),
+);
+export const tools = sdkToolRoles;
 export async function createRuntimeFixture(
   t,
   { fallback = false, tokenSize, tokensPerSecond } = {},
@@ -85,7 +89,7 @@ export async function createRuntimeFixture(
       pi,
       ctx,
       params,
-      tool: tools.get(role.replaceAll("-", "_")),
+      tool: tools.get(toolNames[role]),
       utils: __test__,
       shutdown: () =>
         handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, ctx),
