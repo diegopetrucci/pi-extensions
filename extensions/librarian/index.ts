@@ -1,3 +1,4 @@
+import { isModelAvailabilityError } from "./model-errors.ts";
 import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import {
   type ModelSelectionContext as SelectionContext,
@@ -799,18 +800,6 @@ function scoreLibrarianModel(model: any) {
   if ((model.contextWindow ?? 0) < 32_000) score += 100;
   if (preference >= 0) score += preference * 100;
   return { model, score, preferred: preference >= 0 };
-}
-
-// A model the catalog advertises but the active provider/subscription cannot
-// serve surfaces as a not-found/404-style error (legacy snapshots or
-// access-gated tiers). These are NOT transient: the same model keeps failing,
-// so we fall back to the next candidate instead of retrying it.
-const MODEL_AVAILABILITY_ERROR_PATTERN =
-  /\b(?:404|403|not[_ ]?found(?:[_ ]?error)?|model[_ ]?not[_ ]?found(?:[_ ]?error)?|no such model|unknown model|does not exist|is not available|not available|model[_ ]?not[_ ]?available|unsupported model|invalid model|forbidden|access[ _-]?denied|permission[ _-]?denied|not[ _-]?entitled|do(?:es)? not have access)\b/i;
-
-function isModelAvailabilityError(message: string | undefined): boolean {
-  if (!message) return false;
-  return MODEL_AVAILABILITY_ERROR_PATTERN.test(message);
 }
 
 type LibrarianCandidate = { model: any; details: LibrarianModelDetails };

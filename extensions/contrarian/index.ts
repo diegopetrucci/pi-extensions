@@ -1,4 +1,8 @@
 import {
+  isTransientErrorMessage,
+  isUnavailableAfterRetries as isModelAvailabilityError,
+} from "./model-errors.ts";
+import {
   type ModelSelectionContext as SelectionContext,
   hasModelScope,
   getAutoSelectableModels,
@@ -369,34 +373,6 @@ function extractTextFromContent(content: unknown): string {
     }
   }
   return parts.join("\n\n").trim();
-}
-
-// Errors that typically resolve on retry: provider overload, rate limiting,
-// transient 5xx, gateway/network failures, and request timeouts. Keep this list
-// pattern-based so we recognize variants across providers without enumerating them.
-const TRANSIENT_ERROR_PATTERN =
-  /\b(overload(?:ed)?|rate[ _-]?limit(?:ed)?|too many requests|429|500|502|503|504|bad gateway|service unavailable|gateway timeout|temporarily unavailable|timed?[ _-]?out|timeout|econnreset|econnrefused|etimedout|enetunreach|socket hang up|fetch failed)\b/i;
-
-function isTransientErrorMessage(message: string): boolean {
-  return TRANSIENT_ERROR_PATTERN.test(message);
-}
-
-// A model the catalog advertises but the active provider/subscription cannot
-// serve surfaces as a not-found/404-style error (legacy snapshots or
-// access-gated tiers). These are NOT transient: the same model keeps failing,
-// so callers should fall back to a different model instead of retrying it.
-const MODEL_AVAILABILITY_ERROR_PATTERN =
-  /\b(?:404|403|(?:model_)?not_found(?:_error)?|model_not_available|no such model|unknown model|unsupported model|invalid model)\b/i;
-const MODEL_ACCESS_PATTERN =
-  /\b(?:not found|does not exist|not available|unavailable|forbidden|access[ _-]?denied|permission[ _-]?denied|not[ _-]?entitled|do(?:es)? not have access)\b/i;
-
-function isModelAvailabilityError(message: string | undefined): boolean {
-  if (!message) return false;
-  if (isTransientErrorMessage(message)) return false;
-  return (
-    MODEL_AVAILABILITY_ERROR_PATTERN.test(message) ||
-    (/\bmodel\b/i.test(message) && MODEL_ACCESS_PATTERN.test(message))
-  );
 }
 
 function formatContrarianModelError(

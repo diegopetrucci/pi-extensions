@@ -21,6 +21,12 @@ const SDK_ROLES = [
 
 // Keep this allowlist explicit: only these package-local copies are generated.
 export const SYNC_PAIRS = Object.freeze([
+  ...["oracle", "contrarian", "code-reviewer", "librarian"].map((role) =>
+    Object.freeze({
+      source: "shared/model-errors/model-errors.ts",
+      destination: `extensions/${role}/model-errors.ts`,
+    }),
+  ),
   ...RANKED_MODEL_ROLES.map((role) =>
     Object.freeze({
       source: "shared/model-selection/model-ranking.ts",
