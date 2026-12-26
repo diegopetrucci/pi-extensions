@@ -491,6 +491,7 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
       };
 
       const abortFromCaller = () => {
+        if (details.status !== "running") return;
         callerAborted = true;
         details.status = "aborted";
         details.endedAt = Date.now();
@@ -570,6 +571,7 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         unsubscribe = session.subscribe((event) => {
           guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
+          if (details.status !== "running") return;
           switch (event.type) {
             case "turn_end":
               details.turns += 1;
@@ -613,12 +615,12 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         }
 
         const outcome = inspectFinalAssistant(session.state.messages);
-        if (outcome.ok) {
-          lastContent = outcome.answer;
-          details.status = "done";
-        } else if (callerAborted) {
+        if (callerAborted) {
           lastContent = "Aborted";
           details.status = "aborted";
+        } else if (outcome.ok) {
+          lastContent = outcome.answer;
+          details.status = "done";
         } else {
           throw new Error(outcome.reason);
         }

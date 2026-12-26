@@ -126,3 +126,30 @@ test("cancelled Code Reviewer does not bind a fallback after an unavailable mode
   assert.equal((await run("code-reviewer", controller)).details.status, "aborted");
   assert.equal(binds.mock.callCount(), 3);
 });
+
+test("caller cancellation wins at turn_end even with a complete answer", async (t) => {
+  const { run, faux } = await createRuntimeFixture(t);
+  const bind = AgentSession.prototype.bindExtensions;
+  let controller;
+  t.mock.method(AgentSession.prototype, "bindExtensions", async function (...args) {
+    await bind.apply(this, args);
+    this.subscribe((event) => {
+      if (event.type === "turn_end" && event.message.stopReason === "stop") controller.abort();
+    });
+  });
+  for (const role of tools) {
+    controller = new AbortController();
+    const updates = [];
+    faux.setResponses([() => fauxAssistantMessage("late final")]);
+    const result = await run(role, controller, updates);
+    assert.ok(controller.signal.aborted, role);
+    assert.equal(result.details.status, "aborted", role);
+    assert.doesNotMatch(result.content[0].text, /late final/, role);
+    const stopped = updates.findIndex(([status]) => status === "aborted");
+    assert.notEqual(stopped, -1, role);
+    for (const [status, text] of updates.slice(stopped)) {
+      assert.equal(status, "aborted", role);
+      assert.doesNotMatch(text, /late final/, role);
+    }
+  }
+});

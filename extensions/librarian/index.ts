@@ -1870,6 +1870,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
             unsubscribe = (created.session as any).subscribe((event: any) => {
               guard.onEvent(created.session, event.type);
               addSessionEventUsage(usage, event);
+              if (details.status !== "running") return;
               switch (event.type) {
                 case "turn_end":
                   details.turns += 1;

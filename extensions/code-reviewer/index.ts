@@ -1237,6 +1237,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
       };
 
       const abortFromCaller = () => {
+        if (details.status !== "running") return;
         callerAborted = true;
         details.status = "aborted";
         details.endedAt = Date.now();
@@ -1322,6 +1323,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             attemptUnsubscribe = attemptSession.subscribe((event) => {
               guard.onEvent(created.session, event.type);
               addSessionEventUsage(usage, event);
+              if (details.status !== "running") return;
               switch (event.type) {
                 case "turn_end":
                   details.turns += 1;
@@ -1366,6 +1368,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             }
 
             const outcome = inspectFinalAssistant(attemptSession.state.messages);
+            if (callerAborted) break;
             if (outcome.ok) {
               answer = outcome.answer;
               succeeded = true;
@@ -1401,19 +1404,17 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             }
           }
         }
-        if (!answer) {
-          if (callerAborted) {
-            lastContent = "Aborted";
-            details.status = "aborted";
-          } else {
-            throw new Error(
-              lastAttemptError ||
-                "the isolated code_reviewer session finished without a usable answer",
-            );
-          }
-        } else {
+        if (callerAborted) {
+          lastContent = "Aborted";
+          details.status = "aborted";
+        } else if (answer) {
           lastContent = answer;
           details.status = "done";
+        } else {
+          throw new Error(
+            lastAttemptError ||
+              "the isolated code_reviewer session finished without a usable answer",
+          );
         }
         details.endedAt = Date.now();
         const report = appendRunDetails(lastContent, details);
