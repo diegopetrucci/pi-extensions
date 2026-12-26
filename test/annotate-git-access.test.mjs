@@ -115,19 +115,19 @@ test("annotate-git-diff terminates Git revision parsing before diff-tree and tex
   }
 });
 
-test("getCommitFiles returns no files without diff-tree when first-parent lookup times out", async () => {
-  const calls = [];
+test("getCommitFiles stops before diff-tree when first-parent lookup times out", async () => {
   const pi = {
     async exec(command, args) {
-      calls.push([command, ...args]);
+      assert.equal(command, "git");
+      assert.equal(args[0], "rev-parse");
       return { code: 0, stdout: "", stderr: "", killed: true };
     },
   };
 
-  assert.deepEqual(await getCommitFiles(pi, repoRoot, "abc123"), []);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0][1], "rev-parse");
-  assert.ok(!calls.some((call) => call.includes("diff-tree")));
+  await assert.rejects(
+    getCommitFiles(pi, repoRoot, "abc123"),
+    /git rev-parse .* timed out after 30s/,
+  );
 });
 
 test("getCommitFiles rejects timed-out diffs but allows genuine nonzero exits", async () => {
@@ -177,6 +177,39 @@ test("repository lookup distinguishes timeouts from non-repository failures", as
     },
   };
   await assert.rejects(getReviewWindowData(pi, repoRoot), /Not inside a git repository\./);
+});
+
+for (const probe of ["rev-parse --verify HEAD", "branch --show-current"]) {
+  test(`review stops when git ${probe} times out`, async () => {
+    const pi = {
+      async exec(command, args) {
+        assert.equal(command, "git");
+        const request = args.join(" ");
+        if (request === probe) return { code: 143, stdout: "", stderr: "", killed: true };
+        if (request === "rev-parse --show-toplevel") return { code: 0, stdout: repoRoot };
+        if (request === "rev-parse --verify HEAD") return { code: 0, stdout: "head\n" };
+        assert.fail(`Unexpected follow-up command: ${request}`);
+      },
+    };
+    await assert.rejects(getReviewWindowData(pi, repoRoot), {
+      message: `git ${probe} timed out after 30s`,
+    });
+  });
+}
+
+test("a truncated diff cannot produce a partial file list or a timeout error", async () => {
+  const pi = {
+    async exec(command, args) {
+      assert.equal(command, "git");
+      if (args[0] === "rev-parse") return { code: 0, stdout: "parent\n" };
+      assert.equal(args[0], "diff-tree");
+      return { code: 1, stdout: "M\0a.ts\0M\0b", stderr: "", killed: true, truncated: true };
+    },
+  };
+  await assert.rejects(
+    getCommitFiles(pi, repoRoot, "abc123"),
+    /git diff-tree .*output was truncated/,
+  );
 });
 
 test("working-tree snapshot rejects timeouts and cleans its index on signals", async (t) => {
@@ -348,15 +381,15 @@ test("binary comparisons check presence without reading the worktree or returnin
   );
 });
 
-test("a killed binary existence check cannot report a file as present", async () => {
-  const pi = {
-    async exec() {
-      return { code: 0, stdout: "", stderr: "", killed: true };
-    },
-  };
-  const contents = await loadReviewFileContents(pi, repoRoot, createReviewFile("binary"), "all");
-  assert.equal(contents.modifiedExists, false);
-});
+for (const kind of ["text", "image", "binary"]) {
+  test(`interrupted ${kind} reads report an error instead of empty or missing content`, async () => {
+    const read = (result) =>
+      loadReviewFileContents({ exec: async () => result }, repoRoot, createReviewFile(kind), "all");
+    const partial = { code: 0, stdout: "cGFydGlhbA==", stderr: "", killed: true };
+    await assert.rejects(read(partial), /timed out after 30s/);
+    await assert.rejects(read({ ...partial, code: 1, truncated: true }), /output was truncated/);
+  });
+}
 
 test("preserves quoted, backslash, whitespace, and non-ASCII filenames with their contents", async (t) => {
   if (process.platform === "win32") {
