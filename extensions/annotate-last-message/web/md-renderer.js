@@ -214,14 +214,12 @@
 
       // Inline code span: skip its entire content.
       if (text[j] === "`") {
-        let tickCount = 0;
-        while (j + tickCount < text.length && text[j + tickCount] === "`") tickCount++;
-        const closeAt = text.indexOf("`".repeat(tickCount), j + tickCount);
-        j = closeAt === -1 ? text.length : closeAt + tickCount;
+        j = readCodeSpan(text, j).end;
         continue;
       }
 
       if (text[j] === mChar) {
+        if (marker === "~~" && text[j + 1] === "~") return j;
         // Measure the run length at this position.
         let runLen = 0;
         while (j + runLen < text.length && text[j + runLen] === mChar) runLen++;
@@ -377,7 +375,7 @@
 
       // Strikethrough: ~~text~~
       if (ch === "~" && text[i + 1] === "~") {
-        const closeIdx = text.indexOf("~~", i + 2);
+        const closeIdx = nextCloser("~~", i + 2);
         if (closeIdx !== -1) {
           const inner = text.slice(i + 2, closeIdx);
           if (inner.length > 0) {

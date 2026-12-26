@@ -180,6 +180,29 @@ test("unmatched backtick runs stay literal and later independent code spans stil
   ]);
 });
 
+test("emphasis and strikethrough ignore markers in code and respect unmatched backticks", () => {
+  const { tokenizeLine } = loadRenderer();
+  assert.deepEqual(jsonValue(tokenizeLine("~~a `~~` b~~")), [
+    {
+      type: "strikethrough",
+      children: [
+        { type: "text", text: "a " },
+        { type: "code", text: "~~" },
+        { type: "text", text: " b" },
+      ],
+    },
+  ]);
+  assert.deepEqual(jsonValue(tokenizeLine("~~a \\~~ b~~")), [
+    { type: "strikethrough", children: [{ type: "text", text: "a ~~ b" }] },
+  ]);
+  assert.deepEqual(jsonValue(tokenizeLine("*a `b*")), [
+    { type: "italic", children: [{ type: "text", text: "a `b" }] },
+  ]);
+  const [em] = jsonValue(tokenizeLine("*a `x```*y` b*"));
+  assert.equal(em.type, "italic");
+  assert.deepEqual(em.children[1], { type: "code", text: "x```*y" });
+});
+
 test("emphasis after literal markers keeps valid suffixes and respects word boundaries", () => {
   const { tokenizeLine } = loadRenderer();
   for (const mark of ["*", "_"]) {
