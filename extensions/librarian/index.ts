@@ -1740,6 +1740,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         ): Promise<ReturnType<typeof inspectFinalAssistant>> => {
           details.model = candidate.details;
           details.turns = 0;
+          details.toolCallCount = 0;
           details.toolCalls = [];
           emit();
 

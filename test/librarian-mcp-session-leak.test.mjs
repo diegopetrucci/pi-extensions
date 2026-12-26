@@ -198,15 +198,21 @@ async function createRunFixture(t, cacheEnabled = true) {
     modelRegistry: { getAvailable: () => [model] },
   };
 
-  function run({ prompt, shutdown, signal, onUpdate } = {}) {
+  function run({ prompt, shutdown, signal, onUpdate, currentModel } = {}) {
     sessionMock.setCreateAgentSession((options) => {
       const messages = [];
+      let emit;
       return {
         session: {
           state: { messages },
-          subscribe: () => () => {},
+          subscribe(listener) {
+            emit = listener;
+            return () => {
+              emit = undefined;
+            };
+          },
           async prompt(input) {
-            await prompt?.(options, input);
+            await prompt?.(options, input, emit);
             messages.push({
               role: "assistant",
               stopReason: "stop",
@@ -219,10 +225,46 @@ async function createRunFixture(t, cacheEnabled = true) {
         },
       };
     });
-    return tools.get("librarian").execute("fixture", { query: "sample" }, signal, onUpdate, ctx);
+    return tools.get("librarian").execute("fixture", { query: "sample" }, signal, onUpdate, {
+      ...ctx,
+      model: currentModel,
+    });
   }
   return { root, cacheRoot, lock: path.join(cacheRoot, ".cleanup.lock"), run, handlers };
 }
+
+test("librarian restarts the tool count when a model fails after making calls", async (t) => {
+  const { run } = await createRunFixture(t, false);
+  const fallbackCounts = [];
+  const { details } = await run({
+    currentModel: { provider: "test", id: "fallback" },
+    prompt({ model }, _input, emit) {
+      const first = model.id === "fake";
+      for (let i = 0; i < (first ? 3 : 1); i++) {
+        emit({
+          type: "tool_execution_start",
+          toolCallId: `${model.id}-${i}`,
+          toolName: "read",
+          args: {},
+        });
+      }
+      emit({ type: "turn_end" });
+      if (first) throw new Error("404 model unavailable");
+    },
+    onUpdate({ details }) {
+      if (details.model.modelId === "fallback") fallbackCounts.push(details.toolCallCount);
+    },
+  });
+  assert.equal(details.status, "done");
+  assert.equal(details.model.modelId, "fallback");
+  assert.equal(details.turns, 1);
+  assert.deepEqual(
+    details.toolCalls.map((call) => call.id),
+    ["fallback-0"],
+  );
+  assert.equal(details.toolCallCount, 1);
+  assert.equal(fallbackCounts[0], 0);
+});
 
 test("librarian protects active checkouts through research and child shutdown", async (t) => {
   const { cacheRoot, lock, run } = await createRunFixture(t);
