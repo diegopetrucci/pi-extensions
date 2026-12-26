@@ -38,11 +38,33 @@ export async function assertToolPathInsideCwd(
   return undefined;
 }
 
-export function getUnsafePathPatternReason(value: unknown, label: string): string | undefined {
+export function getUnsafePathPatternReason(
+  value: unknown,
+  label: string,
+  checkoutLabel = "local checkout",
+): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string") return `${label} must be a string.`;
-  if (path.isAbsolute(value)) return `${label} must be relative to the local checkout.`;
+  if (path.isAbsolute(value)) return `${label} must be relative to the ${checkoutLabel}.`;
   if (/(^|[/\\])\.\.(?:[/\\]|$)/.test(value))
-    return `${label} must not traverse outside the local checkout.`;
+    return `${label} must not traverse outside the ${checkoutLabel}.`;
+  return undefined;
+}
+
+/** Only these built-ins accept checkout paths. Bash has its own command policy. */
+export async function checkInspectionPath(
+  cwd: string,
+  toolName: string,
+  input: unknown,
+  checkoutLabel = "local checkout",
+): Promise<string | undefined> {
+  if (!["read", "grep", "find", "ls"].includes(toolName)) return undefined;
+  const args = input as { path?: unknown; glob?: unknown; pattern?: unknown };
+  const reason = await assertToolPathInsideCwd(cwd, args?.path, toolName, checkoutLabel);
+  if (reason) return reason;
+  if (toolName === "grep")
+    return getUnsafePathPatternReason(args?.glob, "grep glob", checkoutLabel);
+  if (toolName === "find")
+    return getUnsafePathPatternReason(args?.pattern, "find pattern", checkoutLabel);
   return undefined;
 }

@@ -82,10 +82,7 @@ test("checkout path-guard copies share one containment policy", async (t) => {
 
 test("extension entry points import checkout path guards instead of redefining them", () => {
   assertSharedHelperImports(consumers, "assertToolPathInsideCwd");
-  assertSharedHelperImports(
-    consumers.filter(({ name }) => name !== "agent-workflow-audit"),
-    "getUnsafePathPatternReason",
-  );
+  assertSharedHelperImports(consumers, "checkInspectionPath");
 });
 
 test("generated checkout path guards import isInside from the sibling helper", () => {

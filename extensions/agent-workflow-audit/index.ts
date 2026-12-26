@@ -9,7 +9,7 @@ import {
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
 import * as path from "node:path";
-import { assertToolPathInsideCwd } from "./checkout-path-guard.ts";
+import { checkInspectionPath, assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { readFinalAssistant } from "./subagent-answer.ts";
 import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
@@ -272,15 +272,6 @@ async function gitStatusShort(
   });
   if (result.killed || result.code !== 0) return undefined;
   return result.stdout.trim();
-}
-
-function getUnsafePatternReason(value: unknown, label: string): string | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "string") return `${label} must be a string.`;
-  if (path.isAbsolute(value)) return `${label} must be relative to the audited checkout.`;
-  if (/(^|[/\\])\.\.(?:[/\\]|$)/.test(value))
-    return `${label} must not traverse outside the audited checkout.`;
-  return undefined;
 }
 
 type TokenizedSegment = { tokens: string[]; reason?: string };
@@ -1147,34 +1138,13 @@ function createAuditRuntimeGuardExtension(options: {
         };
       }
 
-      if (event.toolName === "read") {
-        const reason = await assertToolPathInsideCwd(
-          options.cwd,
-          (event.input as { path?: unknown }).path,
-          "read",
-          "audited checkout",
-        );
-        if (reason) return { block: true, reason };
-      }
-
-      if (event.toolName === "grep" || event.toolName === "find" || event.toolName === "ls") {
-        const input = asRecord(event.input) ?? {};
-        const reason = await assertToolPathInsideCwd(
-          options.cwd,
-          input.path,
-          event.toolName,
-          "audited checkout",
-        );
-        if (reason) return { block: true, reason };
-        if (event.toolName === "grep") {
-          const globReason = getUnsafePatternReason(input.glob, "grep glob");
-          if (globReason) return { block: true, reason: globReason };
-        }
-        if (event.toolName === "find") {
-          const patternReason = getUnsafePatternReason(input.pattern, "find pattern");
-          if (patternReason) return { block: true, reason: patternReason };
-        }
-      }
+      const pathReason = await checkInspectionPath(
+        options.cwd,
+        event.toolName,
+        event.input,
+        "audited checkout",
+      );
+      if (pathReason) return { block: true, reason: pathReason };
 
       if (event.toolName === "bash") {
         const input = event.input as { command?: unknown; timeout?: unknown };
