@@ -67,6 +67,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/subagent-thinking.ts`,
     }),
   ),
+  ...["oracle", "contrarian"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-cli/subagent-cli.ts",
+      destination: `extensions/${role}/subagent-cli.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/footer/git-status.ts",
     destination: "extensions/git-footer/git-status.ts",
