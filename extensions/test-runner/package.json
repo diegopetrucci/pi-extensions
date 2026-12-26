@@ -21,6 +21,7 @@
     "subagent-tool-calls.ts",
     "subagent-mcp.ts",
     "pi-tool-paths.ts",
+    "assistant-message.ts",
     "subagent-answer.ts",
     "subagent-runtime.ts",
     "subagent-project-trust.ts",

@@ -27,6 +27,7 @@ import {
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { pullRequestNumber, currentBranchName } from "./git-references.ts";
+import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 
 const GIT_GH_COMMAND_TIMEOUT_MS = 30_000;
 const PR_CHECKOUT_TIMEOUT_MS = 120_000;
@@ -901,27 +902,8 @@ type AssistantSnapshot = {
   stopReason?: string;
 };
 
-function extractAssistantTextContent(content: unknown): string {
-  if (typeof content === "string") {
-    return content.trim();
-  }
-
-  if (!Array.isArray(content)) {
-    return "";
-  }
-
-  const textParts = content
-    .filter((part): part is { type: "text"; text: string } =>
-      Boolean(
-        part &&
-        typeof part === "object" &&
-        "type" in part &&
-        part.type === "text" &&
-        "text" in part,
-      ),
-    )
-    .map((part) => part.text);
-  return textParts.join("\n").trim();
+function extractAssistantTextContent(content: unknown) {
+  return (typeof content === "string" ? content : joinAssistantText(content, "\n")).trim();
 }
 
 function completedLoopTurn(
@@ -957,13 +939,10 @@ function completedLoopTurn(
 }
 
 function getLastAssistantSnapshot(ctx: ExtensionContext): AssistantSnapshot | null {
-  const entries = ctx.sessionManager.getBranch();
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry.type !== "message" || entry.message.role !== "assistant") {
-      continue;
-    }
-
+  const entry = latestAssistant(ctx.sessionManager.getBranch(), (entry) =>
+    entry.type === "message" ? entry.message : undefined,
+  );
+  if (entry?.type === "message") {
     const assistantMessage = entry.message as { content?: unknown; stopReason?: string };
     return {
       id: entry.id,

@@ -23,6 +23,7 @@
     "subagent-mcp.ts",
     "pi-tool-paths.ts",
     "is-inside.ts",
+    "assistant-message.ts",
     "subagent-answer.ts",
     "subagent-runtime.ts",
     "subagent-project-trust.ts",

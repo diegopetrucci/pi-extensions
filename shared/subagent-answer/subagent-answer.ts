@@ -1,3 +1,4 @@
+import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 export type AssistantLikeMessage = {
   role?: string;
   content?: unknown;
@@ -6,21 +7,15 @@ export type AssistantLikeMessage = {
   usage?: unknown;
 };
 
-function assistantText(content: unknown): string {
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((part) => part?.type === "text" && typeof part.text === "string")
-    .map((part) => part.text)
-    .join("")
-    .trim();
+function assistantText(content: unknown) {
+  return joinAssistantText(content, "").trim();
 }
 
 // A terminating tool result can follow the last assistant message. Never fall
 // back to an earlier answer when that last turn was incomplete.
 export function readFinalAssistant(messages: unknown[], readText = assistantText) {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i] as AssistantLikeMessage;
-    if (message?.role !== "assistant") continue;
+  const message = latestAssistant(messages, (item) => item) as AssistantLikeMessage | undefined;
+  if (message) {
     const stopReason = typeof message.stopReason === "string" ? message.stopReason.trim() : "";
     const errorMessage =
       typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";

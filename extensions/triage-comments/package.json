@@ -24,6 +24,7 @@
     "pi-tool-paths.ts",
     "git-references.ts",
     "is-inside.ts",
+    "assistant-message.ts",
     "subagent-answer.ts",
     "subagent-runtime.ts",
     "subagent-project-trust.ts",
