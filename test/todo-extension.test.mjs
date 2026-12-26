@@ -548,3 +548,20 @@ test("todo renderCall and renderResult cover focused text branches without snaps
     ["✓ Cleared all todos"],
   );
 });
+
+test("todo renders the raw Pi failure for incomplete or unknown result details", async () => {
+  const { pi, tools } = createExtensionHarness();
+  (await loadExtension("extensions/todo/index.ts"))(pi);
+  const tool = getTodoTool(tools);
+  for (const details of [
+    {},
+    { action: "list" },
+    { action: "add", todos: [], nextId: 1 },
+    { action: "other", todos: [], nextId: 1 },
+  ]) {
+    const result = { content: [{ type: "text", text: "Tool call blocked" }], details };
+    assert.deepEqual(renderLines(tool.renderResult(result, { expanded: false }, plainTheme, {})), [
+      "Tool call blocked",
+    ]);
+  }
+});

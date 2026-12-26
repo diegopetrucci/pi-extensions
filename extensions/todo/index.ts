@@ -257,15 +257,13 @@ export default function (pi: ExtensionAPI) {
 
     renderResult(result, { expanded }, theme, _context) {
       const details = result.details as TodoDetails | undefined;
-      if (!details) {
-        const text = result.content[0];
-        return new Text(text?.type === "text" ? text.text : "", 0, 0);
-      }
-
-      if (details.error) {
+      if (details?.error) {
         return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
       }
 
+      const raw = result.content[0];
+      const message = raw?.type === "text" ? raw.text : "";
+      if (!isTodoSnapshot(details)) return new Text(message, 0, 0);
       const todoList = details.todos;
 
       switch (details.action) {
@@ -287,7 +285,8 @@ export default function (pi: ExtensionAPI) {
         }
 
         case "add": {
-          const added = todoList[todoList.length - 1];
+          const added = todoList.at(-1);
+          if (!added) return new Text(message, 0, 0);
           return new Text(
             theme.fg("success", "✓ Added ") +
               theme.fg("accent", `#${added.id}`) +
@@ -299,13 +298,14 @@ export default function (pi: ExtensionAPI) {
         }
 
         case "toggle": {
-          const text = result.content[0];
-          const msg = text?.type === "text" ? text.text : "";
-          return new Text(theme.fg("success", "✓ ") + theme.fg("muted", msg), 0, 0);
+          return new Text(theme.fg("success", "✓ ") + theme.fg("muted", message), 0, 0);
         }
 
         case "clear":
           return new Text(theme.fg("success", "✓ ") + theme.fg("muted", "Cleared all todos"), 0, 0);
+
+        default:
+          return new Text(message, 0, 0);
       }
     },
   });
