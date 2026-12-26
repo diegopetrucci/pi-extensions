@@ -203,6 +203,18 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/read-only-bash/read-only-bash.ts",
     destination: "extensions/triage-comments/read-only-bash.ts",
   }),
+  ...[
+    "code-reviewer",
+    "diff-summarizer",
+    "repo-scout",
+    "triage-comments",
+    "agent-workflow-audit",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/read-only-bash/git-read-policy.ts",
+      destination: `extensions/${role}/git-read-policy.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/is-inside/is-inside.ts",
     destination: "extensions/agent-workflow-audit/is-inside.ts",

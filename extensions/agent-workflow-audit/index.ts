@@ -1,4 +1,12 @@
 import {
+  SAFE_GIT_GLOBAL_FLAGS,
+  GH_GLOBAL_OPTIONS_WITH_VALUE,
+  MUTATING_GH_API_METHODS,
+  READ_ONLY_GIT_SUBCOMMANDS,
+  isSafeGitBranchCommand,
+  isSafeGitRemoteCommand,
+} from "./git-read-policy.ts";
+import {
   createSubagentAbortController as createAuditAbortController,
   classifyRunFailure,
   createTurnGuard,
@@ -302,80 +310,12 @@ const SAFE_DIRECT_COMMANDS = new Set([
 // Teardowns for children whose prompt outlived the settle window; run on prompt settle or parent shutdown.
 const deferredTeardowns = new Set<() => Promise<void>>();
 
-const READ_ONLY_GIT_SUBCOMMANDS = new Set([
-  "blame",
-  "branch",
-  "cat-file",
-  "describe",
-  "diff",
-  "for-each-ref",
-  "grep",
-  "log",
-  "ls-files",
-  "ls-tree",
-  "merge-base",
-  "name-rev",
-  "remote",
-  "rev-parse",
-  "shortlog",
-  "show",
-  "show-ref",
-  "status",
-  "whatchanged",
-]);
+const AUDIT_GIT_SUBCOMMANDS = new Set([...READ_ONLY_GIT_SUBCOMMANDS, "branch", "grep"]);
 
-const SAFE_GIT_GLOBAL_FLAGS = new Set(["--no-pager", "--no-optional-locks"]);
-const SAFE_GIT_BRANCH_FLAGS = new Set([
-  "-a",
-  "--all",
-  "-r",
-  "--remotes",
-  "-v",
-  "-vv",
-  "--verbose",
-  "-l",
-  "--list",
-  "--show-current",
-  "--column",
-  "--no-column",
-  "--color",
-  "--no-color",
-  "-i",
-  "--ignore-case",
-]);
-const SAFE_GIT_BRANCH_VALUE_FLAGS = new Set([
-  "--contains",
-  "--no-contains",
-  "--merged",
-  "--no-merged",
-  "--points-at",
-  "--sort",
-  "--format",
-]);
 // Flags that make `git branch` list instead of create a branch from positional args.
-const GIT_BRANCH_LISTING_FLAGS = new Set([
-  "-a",
-  "--all",
-  "-r",
-  "--remotes",
-  "-l",
-  "--list",
-  "--contains",
-  "--no-contains",
-  "--merged",
-  "--no-merged",
-  "--points-at",
-]);
-const GH_GLOBAL_OPTIONS_WITH_VALUE = new Set([
-  "--repo",
-  "-R",
-  "--hostname",
-  "--jq",
-  "-q",
-  "--template",
-]);
+
 const GH_API_FIELD_FLAGS = new Set(["-f", "-F", "--field", "--raw-field", "--input"]);
-const MUTATING_GH_API_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
 const READ_ONLY_GH_SUBCOMMANDS: Record<string, Set<string> | undefined> = {
   api: undefined,
   auth: new Set(["status"]),
@@ -762,40 +702,6 @@ function getGitSubcommand(tokens: string[]): {
   return { subcommand: tokens[index]?.toLowerCase(), index };
 }
 
-function isSafeGitBranchCommand(tokens: string[], subcommandIndex: number): boolean {
-  const args = tokens.slice(subcommandIndex + 1);
-  if (args.length === 0) return true;
-  let hasListingMode = false;
-  let hasPositional = false;
-  for (const arg of args) {
-    if (!arg.startsWith("-")) {
-      hasPositional = true;
-      continue;
-    }
-    const name = arg.split("=", 1)[0] ?? "";
-    const hasValue = arg.includes("=");
-    if (!hasValue && SAFE_GIT_BRANCH_FLAGS.has(arg)) {
-      if (GIT_BRANCH_LISTING_FLAGS.has(arg)) hasListingMode = true;
-      continue;
-    }
-    if (SAFE_GIT_BRANCH_VALUE_FLAGS.has(name)) {
-      if (GIT_BRANCH_LISTING_FLAGS.has(name)) hasListingMode = true;
-      continue;
-    }
-    return false;
-  }
-  if (args.includes("--show-current")) return !hasPositional;
-  return !hasPositional || hasListingMode;
-}
-
-function isSafeGitRemoteCommand(tokens: string[], subcommandIndex: number): boolean {
-  const args = tokens.slice(subcommandIndex + 1);
-  if (args.length === 0) return true;
-  if (args.length === 1 && (args[0] === "-v" || args[0] === "--verbose")) return true;
-  const action = args.find((arg) => !arg.startsWith("-"));
-  return action === "show" || action === "get-url";
-}
-
 function getUnsafeGitFlagReason(tokens: string[]): string | undefined {
   for (const token of tokens.slice(1)) {
     const lower = token.toLowerCase();
@@ -828,13 +734,13 @@ function getBlockedGitReason(tokens: string[]): string | undefined {
   const parsed = getGitSubcommand(tokens);
   if (parsed.reason) return parsed.reason;
   if (!parsed.subcommand) return undefined;
-  if (!READ_ONLY_GIT_SUBCOMMANDS.has(parsed.subcommand)) {
+  if (!AUDIT_GIT_SUBCOMMANDS.has(parsed.subcommand)) {
     return `Agent Workflow Audit blocks git ${parsed.subcommand}; only known read-only git subcommands are allowed.`;
   }
   if (parsed.subcommand === "branch" && !isSafeGitBranchCommand(tokens, parsed.index)) {
     return "Agent Workflow Audit allows git branch only for read-only listing/show-current/contains/merged queries.";
   }
-  if (parsed.subcommand === "remote" && !isSafeGitRemoteCommand(tokens, parsed.index)) {
+  if (parsed.subcommand === "remote" && !isSafeGitRemoteCommand(tokens, parsed.index, true)) {
     return "Agent Workflow Audit allows git remote only for read-only list/show/get-url queries.";
   }
   return undefined;
