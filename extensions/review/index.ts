@@ -1727,10 +1727,6 @@ export default function reviewExtension(pi: ExtensionAPI) {
             showSummaryLoader: true,
             notifySuccess: false,
           });
-          if (finalized === "late-success") {
-            ctx.ui.notify("Loop fixing stopped: review result was not finalized.", "warning");
-            return;
-          }
           if (finalized !== "ok") {
             return;
           }

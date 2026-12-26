@@ -1582,10 +1582,9 @@ function createLoopSession({ initialBranch, replies, mode = "tui", lateSuccess =
   };
   let reviewOrigin;
   context.ctx.ui.custom = async () => {
-    if (lateSuccess) return { status: "late-success" };
     try {
       await context.ctx.navigateTree(reviewOrigin);
-      return { status: "success" };
+      return { status: lateSuccess ? "late-success" : "success" };
     } catch (error) {
       return { status: "error", error: error.message };
     }
@@ -1741,6 +1740,22 @@ for (const [name, content] of [
     assert.equal(reviewTestApi.getReviewRuntimeState().reviewLoopInProgress, false);
   });
 }
+
+test("loop fixing reports completed navigation once after late cancellation of a clean pass", async () => {
+  const session = await runLoopScenario({
+    initialBranch: ORIGIN_BRANCH,
+    lateSuccess: true,
+    replies: [{ text: CLEAN_REVIEW_TEXT }],
+  });
+
+  assert.deepEqual(session.navigations, ["u1", "a-origin"]);
+  assert.equal(session.sent.length, 1);
+  assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, undefined);
+  const warnings = session.notifications.filter(({ level }) => level === "warning");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /review already completed/);
+  assert.equal(session.notifications.at(-1), warnings[0]);
+});
 
 test(
   "loop fixing stops with a warning when end-review cancellation arrives too late",
