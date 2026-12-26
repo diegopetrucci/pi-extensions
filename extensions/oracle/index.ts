@@ -1120,9 +1120,8 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
         startedAt: Date.now(),
       };
       activeRuns.set(toolCallId, uiRun);
-      updateOracleUi(ctx, activeRuns);
-
       try {
+        updateOracleUi(ctx, activeRuns);
         const attempts: OracleSelection[] = [];
         const seen = new Set<string>();
         const aggregateUsage = createEmptyUsage();

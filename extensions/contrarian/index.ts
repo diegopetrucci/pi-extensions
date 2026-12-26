@@ -1125,9 +1125,8 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
         startedAt: Date.now(),
       };
       activeRuns.set(toolCallId, uiRun);
-      updateContrarianUi(ctx, activeRuns);
-
       try {
+        updateContrarianUi(ctx, activeRuns);
         const attempts: ContrarianSelection[] = [];
         const seen = new Set<string>();
         const aggregateUsage = createEmptyUsage();

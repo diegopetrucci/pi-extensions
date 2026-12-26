@@ -575,6 +575,39 @@ for (const role of ["oracle", "contrarian"]) {
     ]);
   });
 
+  test(`${role} clears the active run when the initial widget update throws`, async () => {
+    const utils = await loadRoleTestUtils(role);
+    const register =
+      role === "oracle" ? utils.createOracleExtension : utils.createContrarianExtension;
+    const { spawnImpl } = createSpawnQueue([
+      { start: (proc) => emitJsonLines(proc, [messageEndEvent({ text: "answer" })]) },
+    ]);
+    const { pi, tools } = createExtensionHarness();
+    register(pi, { spawnImpl });
+    const statuses = [];
+    let fail = true;
+    const ctx = {
+      ...createToolContext({ provider: "test", id: "model" }),
+      hasUI: true,
+      ui: {
+        theme: { fg: (_kind, text) => text },
+        setStatus: (_key, value) => statuses.push(value),
+        setWidget() {
+          if (fail) {
+            fail = false;
+            throw new Error("widget unavailable");
+          }
+        },
+      },
+    };
+    const call = (id) =>
+      tools.get(role).execute(id, { task: "inspect" }, undefined, undefined, ctx);
+    await assert.rejects(call("failed"), /widget unavailable/);
+    await call("next");
+    assert.equal(statuses.at(-1), undefined);
+    assert.ok(!statuses.some((status) => status?.includes("2 active")));
+  });
+
   test(`${role} recovers streamed text from a completed answer after a tool call`, async () => {
     const updates = [];
     const result = await runAssistantTurns(
