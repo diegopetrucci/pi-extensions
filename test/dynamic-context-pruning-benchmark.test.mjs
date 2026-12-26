@@ -242,9 +242,148 @@ test("replaySession is deterministic across repeated runs on the same fixture", 
   assert.deepEqual(a, b);
 });
 
+// Use the runtime as the reference, including its persistence across calls.
+function liveBatches(messages, config, ratio, thresholds = config.gate.breakEvenThresholdByState) {
+  const persistedDecisions = [];
+  const knownIdempotencyKeys = new Set();
+  const batches = [];
+  let remaining = messages.filter((m) => m.role === "assistant").length;
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== "assistant") continue;
+    const prefix = messages.slice(0, index);
+    const result = dcp.runDynamicContextPruningPipeline({
+      config: {
+        ...config,
+        gate: { ...config.gate, cachedPriceRatio: ratio, breakEvenThresholdByState: thresholds },
+      },
+      messages: prefix,
+      persistedDecisions,
+      knownIdempotencyKeys,
+      agentState: dcp.classifyAgentStateFromMessages(prefix),
+    });
+    if (result.gate.cost) {
+      const { penalty, recurringSaving } = result.gate.cost;
+      batches.push({
+        ...result.gate,
+        index,
+        remaining,
+        net: remaining * recurringSaving - penalty,
+      });
+    }
+    for (const decision of result.newlyAppliedDecisions) {
+      persistedDecisions.push(decision);
+      knownIdempotencyKeys.add(decision.idempotencyKey);
+    }
+    remaining--;
+  }
+  return batches;
+}
+
+function batchMessages() {
+  return [
+    userMsg("go"),
+    toolCallMsg("old-a", "lookup", { id: 1 }),
+    toolResultMsg("old-a", "lookup", tokensOfText(425)),
+    toolCallMsg("old-b", "read", { path: "b" }),
+    toolResultMsg("old-b", "read", tokensOfText(425)),
+    toolCallMsg("new-a", "lookup", { id: 1 }),
+    toolResultMsg("new-a", "lookup", tokensOfText(320)),
+    toolCallMsg("new-b", "edit", { path: "b" }),
+    toolResultMsg("new-b", "edit", "ok"),
+    userMsg("again"),
+    assistantTextMsg("ok"),
+  ];
+}
+
+test("the default gate prices a mixed-strategy batch once and accepts it together", () => {
+  const config = dcp.normalizeConfig({ protections: { recentTurns: 1 } });
+  const messages = batchMessages();
+  const [live] = liveBatches(messages, config, 0.1);
+  assert.equal(live.accepted.length, 2);
+  const result = replaySession("batch", messages, { config, ratios: [0.1] });
+  assert.equal(result.candidates.length, 2);
+  for (const candidate of result.candidates) {
+    const row = candidate.byRatio[0.1];
+    assert.equal(row.gatedAcceptedDefault, true);
+    assert.equal(row.breakEvenCalls, live.cost.breakEvenCalls);
+  }
+  const totals = Object.values(aggregateBySessionAndStrategy(result, 0.1));
+  assert.equal(totals.length, 2);
+  assert.ok(
+    Math.abs(totals.reduce((sum, a) => sum + a.totalPenalty, 0) - live.cost.penalty) < 1e-9,
+  );
+  assert.ok(
+    Math.abs(totals.reduce((sum, a) => sum + a.totalRealizedNetBenefit, 0) - live.net) < 1e-9,
+  );
+});
+
+test("rejected targets retry with later proposals per ratio and per swept threshold", () => {
+  const config = dcp.normalizeConfig({ protections: { recentTurns: 0 } });
+  const messages = batchMessages();
+  // The first opportunity is mid-loop. The next batch at turn start can include both targets.
+  const [early, late] = liveBatches(messages, config, 0.1);
+  assert.equal(early.rejected.length, 1);
+  assert.equal(late.accepted.length, 2);
+  const ratios = [0.1, 1, 0];
+  const result = replaySession("retry", messages, { config, ratios });
+  const first = result.candidates.find((c) => c.toolCallId === "old-a");
+  assert.equal(first.byRatio[0.1].gatedAcceptedDefault, true);
+  assert.equal(first.byRatio[0.1].boundaryMessageIndex, late.index);
+  assert.equal(first.byRatio[0.1].actualRemainingCalls, late.remaining);
+  assert.equal(first.byRatio[1].boundaryMessageIndex, early.index);
+  assert.equal(first.byRatio[0].gatedAcceptedDefault, false);
+  const rejected = aggregateBySessionAndStrategy(result, 0);
+  assert.equal(rejected.dedupe.totalPenalty, 0);
+  assert.equal(rejected.dedupe.totalRealizedNetBenefit, 0);
+
+  const aggregate = computeAggregate([result], ratios, { sweepMax: 32 });
+  for (const [policy, sweep] of Object.entries(aggregate.thresholdSweepByRatio[0.1])) {
+    for (const { threshold, total } of sweep.curve) {
+      const settings = { ...config.gate.breakEvenThresholdByState };
+      if (policy !== "idle") settings.mid_loop = threshold;
+      if (policy !== "mid_loop") settings.idle = threshold;
+      const expected = liveBatches(messages, config, 0.1, settings)
+        .filter((batch) => batch.accepted.length)
+        .reduce((sum, batch) => sum + batch.net, 0);
+      assert.ok(
+        Math.abs(expected - total) < 1e-9,
+        `${policy} at T=${threshold}: expected ${expected}, got ${total}`,
+      );
+    }
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Aggregation / threshold sweep
 // ---------------------------------------------------------------------------
+
+test("a later strategy can claim a previously rejected target but never claim an accepted target twice", () => {
+  const config = dcp.normalizeConfig({ protections: { recentTurns: 0 } });
+  const messages = [
+    userMsg("go"),
+    toolCallMsg("old", "read", { path: "a" }),
+    toolResultMsg("old", "read", tokensOfText(400)),
+    toolCallMsg("change", "edit", { path: "a" }),
+    toolResultMsg("change", "edit", "ok"),
+    toolCallMsg("again", "read", { path: "a" }),
+    toolResultMsg("again", "read", "latest"),
+    userMsg("continue"),
+    assistantTextMsg("ok"),
+  ];
+  const result = replaySession("changed", messages, { config, ratios: [0.1, 1] });
+  assert.equal(result.candidates.length, 1);
+  const [candidate] = result.candidates;
+  assert.equal(candidate.strategyId, "superseded-file-ops");
+  assert.equal(candidate.byRatio[0.1].strategyId, "dedupe");
+  assert.equal(candidate.byRatio[1].strategyId, "superseded-file-ops");
+  assert.equal(aggregateBySessionAndStrategy(result, 0.1).dedupe.gatedAcceptedCount, 1);
+  const live = liveBatches(messages, config, 1);
+  assert.equal(live.length, 1);
+  assert.equal(
+    computeAggregate([result], [1]).thresholdSweepByRatio[1].overall.totalAtRecommended,
+    live[0].net,
+  );
+});
 
 test("aggregateBySessionAndStrategy folds candidates into per-strategy totals", async () => {
   const messages = await loadFixtureMessages("multi-turn.jsonl");

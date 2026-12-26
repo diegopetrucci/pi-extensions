@@ -15,10 +15,8 @@ const dcp = await import(pathToFileURL(extensionIndexPath).href);
 const {
   normalizeConfig,
   runDynamicContextPruningPipeline,
-  estimateDecisionSavings,
   estimateTailTokens,
   computeCacheCostModel,
-  resolveBreakEvenThreshold,
   classifyAgentStateFromMessages,
   sessionEntriesToMessages,
   buildToolCallPairIndex,
@@ -390,115 +388,179 @@ function inspectToolIds(messages, protections) {
   return { ambiguous, protectedIds };
 }
 
-/**
- * Replay one session's messages, boundary by boundary (before each assistant
- * message), running the real strategies+pipeline in dry-run (gate mode
- * "off") with accumulating persisted-decision state so each distinct
- * prune opportunity is recorded exactly once, at the earliest call boundary
- * it first becomes proposable -- mirroring how the pipeline actually
- * accumulates persisted decisions call over call in production.
- *
- * For every freshly-discovered candidate this also computes, per configured
- * price ratio: the predicted cache cost-model (penalty/recurringSaving/
- * breakEvenCalls), whether the real "on" gate (at its default/state
- * threshold) would have accepted it, and -- because replay knows the
- * session's actual future -- the REALIZED outcome: how many LLM calls
- * actually followed, and the realized net benefit that pruning would truly
- * have produced.
- */
-export function replaySession(
-  sessionFile,
-  messages,
-  { ratios = DEFAULT_RATIOS, config: configOverride, cwd } = {},
-) {
-  // `configOverride` lets callers (e.g. tests isolating a specific
-  // strategy/gate behavior on a small fixture) replay against a
-  // non-default config, most commonly to zero out `thresholds.minCharsSaved`
-  // so a tiny fixture's proposal isn't filtered by the real-world default
-  // floor before it can be observed. Real corpus benchmark runs (the CLI
-  // entrypoint below) intentionally omit this and use full defaults, so the
-  // minCharsSaved floor applies there exactly as it would in production.
-  const config = configOverride ?? normalizeConfig(undefined);
-  const { ambiguous, protectedIds } = inspectToolIds(messages, config.protections);
-  if (ambiguous.size) throw new Error("ambiguous tool call or result IDs");
+// The runtime proposes and prices changes against the original prefix. Earlier
+// decisions claim a (kind, toolCallId) target across strategies. Gather the
+// unclaimed proposals once per prefix, then give each policy its own claims.
+function collectBatches(messages, config, cwd, protectedIds) {
   const offConfig = { ...config, gate: { ...config.gate, mode: "off" } };
-
+  const pairs = buildToolCallPairIndex(messages);
+  const tokensBefore = [0];
   const assistantIndices = [];
   messages.forEach((message, index) => {
+    tokensBefore.push(tokensBefore[index] + estimateTailTokens([message], 0));
     if (message.role === "assistant") assistantIndices.push(index);
   });
 
-  const persistedDecisions = [];
-  const knownIdempotencyKeys = new Set();
-  const candidates = [];
-
-  for (const assistantIndex of assistantIndices) {
-    const prefix = messages.slice(0, assistantIndex);
-    const turnState = classifyTurnState(messages, assistantIndex);
-
+  const batches = [];
+  for (const [call, boundaryMessageIndex] of assistantIndices.entries()) {
+    const prefix = messages.slice(0, boundaryMessageIndex);
+    const turnState = classifyAgentStateFromMessages(prefix);
     const result = runDynamicContextPruningPipeline({
       messages: prefix,
       cwd,
       config: offConfig,
-      persistedDecisions,
-      knownIdempotencyKeys,
+      persistedDecisions: [],
+      knownIdempotencyKeys: new Set(),
       agentState: turnState,
     });
-
-    for (const decision of result.newlyAppliedDecisions) {
-      if (protectedIds.has(decision.correlation.toolCallId)) continue;
-      const estimate = estimateDecisionSavings(prefix, decision);
-      if (!estimate || estimate.tokensRemoved <= 0) continue;
-
-      const tailTokensAfterEarliestChange = estimateTailTokens(prefix, estimate.position);
-      const actualRemainingCalls = assistantIndices.filter(
-        (index) => index >= assistantIndex,
-      ).length;
-
-      const byRatio = {};
-      for (const ratio of ratios) {
-        const cost = computeCacheCostModel({
-          tailTokensAfterEarliestChange,
-          tokensRemoved: estimate.tokensRemoved,
-          cachedPriceRatio: ratio,
-        });
-        const realizedNetBenefit = actualRemainingCalls * cost.recurringSaving - cost.penalty;
-        const gateThreshold = resolveBreakEvenThreshold(
-          { ...config.gate, cachedPriceRatio: ratio },
-          turnState,
-        );
-        byRatio[ratio] = {
-          ratio,
-          penalty: cost.penalty,
-          recurringSaving: cost.recurringSaving,
-          breakEvenCalls: cost.breakEvenCalls,
-          gateThreshold,
-          gatedAcceptedDefault: cost.breakEvenCalls <= gateThreshold,
-          realizedNetBenefit,
-        };
-      }
-
-      candidates.push({
-        sessionFile,
+    const proposals = [];
+    for (const [i, decision] of result.newlyAppliedDecisions.entries()) {
+      const { toolCallId } = decision.correlation;
+      if (protectedIds.has(toolCallId)) continue;
+      const pair = pairs.get(toolCallId);
+      const position = decision.kind === "tool_call_input" ? pair.assistantIndex : pair.resultIndex;
+      proposals.push({
+        target: `${decision.kind}:${toolCallId}`,
+        kind: decision.kind,
         strategyId: decision.strategyId,
-        toolCallId: decision.correlation.toolCallId,
+        toolCallId,
         reason: decision.reason,
-        boundaryMessageIndex: assistantIndex,
-        turnState,
-        position: estimate.position,
-        tokensRemoved: estimate.tokensRemoved,
-        tailTokensAfterEarliestChange,
-        actualRemainingCalls,
-        byRatio,
+        position,
+        tokensRemoved: result.newlyAppliedStats[i].tokensRemoved,
+        tailTokensAfterEarliestChange: tokensBefore[boundaryMessageIndex] - tokensBefore[position],
       });
     }
-
-    persistedDecisions.push(...result.newlyAppliedDecisions);
-    for (const decision of result.newlyAppliedDecisions)
-      knownIdempotencyKeys.add(decision.idempotencyKey);
+    if (proposals.length) {
+      batches.push({
+        boundaryMessageIndex,
+        turnState,
+        actualRemainingCalls: assistantIndices.length - call,
+        gateThreshold: result.gate.threshold,
+        proposals,
+      });
+    }
   }
+  return { batches, assistantCallCount: assistantIndices.length };
+}
 
-  return { sessionFile, assistantCallCount: assistantIndices.length, candidates };
+function replayBatches(batches, ratio, policy, threshold, visit) {
+  const claimed = new Set();
+  let total = 0;
+  let nextThreshold = Infinity;
+  for (const batch of batches) {
+    const fresh = batch.proposals.filter((proposal) => !claimed.has(proposal.target));
+    if (!fresh.length) continue;
+    const tokensRemoved = fresh.reduce((sum, p) => sum + p.tokensRemoved, 0);
+    const tailTokensAfterEarliestChange = fresh.reduce(
+      (max, p) => Math.max(max, p.tailTokensAfterEarliestChange),
+      0,
+    );
+    const cost = computeCacheCostModel({
+      tokensRemoved,
+      tailTokensAfterEarliestChange,
+      cachedPriceRatio: ratio,
+    });
+    const varying = policy === "overall" || policy === batch.turnState;
+    const accepted = cost.breakEvenCalls <= (varying ? threshold : batch.gateThreshold);
+    if (accepted) {
+      for (const proposal of fresh) claimed.add(proposal.target);
+      total += batch.actualRemainingCalls * cost.recurringSaving - cost.penalty;
+    } else if (varying) {
+      nextThreshold = Math.min(nextThreshold, Math.ceil(cost.breakEvenCalls));
+    }
+    visit?.(batch, fresh, { ...cost, tokensRemoved, tailTokensAfterEarliestChange, accepted });
+  }
+  return { total, nextThreshold };
+}
+
+// Until the first rejected batch can switch to accepted, the entire sequence
+// of claims stays the same. At that change point replay from the beginning:
+// a new early acceptance can change every later batch and even lower the total.
+function policyChanges(batches, ratio, policy, sweepMax) {
+  if (!batches.length) return [];
+  const changes = [];
+  let previous = 0;
+  let threshold = 1;
+  while (Number.isSafeInteger(threshold) && threshold <= sweepMax) {
+    const { total, nextThreshold } = replayBatches(batches, ratio, policy, threshold);
+    changes.push({ threshold, delta: total - previous });
+    previous = total;
+    threshold = nextThreshold;
+  }
+  // A finite later change means the corpus-derived ceiling reaches the cap.
+  if (Number.isFinite(threshold) && changes.at(-1)?.threshold !== sweepMax)
+    changes.push({ threshold: sweepMax, delta: 0 });
+  return changes;
+}
+
+export function replaySession(
+  sessionFile,
+  messages,
+  {
+    ratios = DEFAULT_RATIOS,
+    config = normalizeConfig(undefined),
+    cwd,
+    sweepMax = Number.MAX_SAFE_INTEGER,
+  } = {},
+) {
+  const { ambiguous, protectedIds } = inspectToolIds(messages, config.protections);
+  if (ambiguous.size) throw new Error("ambiguous tool call or result IDs");
+  const { batches, assistantCallCount } = collectBatches(messages, config, cwd, protectedIds);
+  const candidates = new Map();
+  const sweepChangesByRatio = {};
+
+  for (const ratio of ratios) {
+    replayBatches(batches, ratio, "default", undefined, (batch, fresh, cost) => {
+      const { boundaryMessageIndex, turnState, actualRemainingCalls, gateThreshold } = batch;
+      for (const proposal of fresh) {
+        const { target, ...details } = proposal;
+        if (!candidates.has(target)) {
+          candidates.set(target, {
+            sessionFile,
+            ...details,
+            boundaryMessageIndex,
+            turnState,
+            actualRemainingCalls,
+            byRatio: {},
+          });
+        }
+        // Keep the first estimate until the target is actually accepted.
+        // Apportion one shared penalty by token savings for strategy totals.
+        const { byRatio } = candidates.get(target);
+        if (byRatio[ratio] && !cost.accepted) continue;
+        const share = proposal.tokensRemoved / cost.tokensRemoved;
+        const penalty = cost.penalty * share;
+        const recurringSaving = cost.recurringSaving * share;
+        byRatio[ratio] = {
+          ratio,
+          boundaryMessageIndex,
+          turnState,
+          actualRemainingCalls,
+          gateThreshold,
+          strategyId: proposal.strategyId,
+          tokensRemoved: proposal.tokensRemoved,
+          batchTokensRemoved: cost.tokensRemoved,
+          tailTokensAfterEarliestChange: cost.tailTokensAfterEarliestChange,
+          penalty,
+          recurringSaving,
+          breakEvenCalls: cost.breakEvenCalls,
+          gatedAcceptedDefault: cost.accepted,
+          realizedNetBenefit: actualRemainingCalls * recurringSaving - penalty,
+        };
+      }
+    });
+    sweepChangesByRatio[ratio] = {
+      overall: policyChanges(batches, ratio, "overall", sweepMax),
+      mid_loop: policyChanges(batches, ratio, "mid_loop", sweepMax),
+      idle: policyChanges(batches, ratio, "idle", sweepMax),
+    };
+  }
+  return {
+    sessionFile,
+    assistantCallCount,
+    candidates: [...candidates.values()],
+    sweepChangesByRatio,
+  };
 }
 
 // ============================================================================
@@ -567,8 +629,7 @@ export function computeSimulatedRangeExclusions(messages, pairIndex, protections
  *
  * Each distinct range is recorded exactly once, at the earliest call
  * boundary where it exists AND already meets the minimum size floor --
- * mirroring how deterministic candidates use `knownIdempotencyKeys` to
- * record each opportunity once, at its earliest boundary. Ranges never
+ * independently of later deterministic retries. Ranges never
  * overlap: a `consumedEnd` cursor tracks how much of the old region has
  * already been claimed by a previously-recorded range, so a growing old
  * region across boundaries can never double-count a previously-recorded
@@ -779,20 +840,21 @@ function emptyStrategyAgg() {
   };
 }
 
-function foldCandidateIntoStrategyAgg(agg, candidate, ratio) {
+function foldCandidateIntoStrategyAgg(byStrategy, candidate, ratio) {
   const r = candidate.byRatio[ratio];
+  const agg = (byStrategy[r.strategyId ?? candidate.strategyId] ??= emptyStrategyAgg());
   agg.candidateCount += 1;
-  agg.totalTokensRemoved += candidate.tokensRemoved;
+  agg.totalTokensRemoved += r.tokensRemoved ?? candidate.tokensRemoved;
+  if (!r.gatedAcceptedDefault) return;
   agg.totalPenalty += r.penalty;
   agg.totalRealizedNetBenefit += r.realizedNetBenefit;
-  if (r.gatedAcceptedDefault) agg.gatedAcceptedCount += 1;
+  agg.gatedAcceptedCount += 1;
 }
 
 export function aggregateBySessionAndStrategy(sessionResult, ratio) {
   const byStrategy = {};
   for (const candidate of sessionResult.candidates) {
-    const agg = (byStrategy[candidate.strategyId] ??= emptyStrategyAgg());
-    foldCandidateIntoStrategyAgg(agg, candidate, ratio);
+    foldCandidateIntoStrategyAgg(byStrategy, candidate, ratio);
   }
   return byStrategy;
 }
@@ -814,14 +876,19 @@ function sweepChanges(changes, max) {
   return { recommended: best.threshold, totalAtRecommended: best.total, curve };
 }
 
-export function sweepThreshold(candidates, ratio, max = THRESHOLD_SWEEP_MAX) {
-  const changes = new Map();
+function addIndependentChanges(changes, candidates, ratio, policy = "overall") {
   for (const candidate of candidates) {
+    if (policy !== "overall" && candidate.turnState !== policy) continue;
     const r = candidate.byRatio[ratio];
     if (!Number.isFinite(r?.breakEvenCalls)) continue;
     const t = Math.max(1, Math.ceil(r.breakEvenCalls));
     changes.set(t, (changes.get(t) ?? 0) + r.realizedNetBenefit);
   }
+}
+
+export function sweepThreshold(candidates, ratio, max = THRESHOLD_SWEEP_MAX) {
+  const changes = new Map();
+  addIndependentChanges(changes, candidates, ratio);
   return sweepChanges(changes, max);
 }
 
@@ -858,14 +925,33 @@ export function sweepThresholdWithAutoExpand(candidates, ratio, { sweepMax } = {
   return { ...sweep, maxTested, boundaryPinned };
 }
 
+function sweepPolicy(sessionResults, ratio, policy, sweepMax) {
+  const changes = new Map();
+  for (const session of sessionResults) {
+    const steps = session.sweepChangesByRatio?.[ratio]?.[policy];
+    if (steps) {
+      for (const { threshold, delta } of steps) {
+        changes.set(threshold, (changes.get(threshold) ?? 0) + delta);
+      }
+    } else {
+      // Older and synthetic inputs only have independent candidate estimates.
+      addIndependentChanges(changes, session.candidates, ratio, policy);
+    }
+  }
+  let maxTested = THRESHOLD_SWEEP_MAX;
+  for (const t of changes.keys()) maxTested = Math.max(maxTested, t);
+  maxTested = sweepMax ?? Math.min(HARD_SWEEP_CEILING, maxTested);
+  const sweep = sweepChanges(changes, maxTested);
+  return { ...sweep, maxTested, boundaryPinned: sweep.recommended === maxTested };
+}
+
 export function computeAggregate(sessionResults, ratios, { sweepMax } = {}) {
   const allCandidates = sessionResults.flatMap((session) => session.candidates);
   const primaryRatio = ratios[0];
 
   const byStrategy = {};
   for (const candidate of allCandidates) {
-    const agg = (byStrategy[candidate.strategyId] ??= emptyStrategyAgg());
-    foldCandidateIntoStrategyAgg(agg, candidate, primaryRatio);
+    foldCandidateIntoStrategyAgg(byStrategy, candidate, primaryRatio);
   }
 
   const remainingCallsSorted = allCandidates
@@ -877,15 +963,12 @@ export function computeAggregate(sessionResults, ratios, { sweepMax } = {}) {
     p90: percentile(remainingCallsSorted, 90),
   };
 
-  const midLoopCandidates = allCandidates.filter((c) => c.turnState === "mid_loop");
-  const idleCandidates = allCandidates.filter((c) => c.turnState === "idle");
-
   const thresholdSweepByRatio = {};
   for (const ratio of ratios) {
     thresholdSweepByRatio[ratio] = {
-      overall: sweepThresholdWithAutoExpand(allCandidates, ratio, { sweepMax }),
-      mid_loop: sweepThresholdWithAutoExpand(midLoopCandidates, ratio, { sweepMax }),
-      idle: sweepThresholdWithAutoExpand(idleCandidates, ratio, { sweepMax }),
+      overall: sweepPolicy(sessionResults, ratio, "overall", sweepMax),
+      mid_loop: sweepPolicy(sessionResults, ratio, "mid_loop", sweepMax),
+      idle: sweepPolicy(sessionResults, ratio, "idle", sweepMax),
     };
   }
 
@@ -926,8 +1009,8 @@ function renderSessionTable(sessionResult, ratio) {
   const header = [
     "strategy",
     "candidates",
-    "tokensRemoved",
-    "predPenalty(sum)",
+    "candidateTokens",
+    "acceptedPenalty",
     "gatedAccepted",
     "realizedNetBenefit(sum)",
   ];
@@ -956,8 +1039,8 @@ function renderAggregateSummary(aggregate, ratios) {
   const header = [
     "strategy",
     "candidates",
-    "tokensRemoved",
-    "predPenalty(sum)",
+    "candidateTokens",
+    "acceptedPenalty",
     "gatedAccepted",
     "realizedNetBenefit(sum)",
   ];
@@ -983,6 +1066,7 @@ function renderAggregateSummary(aggregate, ratios) {
   lines.push("");
   lines.push("RECOMMENDED break-even threshold (all change points from T=1 through maxTested,");
   lines.push("maximizes total REALIZED net benefit, ties -> smallest T):");
+  lines.push("State sweeps hold the other state at its default and score the entire session.");
   for (const ratio of ratios) {
     const sweep = aggregate.thresholdSweepByRatio[ratio];
     lines.push(`  ratio r=${ratio}:`);
@@ -1042,7 +1126,7 @@ function renderSimulatedSummary(aggregate, simulated, ratios) {
     lines.push(`ratio r=${ratio}:`);
     const detSweep = aggregate.thresholdSweepByRatio[ratio]?.overall;
     lines.push(
-      `  deterministic: candidates=${deterministicCandidateCount}  tokensRemoved=${formatNumber(deterministicTokensRemoved, 0)}  realizedNetBenefit@T=${detSweep?.recommended ?? "-"}=${formatNumber(detSweep?.totalAtRecommended, 1)}`,
+      `  deterministic: candidates=${deterministicCandidateCount}  candidateTokens@r=${aggregate.primaryRatio}=${formatNumber(deterministicTokensRemoved, 0)}  realizedNetBenefit@T=${detSweep?.recommended ?? "-"}=${formatNumber(detSweep?.totalAtRecommended, 1)}`,
     );
     for (const fraction of Object.keys(simulated.byFraction)) {
       const byFraction = simulated.byFraction[fraction];
@@ -1115,7 +1199,11 @@ export async function runBenchmark({
         )
           throw new Error("malformed assistant content");
       }
-      const sessionResult = replaySession(sessionFile, messages, { ratios, cwd });
+      const sessionResult = replaySession(sessionFile, messages, {
+        ratios,
+        cwd,
+        sweepMax: sweepMax ?? HARD_SWEEP_CEILING,
+      });
       if (!sessionResult.assistantCallCount) {
         console.error(`warning: ${sessionFile}: no assistant calls on active branch, skipping`);
         continue;
