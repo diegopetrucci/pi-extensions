@@ -333,6 +333,11 @@ export async function prepareRelease({
   const inspected = [];
   for (const pkg of allPackages) inspected.push(await inspectPackage(pkg, run));
   const changed = inspected.filter((pkg) => pkg.changed);
+  const unselectedMarkers = Object.keys(input.fleetMarkers ?? {}).filter(
+    (name) => !changed.some((pkg) => pkg.name === name),
+  );
+  if (unselectedMarkers.length)
+    throw new Error(`fleetMarkers contains unselected packages: ${unselectedMarkers.join(", ")}`);
   if (changed.length === 0) throw new Error("No changed packages were detected");
   for (const pkg of changed) {
     const target = input.versions[pkg.name];
@@ -509,7 +514,8 @@ Input JSON (explicit path required):
 - previousTag: optional v<semver> ref used as the checklist's contributor-audit
   --from. Default: latest reachable v* tag (git describe, excluding the release
   tag), else v<root manifest version>.
-- fleetMarkers: optional; only applied in --write mode.
+- fleetMarkers: optional; only for packages selected by artifact changes.
+  Markers do not select packages and are only applied in --write mode.
 - docsDir: optional; release-document directory (default "docs").`;
 
 function parseArgs(argv) {

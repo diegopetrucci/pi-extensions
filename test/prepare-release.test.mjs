@@ -13,7 +13,7 @@ async function json(filePath, value) {
   await writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-async function fixture(t) {
+async function fixture(t, fleetMarkers) {
   const root = await mkdtemp(path.join(os.tmpdir(), "prepare-release-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await json(path.join(root, "package.json"), {
@@ -50,7 +50,7 @@ async function fixture(t) {
       "@example/a": "1.1.0",
       "plain-addon": "1.1.0",
     },
-    fleetMarkers: { "plain-addon": "0.80.6" },
+    fleetMarkers,
   };
   await json(path.join(root, "release.json"), input);
   return { root, input };
@@ -361,8 +361,31 @@ test("registry target collisions and non-404 errors hard-fail", async (t) => {
   );
 });
 
+test("fleet markers must belong to selected packages, even in a dry run", async (t) => {
+  const { root } = await fixture(t, { "plain-addon": "0.80.6" });
+  const manifest = path.join(root, "packages/a/package.json");
+  const before = await readFile(manifest);
+  for (const local of [{ "@example/a": "changed" }, {}]) {
+    for (const write of [false, true]) {
+      const calls = [];
+      await assert.rejects(
+        prepareRelease({
+          cwd: root,
+          inputPath: "release.json",
+          write,
+          run: mockRunner(root, { local, calls }),
+        }),
+        /fleetMarkers.*unselected.*plain-addon/,
+      );
+      assert.ok(!calls.some(({ args }) => args[0] === "install"));
+      assert.deepEqual(await readFile(manifest), before);
+      await assert.rejects(stat(path.join(root, "docs")), { code: "ENOENT" });
+    }
+  }
+});
+
 test("write mode synchronizes selected versions and lock entries, writes optional markers, and preserves prose on rerun", async (t) => {
-  const { root } = await fixture(t);
+  const { root } = await fixture(t, { "plain-addon": "0.80.6" });
   const humanDoc = path.join(root, "docs/github-release-v1.1.0.md");
   await mkdir(path.dirname(humanDoc), { recursive: true });
   const evidence =
@@ -644,7 +667,7 @@ test("changed inputs cannot reuse stale managed document evidence or mutate mani
 });
 
 test("install failure rolls back manifests, lockfile, markers, and newly-created documents", async (t) => {
-  const { root } = await fixture(t);
+  const { root } = await fixture(t, { "plain-addon": "0.80.6" });
   const tracked = [
     "package.json",
     "packages/a/package.json",
