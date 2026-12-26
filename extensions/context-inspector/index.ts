@@ -526,6 +526,7 @@ function addImageSegment(
     toolCallId?: string;
     excluded?: boolean;
     turn?: number;
+    note?: string;
     mimeType?: string;
   },
 ): void {
@@ -541,9 +542,14 @@ function addImageSegment(
     toolName: base.toolName,
     toolCallId: base.toolCallId,
     excluded: base.excluded,
-    note: base.mimeType
-      ? `Image block (${base.mimeType}); token count is a conservative estimate.`
-      : "Image block; token count is a conservative estimate.",
+    note: [
+      base.mimeType
+        ? `Image block (${base.mimeType}); token count is a conservative estimate.`
+        : "Image block; token count is a conservative estimate.",
+      base.note,
+    ]
+      .filter(Boolean)
+      .join(" "),
     text: base.mimeType ? `[image: ${base.mimeType}]` : "[image]",
   });
 }
@@ -636,7 +642,7 @@ function analyzeToolResult(
   const entryId = entry?.id;
   const toolName = message.toolName ?? "tool";
   const blocks = getContentBlocks(message.content);
-  const nestedNote = nestedCallsNote(message);
+  let nestedNote = nestedCallsNote(message);
   for (const block of blocks) {
     if (block.type === "text" && typeof block.text === "string") {
       const noteParts: string[] = [];
@@ -648,7 +654,10 @@ function analyzeToolResult(
         if (typeof message.details.fullOutputError === "string")
           noteParts.push(`Full output not saved: ${message.details.fullOutputError}`);
       }
-      if (nestedNote) noteParts.push(nestedNote);
+      if (nestedNote && block.text) {
+        noteParts.push(nestedNote);
+        nestedNote = undefined;
+      }
       addTextSegment(state, "toolResults", `Tool result: ${toolName}`, block.text, {
         source: "tool-result",
         role: "toolResult",
@@ -667,7 +676,9 @@ function analyzeToolResult(
         toolName,
         toolCallId: message.toolCallId,
         mimeType: block.mimeType ?? block.source?.mediaType,
+        note: nestedNote,
       });
+      nestedNote = undefined;
     }
   }
 }

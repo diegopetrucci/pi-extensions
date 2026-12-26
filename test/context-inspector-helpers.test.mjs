@@ -1092,3 +1092,26 @@ test("provider delta stays in the chart without offering an empty drilldown", ()
   user.click();
   assert.equal(get("category-filter").value, user.value);
 });
+
+test("nested calls are noted once on the first emitted result segment", () => {
+  const image = { type: "image", mimeType: "image/webp" };
+  const text = { type: "text", text: "result" };
+  for (const content of [[image], [{ type: "text", text: "" }, image, text], [text, text, image]]) {
+    const entries = [
+      {
+        type: "message",
+        message: {
+          role: "toolResult",
+          content,
+          nestedCalls: { complete: true, calls: [{ name: "read" }] },
+        },
+      },
+    ];
+    const { segments } = analyzeEntries(entries, false);
+    assert.match(segments[0].note, /1 bounded nested tool call/);
+    assert.equal(segments.filter((s) => s.note?.includes("bounded nested")).length, 1);
+    assert.match(segments.find((s) => s.category === "images").note, /image\/webp/);
+    const redacted = analyzeEntries(entries, true);
+    assert.equal(redacted.segments[0].note, "[redacted note]");
+  }
+});
