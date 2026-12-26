@@ -32,15 +32,7 @@ function setupTempDirs(t) {
 }
 
 function setAgentDirEnv(t, agentDir) {
-  const original = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  t.after(() => {
-    if (original === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
-      return;
-    }
-    process.env.PI_CODING_AGENT_DIR = original;
-  });
+  setEnvVar(t, "PI_CODING_AGENT_DIR", agentDir);
 }
 
 function writeNotifyConfig(filePath, config) {
@@ -94,8 +86,10 @@ function captureStdout(t) {
   const writes = [];
   const original = process.stdout.write;
 
-  process.stdout.write = (chunk, encoding, callback) => {
-    writes.push(String(chunk));
+  process.stdout.write = function (chunk, encoding, callback) {
+    // Node's test runner may send binary messages during an awaited notification.
+    if (typeof chunk !== "string") return original.apply(this, arguments);
+    writes.push(chunk);
     if (typeof encoding === "function") encoding();
     if (typeof callback === "function") callback();
     return true;
@@ -123,37 +117,38 @@ function captureConsoleErrors(t) {
   return errors;
 }
 
+// Restore each setting once, even when a test simulates several environments.
+const originalEnvs = new WeakMap();
+const mockedPlatforms = new WeakSet();
+
 function setEnvVar(t, name, value) {
-  const original = process.env[name];
+  let originals = originalEnvs.get(t);
+  if (!originals) {
+    originals = new Map();
+    originalEnvs.set(t, originals);
+    t.after(() => {
+      for (const [key, original] of originals) {
+        if (original === undefined) delete process.env[key];
+        else process.env[key] = original;
+      }
+    });
+  }
+  if (!originals.has(name)) originals.set(name, process.env[name]);
 
   if (value === undefined) {
     delete process.env[name];
   } else {
     process.env[name] = value;
   }
-
-  t.after(() => {
-    if (original === undefined) {
-      delete process.env[name];
-      return;
-    }
-    process.env[name] = original;
-  });
 }
 
 function setProcessPlatform(t, value) {
-  const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", {
-    configurable: true,
-    enumerable: descriptor?.enumerable ?? true,
-    value,
-  });
-
-  t.after(() => {
-    if (descriptor) {
-      Object.defineProperty(process, "platform", descriptor);
-    }
-  });
+  if (!mockedPlatforms.has(t)) {
+    const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
+    mockedPlatforms.add(t);
+    t.after(() => Object.defineProperty(process, "platform", descriptor));
+  }
+  Object.defineProperty(process, "platform", { value });
 }
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -354,15 +349,7 @@ test("notify skips none backends and swallows desktop and sound delivery failure
     callback(new Error(`failed: ${command}`)),
   );
   const writes = captureStdout(t);
-  const originalShell = process.env.SHELL;
-  process.env.SHELL = "/bin/test-shell";
-  t.after(() => {
-    if (originalShell === undefined) {
-      delete process.env.SHELL;
-      return;
-    }
-    process.env.SHELL = originalShell;
-  });
+  setEnvVar(t, "SHELL", "/bin/test-shell");
 
   const notifyExtension = await loadFreshExtension("extensions/notify/index.ts");
   const { pi, handlers } = createExtensionHarness();
@@ -435,7 +422,7 @@ test("notify auto-selects terminal backends and preserves OSC formatting", async
   assertOsc99(writes, "Edge Title", "Edge Body");
 
   writes.length = 0;
-  delete process.env.KITTY_WINDOW_ID;
+  setEnvVar(t, "KITTY_WINDOW_ID", undefined);
 
   await handler(
     {},
@@ -659,7 +646,7 @@ test("notify selects the expected desktop backend commands for auto detection", 
   assert.match(windowsCall?.args[2] ?? "", /CreateToastNotifier\('Pi''s App'\)/);
   assert.deepEqual(windowsCall?.options, { timeout: 10_000 });
 
-  delete process.env.WT_SESSION;
+  setEnvVar(t, "WT_SESSION", undefined);
   setProcessPlatform(t, "darwin");
   await handler(
     {},
@@ -748,7 +735,7 @@ test("notify selects sound commands and falls back from canberra to paplay on li
     options: { timeout: 10_000 },
   });
 
-  delete process.env.WT_SESSION;
+  setEnvVar(t, "WT_SESSION", undefined);
   await handler(
     {},
     {

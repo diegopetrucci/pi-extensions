@@ -41,6 +41,7 @@ async function transpileModule(sourceName, outputName) {
 
 await mkdir(compiledExtensionDir, { recursive: true });
 await writeFile(path.join(compiledExtensionDir, "package.json"), '{"type":"module"}\n');
+await transpileModule("inline-script.ts", "inline-script.js");
 await transpileModule("ui.ts", "ui.js");
 await transpileModule("review-server.ts", "review-server.js");
 await cp(path.join(sourceExtensionDir, "web"), path.join(compiledExtensionDir, "web"), {

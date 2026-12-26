@@ -62,14 +62,11 @@ function createReviewFile(kind) {
     path: "package.json",
     worktreeStatus: "modified",
     hasWorkingTreeFile: false,
-    inGitDiff: true,
     gitDiff: {
       status: "modified",
       oldPath: "package.json",
       newPath: "package.json",
       displayPath: "package.json",
-      hasOriginal: true,
-      hasModified: true,
     },
     kind,
     mimeType: kind === "image" ? "image/png" : null,
@@ -360,7 +357,7 @@ test("branch review skips only an upstream with the same full branch name", asyn
     assert.equal(data.branchBaseRef, expected, upstream);
     assert.equal(data.branchMergeBaseSha, git(repoDir, "merge-base", "HEAD", expected));
     assert.deepEqual(
-      sortedPaths(data.files.filter((file) => file.inGitDiff)),
+      sortedPaths(data.files.filter((file) => file.gitDiff != null)),
       sameName ? ["release.txt", "topic.txt"] : ["topic.txt"],
     );
     assert.deepEqual(
@@ -721,7 +718,7 @@ test("preserves quoted, backslash, whitespace, and non-ASCII filenames with thei
   for (const name of names) await writeFile(path.join(repoDir, name), "new\n");
 
   const data = await getReviewWindowData(pi, repoDir);
-  const branchFiles = data.files.filter((file) => file.inGitDiff);
+  const branchFiles = data.files.filter((file) => file.gitDiff != null);
   assert.deepEqual(
     sortedPaths(branchFiles),
     [...names].sort((a, b) => a.localeCompare(b)),
@@ -840,7 +837,7 @@ for (const toSymlink of [true, false]) {
     }
 
     const data = await getReviewWindowData(pi, repoDir);
-    onlyTypeChange(data.files.filter((entry) => entry.inGitDiff));
+    onlyTypeChange(data.files.filter((entry) => entry.gitDiff != null));
     git(repoDir, "add", "Makefile");
     const [worktree] = data.commits;
     assert.equal(worktree.kind, "working-tree");
@@ -854,7 +851,7 @@ for (const toSymlink of [true, false]) {
 
     git(repoDir, "commit", "-m", direction);
     const after = await getReviewWindowData(pi, repoDir);
-    onlyTypeChange(after.files.filter((entry) => entry.inGitDiff));
+    onlyTypeChange(after.files.filter((entry) => entry.gitDiff != null));
     const [commit] = after.commits;
     assert.equal(commit.kind, "commit");
     const committed = onlyTypeChange(await getCommitFiles(pi, repoDir, commit.sha));
@@ -886,7 +883,7 @@ test("returns the working tree for all file kinds in an unborn repository", asyn
     assert.equal(missing.modifiedExists, false);
     assert.equal(missing.modifiedPreviewUrl, null);
   }
-  const branchFiles = data.files.filter((file) => file.inGitDiff);
+  const branchFiles = data.files.filter((file) => file.gitDiff != null);
   const workingTreeFiles = await getCommitFiles(pi, repoDir, "__tlh_working_tree__");
 
   for (const name of ["unstaged.txt", "staged.txt", "empty.txt", "photo.png"]) {
