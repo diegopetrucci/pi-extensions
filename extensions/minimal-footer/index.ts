@@ -430,19 +430,19 @@ function invalidateUsageState(state: UsageSessionState, usageIdentity?: UsageIde
   state.inflight = undefined;
 }
 
+function ownsUsageRequest(state: UsageSessionState, version: number, key: string | undefined) {
+  return (
+    !state.disposed && state.requestVersion === version && state.usageIdentity?.usageKey === key
+  );
+}
+
 function usageRequestStillCurrent(
   ctx: ExtensionContext,
   state: UsageSessionState,
   requestVersion: number,
   requestUsageKey: string | undefined,
 ): boolean {
-  if (
-    state.disposed ||
-    state.requestVersion !== requestVersion ||
-    state.usageIdentity?.usageKey !== requestUsageKey
-  ) {
-    return false;
-  }
+  if (!ownsUsageRequest(state, requestVersion, requestUsageKey)) return false;
 
   // Account-only login changes do not emit an extension event in Pi 0.99.
   // Re-read the lifecycle identity before accepting a response, but never
@@ -529,12 +529,7 @@ async function refreshUsageIfNeeded(
       state.lastFetchedAt = Date.now();
       state.availability = "unavailable";
     } finally {
-      if (
-        state.disposed ||
-        state.requestVersion !== requestVersion ||
-        state.usageIdentity?.usageKey !== requestUsageKey
-      )
-        return;
+      if (!ownsUsageRequest(state, requestVersion, requestUsageKey)) return;
       state.loading = false;
       state.inflight = undefined;
       state.requestRender?.();
