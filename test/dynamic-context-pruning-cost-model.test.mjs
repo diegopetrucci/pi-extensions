@@ -564,3 +564,68 @@ test("pipeline: gate result is exposed on the pipeline output for stats/debug co
   assert.equal(result.gate.mode, "on");
   assert.ok(result.gate.cost.breakEvenCalls >= 0);
 });
+
+test("custom estimators use one unit for all text roles and leave the fixed image charge alone", () => {
+  const block = { type: "text", text: "abcd" };
+  const image = { type: "image", data: "encoded", mimeType: "image/jpeg" };
+  const messages = toolCallMessages({ resultText: "abcd" });
+  messages[0].content = "abcd";
+  messages[1].content.push({ type: "thinking", thinking: "abcd" });
+  messages[2].content.push(image);
+  messages.push({ role: "user", content: [block, image] });
+  assert.equal(
+    estimateTailTokens(messages, 0, () => 0),
+    2400,
+  );
+  assert.equal(
+    estimateTailTokens(messages, 0, (s) => s.length),
+    2400 + 5 * 4 + JSON.stringify({ command: "ls" }).length,
+  );
+  assert.equal(
+    dcp.estimateTokensForContent([block, image], (s) => s.length),
+    1204,
+  );
+  const decision = proposalToDecisionRecord({
+    strategyId: "s",
+    toolCallId: "call_1",
+    kind: "tool_result_content",
+    reason: "r",
+    placeholder: "x",
+  });
+  assert.equal(estimateDecisionSavings(messages, decision, () => 0).tokensRemoved, 1200);
+  assert.equal(estimateDecisionSavings(messages, decision, (s) => s.length).tokensRemoved, 1203);
+});
+
+test("result savings, snapshots and gate tail follow the same estimator, retaining default totals", () => {
+  const messages = toolCallMessages({ resultText: "x".repeat(400) });
+  messages[3].content[0].text = "a".repeat(200);
+  messages.push({ role: "user", content: "abcd" });
+  const decision = proposalToDecisionRecord({
+    strategyId: "s",
+    toolCallId: "call_1",
+    kind: "tool_result_content",
+    reason: "r",
+    placeholder: "gone",
+  });
+  const pruned = messages.slice();
+  dcp.applyPruneDecision(pruned, decision);
+  for (const [estimate, tail, saved] of [
+    [(s) => s.length, 604, 396],
+    [undefined, 151, 99],
+    [() => 0, 0, 0],
+  ]) {
+    const candidate = { decision, ...estimateDecisionSavings(messages, decision, estimate) };
+    assert.equal(candidate.tokensRemoved, saved);
+    const snapshot = dcp.computeContextSizeSnapshot(messages, pruned, estimate);
+    assert.equal(snapshot.tokensSavedThisCall, saved);
+    const gate = evaluateNetBenefitGate(
+      [candidate],
+      messages,
+      defaultConfig().gate,
+      "idle",
+      estimate,
+    );
+    assert.equal(gate.tailTokensAfterEarliestChange, tail);
+    assert.deepEqual(gate.accepted, [decision]);
+  }
+});

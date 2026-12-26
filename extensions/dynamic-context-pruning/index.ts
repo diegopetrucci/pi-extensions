@@ -473,13 +473,14 @@ export function estimateTokensForText(text: string): number {
 
 export function estimateTokensForContent(
   content: string | (MinimalTextContent | MinimalImageContent)[],
+  estimateTokens: TokenEstimator = estimateTokensForText,
 ): number {
-  if (typeof content === "string") return estimateTokensForText(content);
+  if (typeof content === "string") return estimateTokens(content);
   if (!Array.isArray(content)) return 0;
   let total = 0;
   for (const block of content) {
     if (!isResultBlock(block)) continue;
-    if (block.type === "text") total += estimateTokensForText(block.text);
+    if (block.type === "text") total += estimateTokens(block.text);
     else if (block.type === "image") total += 1200; // rough fixed estimate, mirrors context-inspector's convention
   }
   return total;
@@ -516,9 +517,7 @@ export function resolveBreakEvenThreshold(
 function estimateMessageTokens(message: MinimalMessage, estimateTokens: TokenEstimator): number {
   if (message.role === "user" || message.role === "toolResult") {
     const content = (message as MinimalUserMessage | MinimalToolResultMessage).content;
-    return estimateTokensForContent(
-      content as string | (MinimalTextContent | MinimalImageContent)[],
-    );
+    return estimateTokensForContent(content, estimateTokens);
   }
   if (message.role === "assistant") {
     let total = 0;
@@ -1150,7 +1149,8 @@ export function estimateDecisionSavings(
   if (!preview) return undefined;
   if (preview.kind === "tool_result_content") {
     const tokensRemoved =
-      estimateTokensForContent(preview.before) - estimateTokensForContent(preview.after);
+      estimateTokensForContent(preview.before, estimateTokens) -
+      estimateTokensForContent(preview.after, estimateTokens);
     return { position: preview.position, tokensRemoved: Math.max(0, tokensRemoved) };
   }
   const tokensRemoved =
