@@ -597,6 +597,44 @@ test("a restore wins when an older rejected dedupe later gains a valid match", a
   assert.doesNotMatch((await s.context())[2].content[0].text, /pruned by/);
 });
 
+test("deep JSON cannot break replay, verify a legacy match or hide healthy pairs", async (t) => {
+  const branch = legacyCollision();
+  const deep = JSON.parse('{"a":'.repeat(12000) + '"secret/.env"' + "}".repeat(12000));
+  branch[3].message.content[0].arguments = { ["__proto__"]: deep };
+  const arrays = JSON.parse('{"a":' + "[".repeat(3000) + "0" + "]".repeat(3000) + "}");
+  branch.push(
+    ...entries(
+      [
+        ...tool("a", "deep", arrays),
+        ...tool("b", "deep", arrays),
+        ...tool("u", "normal"),
+        ...tool("v", "normal"),
+        ...age(),
+      ],
+      "extra",
+    ),
+  );
+  const s = await session(t, branch);
+  await s.command("gate off");
+  for (const refresh of [s.tree, s.reload]) {
+    await refresh();
+    const messages = await s.context();
+    const results = messages.filter((m) => m.role === "toolResult");
+    const pruned = results.filter((m) => m.content[0].text.includes("pruned by"));
+    assert.deepEqual(
+      pruned.map((m) => m.toolCallId),
+      ["u"],
+    );
+    await s.prune();
+    const options = s.selections.at(-1);
+    assert.match(options[0], /lookup.*not pruned/);
+    assert.match(options[1], /normal.*pruned by dedupe/);
+    assert.equal(options.length, 4);
+    assert.ok(Number.isFinite(dcp.estimateTailTokens(messages, 0)));
+  }
+  assert.deepEqual(writes(branch), ["decision", "decision", "stats"]);
+});
+
 test("malformed projected content skips unusable pairs without losing valid siblings or reviving omissions", async (t) => {
   const branch = entries([
     user(),

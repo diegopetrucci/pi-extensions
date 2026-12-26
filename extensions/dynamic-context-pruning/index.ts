@@ -121,6 +121,24 @@ function isToolCall(value: unknown): value is MinimalToolCallContent {
   );
 }
 
+// JSON.parse accepts deeper trees than the recursive canonicalizer and
+// some JSON.stringify implementations. Never compare truncated arguments.
+function withinArgumentDepth(value: unknown, remaining = 128): boolean {
+  if (!isRecord(value)) return true;
+  return (
+    remaining > 0 &&
+    Object.values(value).every((child) => withinArgumentDepth(child, remaining - 1))
+  );
+}
+
+function tryStringify(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+}
+
 function isUsableResult(value: unknown): value is MinimalToolResultMessage {
   return (
     isRecord(value) &&
@@ -530,7 +548,10 @@ function estimateMessageTokens(message: MinimalMessage, estimateTokens: TokenEst
         total += estimateTokens(block.text);
       else if (block?.type === "thinking" && typeof block.thinking === "string")
         total += estimateTokens(block.thinking);
-      else if (isToolCall(block)) total += estimateTokens(JSON.stringify(block.arguments));
+      else if (isToolCall(block)) {
+        const args = tryStringify(block.arguments);
+        if (args !== undefined) total += estimateTokens(args);
+      }
     }
     return total;
   }
@@ -999,7 +1020,7 @@ export function applyPruneDecision(
   const resultMessage = messages[pair.resultIndex];
   const assistantMessage = messages[pair.assistantIndex] as MinimalAssistantMessage;
   const block = assistantMessage.content[pair.toolCallBlockIndex];
-  if (!isToolCall(block) || !isUsableResult(resultMessage))
+  if (!isToolCall(block) || !withinArgumentDepth(block.arguments) || !isUsableResult(resultMessage))
     return { applied: false, charsRemoved: 0 };
 
   if (decision.kind === "tool_result_content") {
@@ -1549,7 +1570,7 @@ export function collectCompletedToolCallOccurrences(
     const content = (message as MinimalAssistantMessage).content;
     if (!Array.isArray(content)) return;
     for (const block of content) {
-      if (!isToolCall(block)) continue;
+      if (!isToolCall(block) || !withinArgumentDepth(block.arguments)) continue;
       const resultIndex = pairIndex.get(block.id)?.resultIndex;
       if (resultIndex === undefined || !isUsableResult(messages[resultIndex])) continue;
       occurrences.push({
@@ -1586,6 +1607,7 @@ function unverifiedDedupeIds(
   const unverified = new Set(suspectIds);
   const laterKeys = new Set<string>();
   const legacyKeysWithDroppedProperties = new Set<string>();
+  const unverifiableLaterTools = new Set<string>();
   // An ambiguous later ID can still explain an old collision, but only
   // a complete, unambiguous pair can prove a genuine duplicate.
   const calls = messages.flatMap((message) =>
@@ -1595,8 +1617,14 @@ function unverifiedDedupeIds(
   );
   for (let i = calls.length - 1; i >= 0; i--) {
     const call = calls[i];
-    const args = canonicalizeArguments(call.arguments);
     const name = call.name.trim().toLowerCase();
+    if (!withinArgumentDepth(call.arguments)) {
+      // This call cannot prove an exact match and may conceal a dropped key.
+      unverified.add(call.id);
+      unverifiableLaterTools.add(name);
+      continue;
+    }
+    const args = canonicalizeArguments(call.arguments);
     const key = `${name}::${JSON.stringify(args)}`;
     const legacy = key.includes('"__proto__":')
       ? `${name}::${JSON.stringify(args, (k, v) => (k === "__proto__" ? undefined : v))}`
@@ -1605,7 +1633,8 @@ function unverifiedDedupeIds(
     const resultIndex = pairIndex.get(call.id)?.resultIndex;
     if (resultIndex === undefined || !isUsableResult(messages[resultIndex])) continue;
     if (laterKeys.has(key)) unverified.delete(call.id);
-    else if (legacyKeysWithDroppedProperties.has(legacy)) unverified.add(call.id);
+    else if (unverifiableLaterTools.has(name) || legacyKeysWithDroppedProperties.has(legacy))
+      unverified.add(call.id);
     laterKeys.add(key);
   }
   return unverified;
@@ -2848,7 +2877,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
             return undefined;
           const assistant = messages[pair.assistantIndex] as MinimalAssistantMessage;
           const result = messages[pair.resultIndex] as MinimalToolResultMessage;
-          return JSON.stringify([
+          return tryStringify([
             assistant.content[pair.toolCallBlockIndex],
             result.toolName,
             result.content,
@@ -2924,6 +2953,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
             (candidate) => candidate.toolCallId === item.toolCallId,
           );
           if (
+            original === undefined ||
             revision !== latest.revision ||
             !current ||
             current.activeDecision?.idempotencyKey !== item.activeDecision?.idempotencyKey ||
