@@ -55,12 +55,6 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/subagent-thinking.ts`,
     }),
   ),
-  ...SDK_ROLES.map((role) =>
-    Object.freeze({
-      source: "shared/subagent-tool-calls/subagent-tool-calls.ts",
-      destination: `extensions/${role}/subagent-tool-calls.ts`,
-    }),
-  ),
   Object.freeze({
     source: "shared/footer/git-status.ts",
     destination: "extensions/git-footer/git-status.ts",
@@ -181,11 +175,13 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/windows-report-open/windows-report-open.ts",
     destination: "extensions/token-report/windows-report-open.ts",
   }),
-  ...SDK_ROLES.map((role) =>
-    Object.freeze({
-      source: "shared/subagent-answer/subagent-answer.ts",
-      destination: `extensions/${role}/subagent-answer.ts`,
-    }),
+  ...SDK_ROLES.flatMap((role) =>
+    ["subagent-answer", "subagent-runtime", "subagent-tool-calls"].map((helper) =>
+      Object.freeze({
+        source: `shared/${helper}/${helper}.ts`,
+        destination: `extensions/${role}/${helper}.ts`,
+      }),
+    ),
   ),
   Object.freeze({
     source: "shared/subagent-project-trust/subagent-project-trust.ts",

@@ -58,7 +58,7 @@ Options:
 
 ## Behavior
 
-- Runs a child `createAgentSession` with an in-memory session manager.
+- Runs a child `createAgentSession` with an in-memory session manager. The 12-minute child budget includes setup. On timeout or cancellation, the command can spend up to 10 additional seconds collecting final usage. Cleanup can continue in the background.
 - Disables inherited extensions, skills, prompt templates, themes, and context files in the child.
 - Gives the child `read`, `grep`, `find`, `ls`, and guarded `bash` tools, plus any configured MCP tools (run without confirmation; may have side effects; requires host Pi >=1.0.4; older hosts degrade to no MCP, no error); the global `mcp.json` always applies; a project `.pi/mcp.json` is loaded only when the host session has already trusted the project.
 - On Pi 1.8.0+, the child session's model spend (including failed, timed-out, or aborted runs) is recorded once per provider/model via `pi.appendUsage` (kind `subagent`, note `agent-workflow-audit`), so it counts toward the footer cost and session totals. Older hosts skip this silently.

@@ -55,6 +55,10 @@ test("registers test_runner with steps/context/cwd params", async () => {
   assert.deepEqual(Object.keys(tools[0].parameters.properties), ["steps", "context", "cwd"]);
   assert.deepEqual(tools[0].parameters.required, ["steps"]);
   assert.equal(tools[0].parameters.properties.steps.type, "array");
+  const guidance = tools[0].promptGuidelines.join("\n");
+  assert.match(guidance, /Include an install such as npm ci only if explicitly assigned/);
+  assert.match(guidance, /Never add an install to fix or retry a failed step/);
+  assert.match(guidance, /stop at the first failure/);
 });
 
 test("rejects empty or non-string steps before running anything", async () => {
@@ -62,7 +66,7 @@ test("rejects empty or non-string steps before running anything", async () => {
   const tools = [];
   mod.default({ on() {}, registerTool: (tool) => tools.push(tool) });
   const execute = tools[0].execute;
-  for (const steps of [[], ["npm test", " "], undefined, [1]]) {
+  for (const steps of [[], ["npm test", " "], undefined, [1], ["true", 1], "npm test"]) {
     await assert.rejects(
       execute("id", { steps }, undefined, undefined, { cwd: process.cwd() }),
       /non-empty array of non-empty strings/,
@@ -85,6 +89,10 @@ test("exposes only bash plus MCP tools; bash is unrestricted with a default time
     assert.equal((await call(name, { path: "a" })).block, true, `${name} should be blocked`);
   }
   assert.equal(await call("mcp__server__tool"), undefined);
+
+  const install = { command: "npm ci" };
+  assert.equal(await call("bash", install), undefined);
+  assert.equal(install.command, "npm ci");
 
   const bash = { command: "npm ci && npm test | tee out.txt" };
   assert.equal(await call("bash", bash), undefined);
@@ -110,7 +118,7 @@ test("prompts include exact steps in order and TLH rules without supervisor word
     maxRunSeconds: 3600,
   });
   for (const needle of [
-    "Never edit files, install dependencies, fix failures",
+    "Never edit files, fix failures",
     "Stop after the first failed step",
     "PASS or FAIL",
     "overall result",
@@ -125,16 +133,7 @@ test("prompts include exact steps in order and TLH rules without supervisor word
 
   const steps = ["npm ci", "npm run typecheck && echo 'a  b'", "node --test test/x.test.mjs"];
   const user = buildUserPrompt({ steps, context: "ctx here" }, "/repo");
-  const positions = steps.map((step, i) => user.indexOf(`${i + 1}. ${step}`));
-  assert.ok(
-    positions.every((p) => p >= 0),
-    "all steps present verbatim and numbered",
-  );
-  assert.deepEqual(
-    [...positions].sort((a, b) => a - b),
-    positions,
-  );
-  assert.match(user, /ctx here/);
+  assert.deepEqual(JSON.parse(user), { steps, context: "ctx here", cwd: "/repo" });
 });
 
 test("thinking defaults to low and is clamped to model capabilities", async () => {

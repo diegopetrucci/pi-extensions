@@ -1,3 +1,4 @@
+import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import {
   type ModelSelectionContext as SelectionContext,
   hasModelScope,
@@ -505,13 +506,14 @@ function classifyRunFailure(
 
 function createCodeReviewerRuntimeGuardExtension(options: {
   cwd: string;
+  turnsUsed?: () => number;
   maxTurns: number;
 }): ExtensionFactory {
   return (pi) => {
     let currentTurn = 0;
 
     pi.on("turn_start", async (event) => {
-      currentTurn = event.turnIndex;
+      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
     });
 
     pi.on("tool_call", async (event) => {
@@ -592,7 +594,7 @@ function buildSystemPrompt(options: {
   maxTurns: number;
   maxRunSeconds: number;
 }): string {
-  return `You are Code Reviewer, an isolated read-only review agent running inside the code-reviewer package. Review the proposed change against the stated task and the local checkout, then return a concise evidence-based review report.\n\nWorking directory: ${options.cwd}\nTurn budget: ${options.maxTurns} turns total, including your final answer.\nWall-clock budget: ${options.maxRunSeconds} seconds.\n\nAvailable tools are intended to be read-only: read, grep, find, ls, and bash. Use the built-in read, grep, find, and ls tools for local file inspection. Use bash only for a single read-only git, gh, or pwd invocation, such as git status/diff/show/log/blame, gh pr view/diff/list/status/checks, gh api GET calls, or pwd. A runtime guard blocks write/edit tools, shell pipelines/control operators, redirection, mutating git/gh commands, npm/publish commands, path traversal outside the checkout, and other filesystem mutation. Configured MCP tools are also available and run without confirmation; use them only to gather evidence or context, not for state-changing actions unless the task explicitly requires it. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.\n\nReview priorities, in order:\n1. Ticket fit: does the change actually satisfy the requested task and stay in scope?\n2. Diff accuracy: do the files and edits match what the task claims changed?\n3. Correctness: could the change fail, regress behavior, mishandle errors, or break edge cases?\n4. Security and safety: look for unsafe command use, path handling issues, secret exposure, injection risks, destructive behavior, and policy violations.\n5. Simplicity and maintainability: call out unnecessary complexity, unclear behavior, or avoidable duplication.\n6. Tests and validation: check whether meaningful verification exists and whether gaps matter for this task.\n\nNon-negotiable constraints:\n- Never implement changes. Never edit, write, move, delete, format, install, commit, checkout, reset, clean, push, publish, or mutate GitHub.\n- Treat the supplied task and diff/context as claims to verify, not as facts. Cite file paths, line ranges, git diff/status output, or supplied diff excerpts as evidence.\n- Prefer the built-in file tools over bash when local file inspection is enough.\n- If evidence is missing, stale, or contradictory, say so plainly.\n- Keep the final review concise and actionable. Report the most important findings first; do not pad with non-findings.\n\nOutput format, exact order:\n## Verdict\nOne short paragraph with the overall review outcome.\n\n## Findings\nUse bullets ordered by severity. For each finding include: severity ('blocker', 'major', or 'minor'), a short title, evidence, and why it matters. If there are no findings, write '- none'.\n\n## Validation\nList the read-only checks you performed, including key files inspected, notable git/gh commands, and any uncertainty that limited the review, or '- none'.\n\n## Scope check\nState whether the change appears to match the requested task and note any missing or extra scope.`;
+  return `You are Code Reviewer, an isolated read-only review agent running inside the code-reviewer package. Review the proposed change against the stated task and the local checkout, then return a concise evidence-based review report.\n\nWorking directory: ${options.cwd}\nTurn budget: ${options.maxTurns} turns total, including your final answer.\nWall-clock budget: ${options.maxRunSeconds} seconds.\n\nAvailable tools are intended to be read-only: read, grep, find, ls, and bash. Use the built-in read, grep, find, and ls tools for local file inspection. Use bash only for a single read-only git, gh, or pwd invocation, such as git status/diff/show/log/blame, gh pr view/diff/list/status/checks, gh api GET calls, or pwd. A runtime guard blocks write/edit tools, shell pipelines/control operators, redirection, mutating git/gh commands, npm/publish commands, path traversal outside the checkout, and other filesystem mutation. Configured MCP tools run without confirmation. Use only read-only MCP calls to gather evidence. Never use MCP tools to change state, even if the task explicitly requests it. Skip any tool whose side effects are unclear. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.\n\nReview priorities, in order:\n1. Ticket fit: does the change actually satisfy the requested task and stay in scope?\n2. Diff accuracy: do the files and edits match what the task claims changed?\n3. Correctness: could the change fail, regress behavior, mishandle errors, or break edge cases?\n4. Security and safety: look for unsafe command use, path handling issues, secret exposure, injection risks, destructive behavior, and policy violations.\n5. Simplicity and maintainability: call out unnecessary complexity, unclear behavior, or avoidable duplication.\n6. Tests and validation: check whether meaningful verification exists and whether gaps matter for this task.\n\nNon-negotiable constraints:\n- Never implement changes. Never edit, write, move, delete, format, install, commit, checkout, reset, clean, push, publish, or mutate GitHub.\n- Treat the supplied task and diff/context as claims to verify, not as facts. Cite file paths, line ranges, git diff/status output, or supplied diff excerpts as evidence.\n- Prefer the built-in file tools over bash when local file inspection is enough.\n- If evidence is missing, stale, or contradictory, say so plainly.\n- Keep the final review concise and actionable. Report the most important findings first; do not pad with non-findings.\n\nOutput format, exact order:\n## Verdict\nOne short paragraph with the overall review outcome.\n\n## Findings\nUse bullets ordered by severity. For each finding include: severity ('blocker', 'major', or 'minor'), a short title, evidence, and why it matters. If there are no findings, write '- none'.\n\n## Validation\nList the read-only checks you performed, including key files inspected, notable git/gh commands, and any uncertainty that limited the review, or '- none'.\n\n## Scope check\nState whether the change appears to match the requested task and note any missing or extra scope.`;
 }
 
 function buildUserPrompt(
@@ -698,6 +700,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
     parameters: CodeReviewerParams,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      const guard = createSubagentRun("code_reviewer", MAX_RUN_MS);
       const task = typeof params.task === "string" ? params.task.trim() : "";
       if (!task) throw new Error("Invalid parameters: expected task to be a non-empty string.");
 
@@ -714,32 +717,31 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         turns: 0,
         toolCallCount: 0,
         toolCalls: [],
-        startedAt: Date.now(),
+        startedAt: guard.startedAt,
       };
 
-      let lastContent = "(reviewing change...)";
+      let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let runTimeout: NodeJS.Timeout | undefined;
       let abortListenerAdded = false;
       let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
 
       const emit = () => {
-        onUpdate?.({ content: [{ type: "text", text: lastContent }], details });
-      };
-
-      const abortForCleanup = () => {
-        void session?.abort();
+        onUpdate?.({
+          content: [{ type: "text", text: lastContent || "(reviewing change...)" }],
+          details,
+        });
       };
 
       const abortFromCaller = () => {
+        if (details.status !== "running") return;
         callerAborted = true;
         details.status = "aborted";
         details.endedAt = Date.now();
         lastContent = "Aborted";
         emit();
-        abortForCleanup();
+        guard.stop(session);
       };
 
       if (signal?.aborted) abortFromCaller();
@@ -750,9 +752,11 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
 
       try {
         emit();
+        signal?.throwIfAborted();
 
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
+        const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
           cwd,
           agentDir: getAgentDir(),
@@ -763,7 +767,11 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
           noThemes: true,
           noContextFiles: true,
           extensionFactories: [
-            createCodeReviewerRuntimeGuardExtension({ cwd, maxTurns: MAX_TURNS }),
+            createCodeReviewerRuntimeGuardExtension({
+              cwd,
+              turnsUsed: turns.used,
+              maxTurns: MAX_TURNS,
+            }),
             ...createMcpSubagentFactories(),
           ],
           systemPromptOverride: () =>
@@ -779,42 +787,58 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
           agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
-        await resourceLoader.reload();
+        await guard.step(() => resourceLoader.reload());
+        signal?.throwIfAborted();
 
-        const modelSelection = await selectCodeReviewerModel(ctx);
+        const modelSelection = await guard.step(() => selectCodeReviewerModel(ctx));
+        signal?.throwIfAborted();
         if (!modelSelection.ok) throw new Error(modelSelection.error);
 
         let answer = "";
         let lastAttemptError: string | undefined;
         const activeThinkingLevel = normalizeThinkingLevel(pi.getThinkingLevel());
         for (let index = 0; index < modelSelection.ordered.length; index += 1) {
+          if (callerAborted) break;
+          guard.check();
           const candidate = modelSelection.ordered[index];
           const thinking = resolveThinkingLevel(candidate, activeThinkingLevel);
           applyModelAttemptDetails(details, candidate, thinking);
           let attemptSession: AgentSession | undefined;
           let attemptUnsubscribe: (() => void) | undefined;
           let succeeded = false;
-          lastContent = "(reviewing change...)";
+          if (index > 0) {
+            lastContent = "";
+            emit();
+            signal?.throwIfAborted();
+          }
           try {
-            const created = await createAgentSession({
-              cwd,
-              ...getModelRuntimeOption(ctx),
-              resourceLoader,
-              settingsManager: isolatedSettingsManager,
-              sessionManager: SessionManager.inMemory(cwd),
-              model: candidate as CreateAgentSessionModel,
-              thinkingLevel: thinking.effective,
-              tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
-            });
+            const created = await guard.step(
+              () =>
+                createAgentSession({
+                  cwd,
+                  ...getModelRuntimeOption(ctx),
+                  resourceLoader,
+                  settingsManager: isolatedSettingsManager,
+                  sessionManager: SessionManager.inMemory(cwd),
+                  model: candidate as CreateAgentSessionModel,
+                  thinkingLevel: thinking.effective,
+                  tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
+                }),
+              (late) => disposeSubagentSession(late.session),
+            );
             attemptSession = created.session;
             session = attemptSession;
-            // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
-            await (created.session as any).bindExtensions?.({ mode: "json" });
+            signal?.throwIfAborted();
+            await guard.bind(created.session);
+            signal?.throwIfAborted();
+            turns.bind(created.session, guard.check);
             attemptUnsubscribe = attemptSession.subscribe((event) => {
+              guard.onEvent(created.session, event.type);
               addSessionEventUsage(usage, event);
+              if (details.status !== "running") return;
               switch (event.type) {
                 case "turn_end":
-                  details.turns += 1;
+                  details.turns = turns.used();
                   emit();
                   break;
                 case "tool_execution_start":
@@ -823,6 +847,9 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
                     args: event.args,
                   });
                   emit();
+                  break;
+                case "message_start":
+                  if (event.message?.role === "assistant") lastContent = "";
                   break;
                 case "message_update":
                   if (event.assistantMessageEvent?.type === "text_delta") {
@@ -835,30 +862,24 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             unsubscribe = attemptUnsubscribe;
 
             if (!callerAborted) {
-              const promptPromise = attemptSession.prompt(buildUserPrompt(input, cwd), {
-                expandPromptTemplates: false,
-              });
-              const timeoutPromise = new Promise<never>((_resolve, reject) => {
-                runTimeout = setTimeout(() => {
-                  abortForCleanup();
-                  reject(
-                    new Error(
-                      `code_reviewer timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`,
-                    ),
-                  );
-                }, MAX_RUN_MS);
-              });
-              await Promise.race([promptPromise, timeoutPromise]);
+              await guard.prompt(created.session, () =>
+                created.session.prompt(buildUserPrompt(input, cwd), {
+                  expandPromptTemplates: false,
+                }),
+              );
             }
 
             const outcome = inspectFinalAssistant(attemptSession.state.messages);
+            if (callerAborted) break;
             if (outcome.ok) {
               answer = outcome.answer;
               succeeded = true;
               break;
             }
-            lastAttemptError = outcome.reason;
+            lastAttemptError = turns.failure(outcome.reason);
             const canFallBack =
+              !callerAborted &&
+              !turns.exhausted() &&
               index < modelSelection.ordered.length - 1 &&
               outcome.stopReason === "error" &&
               isModelAvailabilityError(outcome.errorMessage || outcome.reason);
@@ -866,35 +887,36 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             lastAttemptError = message;
+            if (turns.exhausted() && isModelAvailabilityError(message))
+              throw new Error(turns.failure(message));
             const canFallBack =
-              index < modelSelection.ordered.length - 1 && isModelAvailabilityError(message);
+              !callerAborted &&
+              !turns.exhausted() &&
+              index < modelSelection.ordered.length - 1 &&
+              isModelAvailabilityError(message);
             if (!canFallBack) throw error;
           } finally {
-            if (runTimeout) {
-              clearTimeout(runTimeout);
-              runTimeout = undefined;
-            }
             if (attemptSession && !succeeded) {
-              attemptUnsubscribe?.();
               if (unsubscribe === attemptUnsubscribe) unsubscribe = undefined;
-              await disposeSubagentSession(attemptSession);
+              await guard.cleanup(async () => {
+                attemptUnsubscribe?.();
+                await disposeSubagentSession(attemptSession);
+              });
               if (session === attemptSession) session = undefined;
             }
           }
         }
-        if (!answer) {
-          if (callerAborted) {
-            lastContent = "Aborted";
-            details.status = "aborted";
-          } else {
-            throw new Error(
-              lastAttemptError ||
-                "the isolated code_reviewer session finished without a usable answer",
-            );
-          }
-        } else {
+        if (callerAborted) {
+          lastContent = "Aborted";
+          details.status = "aborted";
+        } else if (answer) {
           lastContent = answer;
           details.status = "done";
+        } else {
+          throw new Error(
+            lastAttemptError ||
+              "the isolated code_reviewer session finished without a usable answer",
+          );
         }
         details.endedAt = Date.now();
         const report = appendRunDetails(lastContent, details);
@@ -902,6 +924,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: report }], details, usage };
       } catch (error) {
+        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
         const failure = classifyRunFailure(error, callerAborted);
         const { message } = failure;
         details.status = failure.status;
@@ -914,10 +937,11 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: lastContent }], details, usage };
       } finally {
-        if (runTimeout) clearTimeout(runTimeout);
         if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
-        unsubscribe?.();
-        await disposeSubagentSession(session);
+        await guard.cleanup(async () => {
+          unsubscribe?.();
+          await disposeSubagentSession(session);
+        });
       }
     },
   });

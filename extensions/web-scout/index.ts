@@ -1,3 +1,4 @@
+import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import {
   type ThinkingLevel,
   type ThinkingLevelMap,
@@ -428,13 +429,14 @@ function classifyRunFailure(
 
 function createWebScoutRuntimeGuardExtension(options: {
   cwd: string;
+  turnsUsed?: () => number;
   maxTurns: number;
 }): ExtensionFactory {
   return (pi) => {
     let currentTurn = 0;
 
     pi.on("turn_start", async (event) => {
-      currentTurn = event.turnIndex;
+      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
     });
 
     pi.on("tool_call", async (event) => {
@@ -685,7 +687,10 @@ export default function webScoutExtension(pi: ExtensionAPI) {
     parameters: WebScoutParams,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
-      const cwd = await resolveRunCwd(ctx.cwd, params.cwd);
+      const guard = createSubagentRun("web_scout", MAX_RUN_MS);
+      const resolved = await guard.prepare(signal, () => resolveRunCwd(ctx.cwd, params.cwd));
+      if (!resolved.ok) return resolved.result;
+      const cwd = resolved.value;
 
       if (typeof params.task !== "string" || !params.task.trim())
         throw new Error("Invalid parameters: task must be a non-empty research question.");
@@ -696,32 +701,31 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         turns: 0,
         toolCallCount: 0,
         toolCalls: [],
-        startedAt: Date.now(),
+        startedAt: guard.startedAt,
       };
 
-      let lastContent = "(researching...)";
+      let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let runTimeout: NodeJS.Timeout | undefined;
       let abortListenerAdded = false;
       let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
 
       const emit = () => {
-        onUpdate?.({ content: [{ type: "text", text: lastContent }], details });
-      };
-
-      const abortForCleanup = () => {
-        void session?.abort();
+        onUpdate?.({
+          content: [{ type: "text", text: lastContent || "(researching...)" }],
+          details,
+        });
       };
 
       const abortFromCaller = () => {
+        if (details.status !== "running") return;
         callerAborted = true;
         details.status = "aborted";
         details.endedAt = Date.now();
         lastContent = "Aborted";
         emit();
-        abortForCleanup();
+        guard.stop(session);
       };
 
       if (signal?.aborted) abortFromCaller();
@@ -732,6 +736,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
 
       try {
         emit();
+        signal?.throwIfAborted();
 
         const model = ctx.model as PiModel | undefined;
         if (!model)
@@ -741,6 +746,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
 
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
+        const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
           cwd,
           agentDir: getAgentDir(),
@@ -753,6 +759,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
           extensionFactories: [
             createWebScoutRuntimeGuardExtension({
               cwd,
+              turnsUsed: turns.used,
               maxTurns: MAX_TURNS,
             }),
             ...createMcpSubagentFactories(),
@@ -770,30 +777,47 @@ export default function webScoutExtension(pi: ExtensionAPI) {
           agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
-        await resourceLoader.reload();
+        await guard.step(() => resourceLoader.reload());
+        signal?.throwIfAborted();
 
         const thinking = resolveThinkingLevel(model, DEFAULT_THINKING_LEVEL);
         applyModelAttemptDetails(details, model, thinking);
 
-        const created = await createAgentSession({
-          cwd,
-          ...getModelRuntimeOption(ctx),
-          resourceLoader,
-          settingsManager: isolatedSettingsManager,
-          sessionManager: SessionManager.inMemory(cwd),
-          model: model as CreateAgentSessionModel,
-          thinkingLevel: thinking.effective,
-          customTools: createWebScoutCustomTools(),
-          tools: ["read", "grep", "find", "ls", "web_search", "fetch_url", ...SUBAGENT_MCP_TOOLS],
-        });
+        const created = await guard.step(
+          () =>
+            createAgentSession({
+              cwd,
+              ...getModelRuntimeOption(ctx),
+              resourceLoader,
+              settingsManager: isolatedSettingsManager,
+              sessionManager: SessionManager.inMemory(cwd),
+              model: model as CreateAgentSessionModel,
+              thinkingLevel: thinking.effective,
+              customTools: createWebScoutCustomTools(),
+              tools: [
+                "read",
+                "grep",
+                "find",
+                "ls",
+                "web_search",
+                "fetch_url",
+                ...SUBAGENT_MCP_TOOLS,
+              ],
+            }),
+          (late) => disposeSubagentSession(late.session),
+        );
         session = created.session;
-        // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
-        await (created.session as any).bindExtensions?.({ mode: "json" });
+        signal?.throwIfAborted();
+        await guard.bind(created.session);
+        signal?.throwIfAborted();
+        turns.bind(created.session, guard.check);
         unsubscribe = session.subscribe((event) => {
+          guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
+          if (details.status !== "running") return;
           switch (event.type) {
             case "turn_end":
-              details.turns += 1;
+              details.turns = turns.used();
               emit();
               break;
             case "tool_execution_start":
@@ -802,6 +826,9 @@ export default function webScoutExtension(pi: ExtensionAPI) {
                 args: event.args,
               });
               emit();
+              break;
+            case "message_start":
+              if (event.message?.role === "assistant") lastContent = "";
               break;
             case "message_update":
               if (event.assistantMessageEvent?.type === "text_delta") {
@@ -813,29 +840,22 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         });
 
         if (!callerAborted) {
-          const promptPromise = session.prompt(buildUserPrompt(input, cwd), {
-            expandPromptTemplates: false,
-          });
-          const timeoutPromise = new Promise<never>((_resolve, reject) => {
-            runTimeout = setTimeout(() => {
-              abortForCleanup();
-              reject(
-                new Error(`web_scout timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`),
-              );
-            }, MAX_RUN_MS);
-          });
-          await Promise.race([promptPromise, timeoutPromise]);
+          await guard.prompt(created.session, () =>
+            created.session.prompt(buildUserPrompt(input, cwd), {
+              expandPromptTemplates: false,
+            }),
+          );
         }
 
         const outcome = inspectFinalAssistant(session.state.messages);
-        if (outcome.ok) {
-          lastContent = outcome.answer;
-          details.status = "done";
-        } else if (callerAborted) {
+        if (callerAborted) {
           lastContent = "Aborted";
           details.status = "aborted";
+        } else if (outcome.ok) {
+          lastContent = outcome.answer;
+          details.status = "done";
         } else {
-          throw new Error(outcome.reason);
+          throw new Error(turns.failure(outcome.reason));
         }
         details.endedAt = Date.now();
         const report = appendRunDetails(lastContent, details);
@@ -843,6 +863,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: report }], details, usage };
       } catch (error) {
+        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
         const failure = classifyRunFailure(error, callerAborted);
         details.status = failure.status;
         details.error = failure.error;
@@ -858,10 +879,11 @@ export default function webScoutExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
-        if (runTimeout) clearTimeout(runTimeout);
         if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
-        unsubscribe?.();
-        await disposeSubagentSession(session);
+        await guard.cleanup(async () => {
+          unsubscribe?.();
+          await disposeSubagentSession(session);
+        });
       }
     },
   });

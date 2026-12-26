@@ -201,9 +201,11 @@ async function createRunFixture(t, cacheEnabled = true) {
   function run({ prompt, shutdown, signal, onUpdate, currentModel } = {}) {
     sessionMock.setCreateAgentSession((options) => {
       const messages = [];
+      const agent = {};
       let emit;
       return {
         session: {
+          agent,
           state: { messages },
           subscribe(listener) {
             emit = listener;
@@ -212,6 +214,7 @@ async function createRunFixture(t, cacheEnabled = true) {
             };
           },
           async prompt(input) {
+            await agent.transformContext(messages);
             await prompt?.(options, input, emit);
             messages.push({
               role: "assistant",
@@ -233,7 +236,7 @@ async function createRunFixture(t, cacheEnabled = true) {
   return { root, cacheRoot, lock: path.join(cacheRoot, ".cleanup.lock"), run, handlers };
 }
 
-test("librarian restarts the tool count when a model fails after making calls", async (t) => {
+test("librarian keeps the count and history together when a model throws after making calls", async (t) => {
   const { run } = await createRunFixture(t, false);
   const fallbackCounts = [];
   const { details } = await run({
@@ -257,13 +260,13 @@ test("librarian restarts the tool count when a model fails after making calls", 
   });
   assert.equal(details.status, "done");
   assert.equal(details.model.modelId, "fallback");
-  assert.equal(details.turns, 1);
+  assert.equal(details.turns, 2);
   assert.deepEqual(
     details.toolCalls.map((call) => call.id),
-    ["fallback-0"],
+    ["fake-0", "fake-1", "fake-2", "fallback-0"],
   );
-  assert.equal(details.toolCallCount, 1);
-  assert.equal(fallbackCounts[0], 0);
+  assert.equal(details.toolCallCount, 4);
+  assert.equal(fallbackCounts[0], 3);
 });
 
 test("librarian protects active checkouts through research and child shutdown", async (t) => {
@@ -333,10 +336,24 @@ test("librarian timeout keeps the checkout leased until the child prompt settles
   const { run, lock } = await createRunFixture(t);
   const pending = Promise.withResolvers();
   const timer = globalThis.setTimeout;
-  const clock = t.mock.method(globalThis, "setTimeout", (fn, delay, ...args) =>
-    timer(fn, delay === 600_000 ? 0 : delay, ...args),
-  );
-  const result = await run({ prompt: () => pending.promise });
+  let expire;
+  const clock = t.mock.method(globalThis, "setTimeout", (fn, delay, ...args) => {
+    if (delay > 500_000 && delay <= 600_000) {
+      expire = fn;
+      return;
+    }
+    return timer(fn, delay, ...args);
+  });
+  const entered = Promise.withResolvers();
+  const running = run({
+    prompt: () => {
+      entered.resolve();
+      return pending.promise;
+    },
+  });
+  await entered.promise;
+  expire();
+  const result = await running;
   clock.mock.restore();
   assert.match(result.details.error, /timed out/);
   assert.ok(existsSync(result.details.workspace));
@@ -423,3 +440,18 @@ for (const cacheEnabled of [false, true]) {
     },
   );
 }
+
+test("pre-cancelled research leaves expired cache entries alone", async (t) => {
+  const { cacheRoot, lock, run } = await createRunFixture(t);
+  const repo = path.join(cacheRoot, "github.com", "acme", "expired");
+  const marker = path.join(repo, ".pi-librarian-cache-used");
+  await mkdir(path.join(repo, ".git"), { recursive: true });
+  await writeFile(marker, "");
+  await utimes(marker, new Date(0), new Date(0));
+  const result = await run({ signal: AbortSignal.abort() });
+  assert.equal(result.details.status, "aborted");
+  assert.ok(existsSync(repo));
+  assert.equal(existsSync(lock), false);
+  assert.equal((await run()).details.cache.cleanupDeleted, 1);
+  assert.equal(existsSync(repo), false);
+});

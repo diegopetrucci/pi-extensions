@@ -1,3 +1,4 @@
+import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import {
   type ModelSelectionContext as SelectionContext,
   hasModelScope,
@@ -533,6 +534,7 @@ async function cleanupExpiredRepos(
   root: string,
   now: number,
   lock: CleanupLock,
+  signal?: AbortSignal,
 ): Promise<{ deleted: number; errors: string[] }> {
   const errors: string[] = [];
   let deleted = 0;
@@ -549,6 +551,7 @@ async function cleanupExpiredRepos(
       const ownerDir = path.join(hostDir, owner.name);
       const repos = await safeReadDir(ownerDir);
       for (const repo of repos) {
+        if (signal?.aborted) return { deleted, errors };
         if (!repo.isDirectory()) continue;
         const repoDir = path.join(ownerDir, repo.name);
         if (!isInside(root, repoDir)) continue;
@@ -562,6 +565,7 @@ async function cleanupExpiredRepos(
             `deleting ${repoDir}`,
           );
           if (ownershipBeforeDelete) return { deleted, errors: [...errors, ownershipBeforeDelete] };
+          if (signal?.aborted) return { deleted, errors };
           await fs.rm(repoDir, { recursive: true, force: true });
           deleted += 1;
         } catch (error) {
@@ -611,7 +615,10 @@ type CacheLease = {
   release: () => Promise<void>;
 };
 
-async function acquireCacheLease(cacheRoot: string): Promise<CacheLease | undefined> {
+async function acquireCacheLease(
+  cacheRoot: string,
+  signal?: AbortSignal,
+): Promise<CacheLease | undefined> {
   // Lock and scan the same canonical directory, even for a symlinked cache.
   const lexical = path.resolve(cacheRoot);
   if (isFilesystemRoot(lexical)) throw new Error("Librarian cache cannot be a filesystem root.");
@@ -621,6 +628,7 @@ async function acquireCacheLease(cacheRoot: string): Promise<CacheLease | undefi
     return fs.realpath(lexical);
   });
   if (isFilesystemRoot(root)) throw new Error("Librarian cache cannot be a filesystem root.");
+  signal?.throwIfAborted();
   const lock = await tryAcquireCleanupLock(root);
   if (!lock) return undefined;
   let heartbeat: NodeJS.Timeout | undefined;
@@ -638,7 +646,8 @@ async function acquireCacheLease(cacheRoot: string): Promise<CacheLease | undefi
       void heartbeatCleanupLock(lock).catch(() => undefined);
     }, CLEANUP_LOCK_HEARTBEAT_MS);
     heartbeat.unref?.();
-    cleanup = await cleanupExpiredRepos(root, Date.now(), lock);
+    signal?.throwIfAborted();
+    cleanup = await cleanupExpiredRepos(root, Date.now(), lock, signal);
     const lost = await cleanupLockOwnershipError(lock, "cache use");
     if (lost) throw new Error(lost);
     return { root, cleanup, release };
@@ -1009,6 +1018,7 @@ function getBlockedBashReason(
 }
 
 function createLibrarianRuntimeGuardExtension(options: {
+  turnsUsed?: () => number;
   maxTurns: number;
   workspace: string;
   cacheRoot: string;
@@ -1018,7 +1028,7 @@ function createLibrarianRuntimeGuardExtension(options: {
     let currentTurn = 0;
 
     pi.on("turn_start", async (event) => {
-      currentTurn = event.turnIndex;
+      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
     });
 
     pi.on("tool_call", async (event) => {
@@ -1586,6 +1596,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
     parameters: LibrarianParams,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      const guard = createSubagentRun("Librarian", MAX_RUN_MS);
       const parentWorkspaces = completedWorkspaces;
       const rawQuery = (params as { query?: unknown }).query;
       const query = typeof rawQuery === "string" ? rawQuery.trim() : "";
@@ -1604,22 +1615,28 @@ export default function librarianExtension(pi: ExtensionAPI) {
         parseThinkingLevel((params as { thinkingLevel?: unknown }).thinkingLevel) ??
         explicitModel.thinkingLevel ??
         thinkingPreference;
-      const candidates = await buildLibrarianCandidates(
-        ctx,
-        explicitModel.model ?? modelPreference,
-        thinkingLevel,
+      const selection = await guard.prepare(signal, () =>
+        buildLibrarianCandidates(ctx, explicitModel.model ?? modelPreference, thinkingLevel),
       );
+      if (!selection.ok) return selection.result;
+      const candidates = selection.value;
       const selectedModel = candidates[0];
 
       let cacheRoot = getUserCacheReposRoot();
-      const runWorkspace = await createRunWorkspace();
+      const allocated = await guard.prepare(signal, createRunWorkspace, removeRunWorkspace);
+      if (!allocated.ok) return allocated.result;
+      const runWorkspace = allocated.value;
       const workspace = runWorkspace.path;
       let cacheLease: CacheLease | undefined;
       let cacheDecision = resolveCacheDecision(cachePreference);
       let cleanup: { deleted: number; errors: string[] } = { deleted: 0, errors: [] };
-      if (cacheDecision.enabled) {
+      if (cacheDecision.enabled && !signal?.aborted) {
         try {
-          cacheLease = await acquireCacheLease(cacheRoot);
+          const cacheSignal = signal ? AbortSignal.any([signal, guard.signal]) : guard.signal;
+          cacheLease = await guard.step(
+            () => acquireCacheLease(cacheRoot, cacheSignal),
+            (lease) => lease?.release(),
+          );
           if (cacheLease) {
             cacheRoot = cacheLease.root;
             cleanup = cacheLease.cleanup;
@@ -1654,7 +1671,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         turns: 0,
         toolCallCount: 0,
         toolCalls: [],
-        startedAt: Date.now(),
+        startedAt: guard.startedAt,
       };
 
       let lastContent = "(searching GitHub...)";
@@ -1667,8 +1684,6 @@ export default function librarianExtension(pi: ExtensionAPI) {
           }
         | undefined;
       let unsubscribe: (() => void) | undefined;
-      let runTimeout: NodeJS.Timeout | undefined;
-      let timedOutPrompt: Promise<void> | undefined;
       let abortListenerAdded = false;
       const usage = createEmptyUsage();
 
@@ -1677,7 +1692,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
       };
 
       const abortController = createLibrarianAbortController(
-        () => void session?.abort().catch(() => undefined),
+        () => guard.stop(session),
         () => {
           details.status = "aborted";
           details.endedAt = Date.now();
@@ -1694,7 +1709,10 @@ export default function librarianExtension(pi: ExtensionAPI) {
           abortListenerAdded = true;
         }
 
+        signal?.throwIfAborted();
+        guard.check();
         emit();
+        signal?.throwIfAborted();
 
         const systemPrompt = buildSystemPrompt({
           workspace,
@@ -1710,6 +1728,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         // so projectTrusted is always false here (project .pi/mcp.json is never loaded).
         const projectTrusted = resolveSubagentProjectTrusted(ctx, workspace);
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
+        const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
           cwd: workspace,
           agentDir: getAgentDir(),
@@ -1721,6 +1740,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
           noContextFiles: true,
           extensionFactories: [
             createLibrarianRuntimeGuardExtension({
+              turnsUsed: turns.used,
               maxTurns: MAX_TURNS,
               workspace,
               cacheRoot,
@@ -1733,41 +1753,48 @@ export default function librarianExtension(pi: ExtensionAPI) {
           agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
-        await resourceLoader.reload();
+        await guard.step(() => resourceLoader.reload());
+        signal?.throwIfAborted();
 
         const runAttempt = async (
           candidate: LibrarianCandidate,
         ): Promise<ReturnType<typeof inspectFinalAssistant>> => {
           details.model = candidate.details;
-          details.turns = 0;
-          details.toolCallCount = 0;
-          details.toolCalls = [];
           emit();
+          signal?.throwIfAborted();
 
-          const created = await createAgentSession({
-            cwd: workspace,
-            ...getModelRuntimeOption(ctx),
-            resourceLoader,
-            settingsManager: isolatedSettingsManager,
-            sessionManager: SessionManager.inMemory(workspace),
-            model: candidate.model,
-            thinkingLevel: candidate.details.thinkingLevel,
-            tools: ["read", "bash", ...SUBAGENT_MCP_TOOLS],
-          });
+          const created = await guard.step(
+            () =>
+              createAgentSession({
+                cwd: workspace,
+                ...getModelRuntimeOption(ctx),
+                resourceLoader,
+                settingsManager: isolatedSettingsManager,
+                sessionManager: SessionManager.inMemory(workspace),
+                model: candidate.model,
+                thinkingLevel: candidate.details.thinkingLevel,
+                tools: ["read", "bash", ...SUBAGENT_MCP_TOOLS],
+              }),
+            (late) => disposeSubagentSession(late.session),
+          );
 
           // Assign session BEFORE bindExtensions so the finally block can dispose it
           // even if binding fails partway through (e.g. a server starts then an
           // extension's session_start throws).
           session = created.session as typeof session;
           try {
-            // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
-            await (created.session as any).bindExtensions?.({ mode: "json" });
-            if (abortController.callerAborted) abortController.abortForCleanup();
+            signal?.throwIfAborted();
+            await guard.bind(created.session);
+            signal?.throwIfAborted();
+            turns.bind(created.session, guard.check);
+
             unsubscribe = (created.session as any).subscribe((event: any) => {
+              guard.onEvent(created.session, event.type);
               addSessionEventUsage(usage, event);
+              if (details.status !== "running") return;
               switch (event.type) {
                 case "turn_end":
-                  details.turns += 1;
+                  details.turns = turns.used();
                   emit();
                   break;
                 case "tool_execution_start":
@@ -1780,10 +1807,13 @@ export default function librarianExtension(pi: ExtensionAPI) {
                   emit();
                   break;
                 case "tool_execution_end": {
-                  const call = details.toolCalls.find((item) => item.id === event.toolCallId);
-                  if (call) {
+                  // A fallback session can reuse a previous attempt's call IDs.
+                  for (let i = details.toolCalls.length - 1; i >= 0; i--) {
+                    const call = details.toolCalls[i];
+                    if (call.id !== event.toolCallId) continue;
                     call.endedAt = Date.now();
                     call.isError = event.isError;
+                    break;
                   }
                   emit();
                   break;
@@ -1792,35 +1822,24 @@ export default function librarianExtension(pi: ExtensionAPI) {
             });
 
             if (!abortController.callerAborted) {
-              const promptPromise = created.session.prompt(
-                buildUserPrompt(query, repos, owners, maxSearchResults, details.cache),
-                {
-                  expandPromptTemplates: false,
-                },
+              await guard.prompt(created.session, () =>
+                created.session.prompt(
+                  buildUserPrompt(query, repos, owners, maxSearchResults, details.cache),
+                  {
+                    expandPromptTemplates: false,
+                  },
+                ),
               );
-              const timeoutPromise = new Promise<never>((_resolve, reject) => {
-                runTimeout = setTimeout(() => {
-                  timedOutPrompt = promptPromise;
-                  reject(
-                    new Error(
-                      `Librarian timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`,
-                    ),
-                  );
-                  abortController.abortForCleanup();
-                }, MAX_RUN_MS);
-              });
-              await Promise.race([promptPromise, timeoutPromise]);
             }
 
             return inspectFinalAssistant(session?.state.messages ?? []);
           } finally {
-            if (runTimeout) {
-              clearTimeout(runTimeout);
-              runTimeout = undefined;
-            }
-            unsubscribe?.();
+            const detach = unsubscribe;
+            await guard.cleanup(async () => {
+              detach?.();
+              await disposeSubagentSession(created.session);
+            });
             unsubscribe = undefined;
-            await disposeSubagentSession(session);
             session = undefined;
           }
         };
@@ -1829,6 +1848,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         let attemptErrorReason: string | undefined;
         for (let index = 0; index < candidates.length; index++) {
           if (abortController.callerAborted) break;
+          guard.check();
           const candidate =
             index === 0
               ? candidates[index]
@@ -1843,6 +1863,8 @@ export default function librarianExtension(pi: ExtensionAPI) {
             // message) when a model is unavailable; treat that like a
             // message-carried availability error and fall back to the next model.
             const message = error instanceof Error ? error.message : String(error);
+            if (turns.exhausted() && isModelAvailabilityError(message))
+              throw new Error(turns.failure(message));
             if (index < candidates.length - 1 && isModelAvailabilityError(message)) {
               lastOutcome = undefined;
               attemptErrorReason = `the internal subagent stopped with an error: ${message}`;
@@ -1854,6 +1876,10 @@ export default function librarianExtension(pi: ExtensionAPI) {
           lastOutcome = attempt;
           if (abortController.callerAborted || attempt.ok) break;
 
+          if (turns.exhausted()) {
+            attemptErrorReason = turns.failure(attempt.reason);
+            break;
+          }
           attemptErrorReason = attempt.stopReason
             ? attempt.reason
             : describeNoAnswerReason(attempt.message, details.turns);
@@ -1901,10 +1927,12 @@ export default function librarianExtension(pi: ExtensionAPI) {
         };
       } finally {
         try {
-          if (runTimeout) clearTimeout(runTimeout);
           if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
-          unsubscribe?.();
-          await disposeSubagentSession(session);
+          if (session)
+            await guard.cleanup(async () => {
+              unsubscribe?.();
+              await disposeSubagentSession(session);
+            });
         } finally {
           const finish = async () => {
             await cacheLease?.release();
@@ -1914,9 +1942,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
               await removeRunWorkspace(runWorkspace);
             }
           };
-          // A timeout can return while Pi is still finishing a tool call.
-          if (timedOutPrompt) void timedOutPrompt.then(finish, finish);
-          else await finish();
+          await guard.cleanup(finish);
         }
       }
     },
@@ -1941,7 +1967,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
 
     renderResult(result, { expanded, isPartial }, theme, context) {
       const details = result.details as LibrarianDetails | undefined;
-      if (!details) {
+      if (!details?.cache) {
         const first = result.content[0];
         return new Text(first?.type === "text" ? first.text : "(no output)", 0, 0);
       }
@@ -1960,9 +1986,10 @@ export default function librarianExtension(pi: ExtensionAPI) {
         details.cache.mode === "enabled"
           ? theme.fg("success", "cache:on")
           : theme.fg("muted", "cache:off");
+      const toolCount = totalToolCalls(details);
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("librarian "))}${theme.fg(
         "dim",
-        `${details.turns} turns • ${totalToolCalls(details)} tools • `,
+        `${details.turns} turns • ${toolCount} tools • `,
       )}${cacheLabel}`;
 
       const workspaceLine = `${theme.fg("muted", "workspace: ")}${theme.fg("toolOutput", details.workspace)}`;
@@ -1981,17 +2008,19 @@ export default function librarianExtension(pi: ExtensionAPI) {
           : renderAnswer(details)
         ).trim() || "(no output)";
 
+      const toolLabel = theme.fg(
+        "muted",
+        toolCount > details.toolCalls.length ? "Recent tools:" : "Tools:",
+      );
       const toolLines = details.toolCalls.slice(expanded ? 0 : -6).map((call) => {
         const callIcon = call.isError ? theme.fg("error", "✗") : theme.fg("dim", "→");
         return `${callIcon} ${theme.fg("toolOutput", formatToolCall(call))}`;
       });
-      const toolLabel =
-        totalToolCalls(details) > details.toolCalls.length ? "Recent tools:" : "Tools:";
       if (!expanded && details.toolCalls.length > 6) toolLines.unshift(theme.fg("muted", "…"));
 
       if (status === "running") {
         const parts = [header, workspaceLine, modelLine, cacheLine];
-        if (toolLines.length) parts.push("", theme.fg("muted", toolLabel), ...toolLines);
+        if (toolLines.length) parts.push("", toolLabel, ...toolLines);
         parts.push("", theme.fg("muted", "Searching GitHub…"));
         return new Text(parts.join("\n"), 0, 0);
       }
@@ -2008,7 +2037,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         ];
         if (answer.split("\n").length > previewLines.length)
           parts.push(formatExpandHint(theme, context));
-        if (toolLines.length) parts.push("", theme.fg("muted", toolLabel), ...toolLines);
+        if (toolLines.length) parts.push("", toolLabel, ...toolLines);
         return new Text(parts.join("\n"), 0, 0);
       }
 
@@ -2028,7 +2057,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
       }
       if (toolLines.length) {
         container.addChild(new Spacer(1));
-        container.addChild(new Text([theme.fg("muted", toolLabel), ...toolLines].join("\n"), 0, 0));
+        container.addChild(new Text([toolLabel, ...toolLines].join("\n"), 0, 0));
       }
       container.addChild(new Spacer(1));
       container.addChild(new Markdown(answer, 0, 0, getMarkdownTheme()));

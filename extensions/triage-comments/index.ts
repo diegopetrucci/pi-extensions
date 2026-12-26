@@ -1,3 +1,4 @@
+import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
@@ -436,13 +437,14 @@ function classifyRunFailure(
 
 function createTriageRuntimeGuardExtension(options: {
   cwd: string;
+  turnsUsed?: () => number;
   maxTurns: number;
 }): ExtensionFactory {
   return (pi) => {
     let currentTurn = 0;
 
     pi.on("turn_start", async (event) => {
-      currentTurn = event.turnIndex;
+      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
     });
 
     pi.on("tool_call", async (event) => {
@@ -1876,6 +1878,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
     prepareArguments,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      const guard = createSubagentRun("triage_comments", MAX_RUN_MS);
       if (!ctx.model)
         throw new Error("triage_comments needs an active model, but ctx.model is unavailable.");
       const input = normalizeInput(params);
@@ -1887,13 +1890,12 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         turns: 0,
         toolCallCount: 0,
         toolCalls: [],
-        startedAt: Date.now(),
+        startedAt: guard.startedAt,
       };
 
       let lastContent = "(triaging comments...)";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let runTimeout: NodeJS.Timeout | undefined;
       let abortListenerAdded = false;
       let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
@@ -1902,17 +1904,14 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         onUpdate?.({ content: [{ type: "text", text: lastContent }], details });
       };
 
-      const abortForCleanup = () => {
-        void session?.abort();
-      };
-
       const abortFromCaller = () => {
+        if (details.status !== "running") return;
         callerAborted = true;
         details.status = "aborted";
         details.endedAt = Date.now();
         lastContent = "Aborted";
         emit();
-        abortForCleanup();
+        guard.stop(session);
       };
 
       if (signal?.aborted) abortFromCaller();
@@ -1923,6 +1922,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
 
       try {
         emit();
+        signal?.throwIfAborted();
 
         const systemPrompt = buildSystemPrompt({
           cwd,
@@ -1933,6 +1933,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         // Keep the guarded subagent from inheriting user/project shell prefix or shell path settings.
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
+        const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
           cwd,
           agentDir: getAgentDir(),
@@ -1943,7 +1944,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           noThemes: true,
           noContextFiles: true,
           extensionFactories: [
-            createTriageRuntimeGuardExtension({ cwd, maxTurns: MAX_TURNS }),
+            createTriageRuntimeGuardExtension({ cwd, turnsUsed: turns.used, maxTurns: MAX_TURNS }),
             ...createMcpSubagentFactories(),
           ],
           systemPromptOverride: () => systemPrompt,
@@ -1954,30 +1955,39 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
-        await resourceLoader.reload();
+        await guard.step(() => resourceLoader.reload());
+        signal?.throwIfAborted();
 
-        const created = await createAgentSession({
-          cwd,
-          ...getModelRuntimeOption(ctx),
-          resourceLoader,
-          settingsManager: isolatedSettingsManager,
-          sessionManager: SessionManager.inMemory(cwd),
-          model: ctx.model,
-          thinkingLevel: pi.getThinkingLevel(),
-          tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
-        });
+        const created = await guard.step(
+          () =>
+            createAgentSession({
+              cwd,
+              ...getModelRuntimeOption(ctx),
+              resourceLoader,
+              settingsManager: isolatedSettingsManager,
+              sessionManager: SessionManager.inMemory(cwd),
+              model: ctx.model,
+              thinkingLevel: pi.getThinkingLevel(),
+              tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
+            }),
+          (late) => disposeSubagentSession(late.session),
+        );
 
         // Assign session BEFORE bindExtensions so the finally block can dispose it
         // even if binding fails partway through (e.g. a server starts then an
         // extension's session_start throws).
         session = created.session;
-        // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
-        await (created.session as any).bindExtensions?.({ mode: "json" });
+        signal?.throwIfAborted();
+        await guard.bind(created.session);
+        signal?.throwIfAborted();
+        turns.bind(created.session, guard.check);
         unsubscribe = session.subscribe((event) => {
+          guard.onEvent(created.session, event.type);
           addSessionEventUsage(usage, event);
+          if (details.status !== "running") return;
           switch (event.type) {
             case "turn_end":
-              details.turns += 1;
+              details.turns = turns.used();
               emit();
               break;
             case "tool_execution_start":
@@ -2000,20 +2010,11 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         });
 
         if (!callerAborted) {
-          const promptPromise = session.prompt(buildUserPrompt(input, cwd), {
-            expandPromptTemplates: false,
-          });
-          const timeoutPromise = new Promise<never>((_resolve, reject) => {
-            runTimeout = setTimeout(() => {
-              abortForCleanup();
-              reject(
-                new Error(
-                  `triage_comments timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`,
-                ),
-              );
-            }, MAX_RUN_MS);
-          });
-          await Promise.race([promptPromise, timeoutPromise]);
+          await guard.prompt(created.session, () =>
+            created.session.prompt(buildUserPrompt(input, cwd), {
+              expandPromptTemplates: false,
+            }),
+          );
         }
 
         const outcome = session
@@ -2022,14 +2023,14 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
               ok: false as const,
               reason: "the isolated triage_comments session produced no assistant message",
             };
-        if (outcome.ok) {
-          lastContent = ensureImplementationNote(outcome.answer);
-          details.status = "done";
-        } else if (callerAborted) {
+        if (callerAborted) {
           lastContent = "Aborted";
           details.status = "aborted";
+        } else if (outcome.ok) {
+          lastContent = ensureImplementationNote(outcome.answer);
+          details.status = "done";
         } else {
-          throw new Error(outcome.reason);
+          throw new Error(turns.failure(outcome.reason));
         }
         details.endedAt = Date.now();
         emit();
@@ -2040,6 +2041,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           usage,
         };
       } catch (error) {
+        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
         const failure = classifyRunFailure(error, callerAborted);
         const { message } = failure;
         details.status = failure.status;
@@ -2054,10 +2056,11 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
-        if (runTimeout) clearTimeout(runTimeout);
         if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
-        unsubscribe?.();
-        await disposeSubagentSession(session);
+        await guard.cleanup(async () => {
+          unsubscribe?.();
+          await disposeSubagentSession(session);
+        });
       }
     },
 
@@ -2093,9 +2096,10 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
             : status === "aborted"
               ? theme.fg("warning", "◼")
               : theme.fg("warning", "⏳");
+      const toolCount = totalToolCalls(details);
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("triage_comments "))}${theme.fg(
         "dim",
-        `${details.commentCount} comments • ${details.turns} turns • ${totalToolCalls(details)} tools`,
+        `${details.commentCount} comments • ${details.turns} turns • ${toolCount} tools`,
       )}`;
       const cwdLine = `${theme.fg("muted", "checkout: ")}${theme.fg("toolOutput", details.cwd)}`;
       const answer =
@@ -2104,19 +2108,19 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           : renderAnswer(details)
         ).trim() || "(no output)";
 
+      const toolLabel = theme.fg(
+        "muted",
+        toolCount > details.toolCalls.length ? "Recent read-only checks:" : "Read-only checks:",
+      );
       const toolLines = details.toolCalls.slice(expanded ? 0 : -6).map((call) => {
         const callIcon = call.isError ? theme.fg("error", "✗") : theme.fg("dim", "→");
         return `${callIcon} ${theme.fg("toolOutput", formatToolCall(call))}`;
       });
-      const toolLabel =
-        totalToolCalls(details) > details.toolCalls.length
-          ? "Recent read-only checks:"
-          : "Read-only checks:";
       if (!expanded && details.toolCalls.length > 6) toolLines.unshift(theme.fg("muted", "…"));
 
       if (status === "running") {
         const parts = [header, cwdLine];
-        if (toolLines.length) parts.push("", theme.fg("muted", toolLabel), ...toolLines);
+        if (toolLines.length) parts.push("", toolLabel, ...toolLines);
         parts.push("", theme.fg("muted", "Triaging comments…"));
         return new Text(parts.join("\n"), 0, 0);
       }
@@ -2126,7 +2130,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         const previewLines = lines.slice(0, COLLAPSED_PREVIEW_LINES);
         const parts = [header, cwdLine, "", theme.fg("toolOutput", previewLines.join("\n"))];
         if (lines.length > previewLines.length) parts.push(formatExpandHint(theme, context));
-        if (toolLines.length) parts.push("", theme.fg("muted", toolLabel), ...toolLines);
+        if (toolLines.length) parts.push("", toolLabel, ...toolLines);
         return new Text(parts.join("\n"), 0, 0);
       }
 
@@ -2135,7 +2139,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
       container.addChild(new Text(cwdLine, 0, 0));
       if (toolLines.length) {
         container.addChild(new Spacer(1));
-        container.addChild(new Text([theme.fg("muted", toolLabel), ...toolLines].join("\n"), 0, 0));
+        container.addChild(new Text([toolLabel, ...toolLines].join("\n"), 0, 0));
       }
       container.addChild(new Spacer(1));
       container.addChild(new Markdown(answer, 0, 0, getMarkdownTheme()));
