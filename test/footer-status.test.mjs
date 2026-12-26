@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -1318,7 +1319,7 @@ function createExtensionUi() {
   };
 }
 
-function installSpawnSpy(t) {
+function installSpawnSpy(t, gitChunks = ["# branch.head main\n# branch.ab +1 -0\n"]) {
   const childProcess = require("node:child_process");
   const originalSpawn = childProcess.spawn;
   const calls = [];
@@ -1326,8 +1327,8 @@ function installSpawnSpy(t) {
   childProcess.spawn = (command, args = [], options = {}) => {
     calls.push({ command, args: [...args], cwd: options.cwd });
     const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
     let settled = false;
     child.kill = () => {
       if (settled) return;
@@ -1338,10 +1339,12 @@ function installSpawnSpy(t) {
       if (settled) return;
       settled = true;
       if (command === "git") {
-        child.stdout.emit("data", "# branch.head main\n# branch.ab +1 -0\n");
+        for (const chunk of gitChunks) child.stdout.write(chunk);
       } else if (command === "gh") {
-        child.stdout.emit("data", '{"number":4,"state":"OPEN"}');
+        child.stdout.write('{"number":4,"state":"OPEN"}');
       }
+      child.stdout.end();
+      child.stderr.end();
       child.emit("close", 0);
     });
     return child;
@@ -1355,6 +1358,23 @@ function installSpawnSpy(t) {
 
   return calls;
 }
+
+test("footer command output preserves UTF-8 branch names across split buffers", async (t) => {
+  const branch = "feature/雪";
+  const output = Buffer.from(createStatusOutput({ branch }));
+  const split = output.indexOf("雪") + 1;
+  installSpawnSpy(t, [output.subarray(0, split), output.subarray(split)]);
+  for (const { name, testing } of suites) {
+    const cache = new testing.GitFooterCache({
+      cwd: () => "/tmp/footer-status",
+      clock: createFakeClock().clock,
+    });
+    t.after(() => cache.dispose());
+    await cache.refresh();
+    assert.equal(cache.getStatusSnapshot().branch, branch, name);
+    assert.deepEqual(cache.getPullRequestSnapshot(), { number: 4 });
+  }
+});
 
 function installIntervalSpy(t) {
   const originalSetInterval = globalThis.setInterval;
