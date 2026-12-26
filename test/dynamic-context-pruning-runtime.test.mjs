@@ -379,6 +379,32 @@ test("both picker modes explain tool, path and recency protections and disallow 
   assert.deepEqual(writes(branch), []);
 });
 
+test("in-place edits during selection invalidate a prune or restore before confirmation", async (t) => {
+  for (const restore of [false, true]) {
+    for (const edit of [
+      (branch) => (branch[1].message.content[0].arguments.tail = "changed"),
+      (branch) => (branch[2].message.content[0].text = "b".repeat(1200)),
+    ]) {
+      // Both edits preserve the truncated args digest and estimated token count.
+      const args = { prefix: "p".repeat(100), tail: "initial" };
+      const branch = entries([user(), ...tool("x", "lookup", args), ...age()]);
+      if (restore) branch.push(custom("decision", decision("x")));
+      const s = await session(t, branch);
+      let picked = false;
+      s.ctx.ui.select = async (_, options) => {
+        if (picked) return "Done";
+        picked = true;
+        edit(branch);
+        return options[0];
+      };
+      s.ctx.ui.confirm = () => assert.fail("stale selection was offered for confirmation");
+      await s.prune();
+      assert.deepEqual(writes(branch), restore ? ["decision"] : []);
+      assert.ok(s.notices.some((n) => n.level === "warning"));
+    }
+  }
+});
+
 test("manual picker rechecks eligibility and target identity after the confirmation", async (t) => {
   for (const change of [
     (_, p) => p.splice(2, 1),

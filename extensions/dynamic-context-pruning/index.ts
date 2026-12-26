@@ -2837,8 +2837,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
           config,
           knownStatsKeys,
         );
-        // Capture the complete selected call and result before the async
-        // confirmation. Digest and token count alone can collide after edits.
+        // Digest and token count alone can collide after edits.
         const selection = (id: string) => {
           const pair = pairIndex.get(id);
           if (
@@ -2895,7 +2894,15 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
         // Labels may collide (e.g. duplicate tool calls with identical args/tokens/status), so each
         // option is disambiguated with a stable row-number prefix and the selection is recovered by
         // matching that unique label back to its own row — never by indexOf on re-derived base labels.
-        const pickerOptions = buildPrunableItemPickerOptions(latestItems);
+        // The projection can be mutated in place during either UI prompt.
+        // Snapshot each target before yielding to the selector.
+        const pickerOptions = buildPrunableItemPickerOptions(latestItems).map(
+          ({ label, item }) => ({
+            label,
+            item,
+            original: selection(item.toolCallId),
+          }),
+        );
         const options = pickerOptions.map((option) => option.label);
         const choice = await ctx.ui.select(
           "/prune \u2014 select a tool result to prune or restore",
@@ -2903,14 +2910,14 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
         );
         if (!choice || choice === doneLabel) return;
 
-        const item = pickerOptions.find((option) => option.label === choice)?.item;
-        if (!item) continue;
+        const selected = pickerOptions.find((option) => option.label === choice);
+        if (!selected) continue;
+        const { item, original } = selected;
 
         if (!item.activeDecision && item.blockedReason) {
           notify(ctx, `Cannot prune this result — ${item.blockedReason}.`, "warning");
           continue;
         }
-        const original = selection(item.toolCallId);
         const stillCurrent = () => {
           const latest = inventory();
           const current = latest.items.find(
@@ -2933,6 +2940,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
           return true;
         };
 
+        if (!stillCurrent()) continue;
         if (item.activeDecision) {
           const confirmed = await ctx.ui.confirm(
             "Restore this tool result?",
