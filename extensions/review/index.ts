@@ -155,15 +155,16 @@ function reviewLines(messageText: string): string[] {
   const lines: string[] = [];
   let fence: string | undefined;
   for (const line of messageText.split(/\r?\n/)) {
-    // A backtick fence cannot have another backtick in its info string.
-    const marker = line.match(/^\s*(`{3,}(?=[^`]*$)|~{3,})/)?.[1];
     if (fence) {
-      if (marker?.startsWith(fence) && line.trim() === marker) fence = undefined;
-    } else if (marker) {
-      fence = marker;
-    } else {
-      lines.push(line.replace(/(\*\*|__)(.+?)\1/g, "$2"));
+      const marker = line.trim();
+      if (marker.startsWith(fence) && /^(`+|~+)$/.test(marker)) fence = undefined;
+      continue;
     }
+
+    // A list marker can precede an opening fence. Backtick info strings exclude backticks.
+    const content = line.trimStart().replace(/^(?:[-*+]|\d+[.)])\s+/, "");
+    fence = content.match(/^(`{3,}(?=[^`]*$)|~{3,})/)?.[1];
+    if (!fence) lines.push(line.replace(/(\*\*|__)(.+?)\1/g, "$2"));
   }
   return lines;
 }
@@ -190,7 +191,7 @@ function getFindingsSectionBounds(lines: string[]): { start: number; end: number
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const heading = parseMarkdownHeading(line);
-    if (heading && /^findings\b/i.test(heading.title)) {
+    if (heading && /^findings\b/i.test(heading.title) && !isLikelyFindingLine(line)) {
       start = i + 1;
       findingsHeadingLevel = heading.level;
       break;
@@ -205,26 +206,21 @@ function getFindingsSectionBounds(lines: string[]): { start: number; end: number
     return null;
   }
 
-  let end = lines.length;
   for (let i = start; i < lines.length; i++) {
     const line = lines[i];
     const heading = parseMarkdownHeading(line);
+    if (heading && isLikelyFindingLine(line)) continue;
     if (
-      /^(review scope|verdict|overall verdict|fix queue|constraints(?:\s*&\s*preferences)?)\b:?/i.test(
+      /^(review scope|verdict|overall verdict|fix queue|constraints(?:\s*&\s*preferences)?)\s*(?::|$)/i.test(
         heading?.title ?? line.trim(),
-      )
+      ) ||
+      (heading && findingsHeadingLevel !== null && heading.level <= findingsHeadingLevel)
     ) {
-      end = i;
-      break;
-    }
-    if (!heading || /\[P[0-3]\]/i.test(heading.title)) continue;
-    if (findingsHeadingLevel !== null && heading.level <= findingsHeadingLevel) {
-      end = i;
-      break;
+      return { start, end: i };
     }
   }
 
-  return { start, end };
+  return { start, end: lines.length };
 }
 
 function isLikelyFindingLine(line: string): boolean {

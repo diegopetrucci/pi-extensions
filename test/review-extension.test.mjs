@@ -324,6 +324,7 @@ test("review verdicts respect Markdown labels and matching code fences", () => {
   assert.equal(hasNeedsAttentionVerdict("**Verdict:**\n- needs attention"), true);
   assert.equal(hasNeedsAttentionVerdict("```inline```\n## Verdict: needs attention"), true);
   assert.equal(hasNeedsAttentionVerdict("~~~text\nVerdict: needs attention\n~~~"), false);
+  assert.equal(hasNeedsAttentionVerdict("1. ~~~md\n   Verdict: needs attention\n   ~~~"), false);
   assert.equal(
     hasNeedsAttentionVerdict("````md\n```\nVerdict: needs attention\n````\nVerdict: correct"),
     false,
@@ -332,6 +333,11 @@ test("review verdicts respect Markdown labels and matching code fences", () => {
 
 test("review keeps star bullets as findings even when the title starts with Verdict", () => {
   const text = "## Findings\n* Verdict handling is broken [P1]\n**Verdict:** correct";
+  assert.equal(reviewTestApi.hasBlockingReviewFindings(text), true);
+});
+
+test("a tagged heading starting with Findings is itself a finding", () => {
+  const text = "### Findings parser drops blockers [P1]\nVerdict: correct";
   assert.equal(reviewTestApi.hasBlockingReviewFindings(text), true);
 });
 
@@ -1606,6 +1612,21 @@ for (const [name, text, shouldFix] of [
   [
     "finds a real blocker after fenced section headings",
     "```md\n## Findings\nNone\n## Verdict\ncorrect\n```\n## Findings\n- [P1] a.ts:1 Bug\nVerdict: correct",
+    true,
+  ],
+  [
+    "keeps findings after a fence inside a list item",
+    "- ```md\n  example\n  ```\n## Findings\n- [P1] a.ts:1 Bug\nVerdict: correct",
+    true,
+  ],
+  [
+    "keeps findings after bold prose beginning with a section name",
+    "## Findings\n- [P3] Wording\n  **Constraints are described incorrectly.**\n- [P1] Crash\nVerdict: needs attention",
+    true,
+  ],
+  [
+    "treats a tagged Verdict heading as a finding",
+    "## Findings\n### Verdict handling [P1]\nVerdict: correct",
     true,
   ],
 ]) {
