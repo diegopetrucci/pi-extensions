@@ -1073,6 +1073,66 @@ test("file collapse announces the action available after each toggle", async (t)
   }
 });
 
+test("packaged Tailwind generates the selected scope and popover colors", async (t) => {
+  const ui = await loadMonacoReview(t);
+  ui.ready();
+  const popover = openReviewNote(ui, "overall", "note");
+  const classes = [
+    ui.elements.get("scope-branch-button").className,
+    ui.elements.get("scope-all-button").className,
+    ...Array.from(popover.innerHTML.matchAll(/class="([^"]+)"/g), (m) => m[1]),
+  ];
+  const html = await readFile(
+    path.join(repoRoot, "extensions/annotate-git-diff/web/index.html"),
+    "utf8",
+  );
+  const styles = Array.from(
+    html.matchAll(/<style type="text\/tailwindcss">([\s\S]*?)<\/style>/g),
+    (m) => ({ textContent: m[1] }),
+  );
+  const output = {};
+  const document = {
+    head: { append() {} },
+    documentElement: {},
+    createElement: () => output,
+    querySelectorAll(selector) {
+      if (selector === 'style[type="text/tailwindcss"]') return styles;
+      if (selector === "[class]")
+        return classes.map((value) => ({ classList: value.split(/\s+/) }));
+      return [];
+    },
+  };
+  const runtime = await readFile(
+    path.join(repoRoot, "node_modules/@tailwindcss/browser/dist/index.global.js"),
+    "utf8",
+  );
+  vm.runInNewContext(runtime, {
+    document,
+    MutationObserver: class {
+      observe() {}
+    },
+    performance,
+    console,
+    URL,
+    TextEncoder,
+    TextDecoder,
+    Node: { ELEMENT_NODE: 1 },
+  });
+  await flushAsyncWork();
+  const css = output.textContent;
+  assert.ok(css.includes(".text-white"));
+  for (const rule of [
+    ".text-review-success ",
+    ".bg-review-success-emphasis ",
+    ".bg-review-success-emphasis\\/15",
+    ".border-review-success-emphasis\\/40",
+    ".hover\\:bg-review-success ",
+    ".hover\\:bg-review-panel-hover",
+    ".text-review-subtle ",
+  ])
+    assert.ok(css.includes(rule), rule);
+});
+
 async function loadClipboardReview(t) {
   const ui = await loadMonacoReview(t);
   ui.ready();
