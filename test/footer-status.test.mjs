@@ -929,6 +929,64 @@ test("footer caches clear cached status and skip timed git and gh when project g
   }
 });
 
+test("footer caches discard pending commands when project trust is revoked", async (t) => {
+  for (const { name, testing } of suites) {
+    for (const suspended of ["git", "gh"]) {
+      for (const restore of [false, true]) {
+        const when = restore ? "after trust returns" : "while untrusted";
+        await t.test(`${name} discards ${suspended} results ${when}`, async (t) => {
+          const fakeClock = createFakeClock();
+          const entered = Promise.withResolvers();
+          const release = Promise.withResolvers();
+          const calls = [];
+          let trusted = true;
+          let branch = "old";
+          const cache = new testing.GitFooterCache({
+            cwd: () => "/tmp/footer-status",
+            clock: fakeClock.clock,
+            canRun: () => trusted,
+            runner: async (command, _args, { signal }) => {
+              const stdout =
+                command === "git"
+                  ? createStatusOutput({ branch })
+                  : JSON.stringify({ number: branch === "old" ? 1 : 2 });
+              calls.push(command);
+              if (branch === "old" && command === suspended) {
+                entered.resolve(signal);
+                await release.promise; // Simulate a runner returning success despite cancellation.
+              }
+              return { stdout, stderr: "", exitCode: 0 };
+            },
+          });
+          t.after(() => cache.dispose());
+
+          const pending = cache.refresh();
+          const signal = await entered.promise;
+          trusted = false;
+          if (restore) {
+            fakeClock.handles[0].callback();
+            assert.equal(signal.aborted, true);
+            assert.equal(cache.getStatusSnapshot(), undefined);
+            branch = "new";
+            trusted = true;
+            const renewed = cache.refresh();
+            assert.notEqual(renewed, pending);
+            await renewed;
+          }
+          release.resolve();
+          await pending;
+
+          const expected = suspended === "git" ? ["git"] : ["git", "gh"];
+          if (restore) expected.push("git", "gh");
+          assert.deepEqual(calls, expected);
+          assert.equal(cache.getStatusSnapshot()?.branch, restore ? "new" : undefined);
+          assert.equal(cache.getPullRequestSnapshot()?.number, restore ? 2 : undefined);
+        });
+      }
+    }
+  }
+});
+
 test("minimal-footer cache clears stale snapshots on non-repo git exits", async () => {
   const fakeClock = createFakeClock();
   let changes = 0;

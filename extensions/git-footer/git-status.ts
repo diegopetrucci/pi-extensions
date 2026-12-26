@@ -307,6 +307,7 @@ export class GitFooterCache {
   private intervalHandle: TimerHandle | undefined;
   private readonly inflightControllers = new Set<AbortController>();
   private disposed = false;
+  private refreshVersion = 0;
   private refreshInFlight: Promise<void> | undefined;
   private statusSnapshot: GitStatusSnapshot | undefined;
   private pullRequestSnapshot: PullRequestSnapshot | undefined;
@@ -336,33 +337,47 @@ export class GitFooterCache {
     return this.pullRequestSnapshot;
   }
 
+  private cancelRefresh(): void {
+    // A runner can still return a result after cancellation and a new trust grant.
+    this.refreshVersion += 1;
+    this.refreshInFlight = undefined;
+    for (const controller of this.inflightControllers) controller.abort();
+    this.inflightControllers.clear();
+  }
+
+  private checkRefreshAllowed(version: number): boolean {
+    if (this.disposed || version !== this.refreshVersion) return false;
+    if (this.canRun()) return true;
+
+    this.cancelRefresh();
+    const previousStatusSnapshot = this.statusSnapshot;
+    const previousPullRequestSnapshot = this.pullRequestSnapshot;
+    this.statusSnapshot = undefined;
+    this.pullRequestSnapshot = undefined;
+    this.lastSeenBranch = undefined;
+    this.emitChangeIfSnapshotsChanged(previousStatusSnapshot, previousPullRequestSnapshot);
+    return false;
+  }
+
   refresh(): Promise<void> {
-    if (this.disposed) return Promise.resolve();
-    if (!this.canRun()) {
-      const previousStatusSnapshot = this.statusSnapshot;
-      const previousPullRequestSnapshot = this.pullRequestSnapshot;
-      this.statusSnapshot = undefined;
-      this.pullRequestSnapshot = undefined;
-      this.lastSeenBranch = undefined;
-      this.emitChangeIfSnapshotsChanged(previousStatusSnapshot, previousPullRequestSnapshot);
-      return Promise.resolve();
-    }
+    const version = this.refreshVersion;
+    if (!this.checkRefreshAllowed(version)) return Promise.resolve();
     if (this.refreshInFlight) return this.refreshInFlight;
-    const run = this.runRefresh()
+    const run = this.runRefresh(version)
       .finally(() => {
-        this.refreshInFlight = undefined;
+        if (version === this.refreshVersion) this.refreshInFlight = undefined;
       })
       .catch(() => undefined);
     this.refreshInFlight = run;
     return run;
   }
 
-  private async runRefresh(): Promise<void> {
+  private async runRefresh(version: number): Promise<void> {
     const previousStatusSnapshot = this.statusSnapshot;
     const previousPullRequestSnapshot = this.pullRequestSnapshot;
 
     const result = await this.fetchGitStatus();
-    if (this.disposed) return;
+    if (!this.checkRefreshAllowed(version)) return;
     if (result.kind === "transient") return;
     if (result.kind === "not-a-repo" || result.kind === "unavailable") {
       this.statusSnapshot = undefined;
@@ -389,7 +404,7 @@ export class GitFooterCache {
     }
 
     const pr = await this.fetchPullRequest();
-    if (this.disposed) return;
+    if (!this.checkRefreshAllowed(version)) return;
     if (pr.kind === "ok") this.pullRequestSnapshot = pr.pullRequest;
     else if (pr.kind === "not-found" || pr.kind === "unavailable")
       this.pullRequestSnapshot = undefined;
@@ -469,7 +484,6 @@ export class GitFooterCache {
       this.clock.clearInterval(this.intervalHandle);
       this.intervalHandle = undefined;
     }
-    for (const controller of this.inflightControllers) controller.abort();
-    this.inflightControllers.clear();
+    this.cancelRefresh();
   }
 }
