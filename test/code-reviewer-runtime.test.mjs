@@ -494,6 +494,10 @@ test("runtime guard blocks unsafe calls, rewrites git bash commands, and enforce
   });
 
   await turnStart({ turnIndex: 0 });
+  // The guidance does not filter the configured MCP tool surface.
+  for (const toolName of ["mcp__fixture__read", "mcp__fixture__write"]) {
+    assert.equal(await toolCall({ toolName, input: {} }), undefined);
+  }
   const blockedRead = await toolCall({ toolName: "read", input: { path: outside } });
   assert.equal(blockedRead?.block, true);
   assert.match(blockedRead?.reason ?? "", /^read is limited to the local checkout: /);
@@ -514,6 +518,7 @@ test("runtime guard blocks unsafe calls, rewrites git bash commands, and enforce
   });
 
   await turnStart({ turnIndex: 1 });
+  assert.equal((await toolCall({ toolName: "mcp__fixture__read", input: {} })).block, true);
   assert.deepEqual(await toolCall({ toolName: "read", input: { path: "README.md" } }), {
     block: true,
     reason:
