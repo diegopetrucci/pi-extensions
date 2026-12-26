@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { discoverPackages } from "./release-workspace.mjs";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,22 +44,9 @@ export function formatMessage(total) {
 }
 
 export async function collectPackageNames(root) {
-  const manifests = [path.join(root, "package.json")];
-  const extDir = path.join(root, "extensions");
-  for (const entry of await readdir(extDir, { withFileTypes: true })) {
-    if (entry.isDirectory()) manifests.push(path.join(extDir, entry.name, "package.json"));
-  }
   const names = new Set();
-  for (const file of manifests) {
-    let pkg;
-    try {
-      pkg = JSON.parse(await readFile(file, "utf8"));
-    } catch (error) {
-      if (error?.code === "ENOENT") continue;
-      throw error;
-    }
-    if (pkg.private === true || !pkg.name) continue;
-    names.add(pkg.name);
+  for (const { manifest } of await discoverPackages(root)) {
+    if (manifest.private !== true && manifest.name) names.add(manifest.name);
   }
   return [...names];
 }

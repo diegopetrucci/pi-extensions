@@ -1,3 +1,4 @@
+import { discoverPackages } from "../scripts/release-workspace.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -443,5 +444,13 @@ test("illustration package dry-run publishes compressed assets and excludes lega
     examplePaths.filter((file) => file.endsWith(".png")),
     [],
     "expected illustration package to exclude legacy .png calibration assets",
+  );
+});
+
+test("release discovery agrees with npm workspace packing", async () => {
+  packagePackCache ??= loadPackSummaries();
+  assert.deepEqual(
+    (await discoverPackages(repoRoot)).map((pkg) => pkg.name).sort(),
+    [...packagePackCache.keys()].sort(),
   );
 });

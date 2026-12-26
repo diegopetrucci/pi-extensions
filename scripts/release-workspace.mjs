@@ -45,10 +45,11 @@ function workspacePatterns(manifest) {
   return [];
 }
 
-async function walkDirectories(base) {
+async function walkDirectories(base, prefixes) {
   const result = [];
   for (const entry of await readdir(base, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name === "node_modules" || entry.name === ".git") continue;
+    if (prefixes && !prefixes.has(entry.name)) continue;
     const child = path.join(base, entry.name);
     result.push(child, ...(await walkDirectories(child)));
   }
@@ -67,9 +68,14 @@ function globRegex(pattern) {
 
 export async function discoverPackages(root) {
   const rootManifest = await readJson(path.join(root, "package.json"));
-  const directories = await walkDirectories(root);
+  const patterns = workspacePatterns(rootManifest);
+  // Stay within declared workspace trees when all globs have a literal first segment.
+  const prefixes = patterns.every((pattern) => /^[^*/\\]+\//.test(pattern))
+    ? new Set(patterns.map((pattern) => pattern.split("/")[0]))
+    : undefined;
+  const directories = await walkDirectories(root, prefixes);
   const matches = [];
-  for (const pattern of workspacePatterns(rootManifest)) {
+  for (const pattern of patterns) {
     const regex = globRegex(pattern);
     for (const directory of directories) {
       const relative = path.relative(root, directory).split(path.sep).join("/");

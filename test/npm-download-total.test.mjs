@@ -180,13 +180,18 @@ test("collectPackageNames skips private and dedupes", async (t) => {
   t.after(() => rm(root, { recursive: true, force: true }));
   const put = async (dir, pkg) => {
     await mkdir(path.join(root, dir), { recursive: true });
-    await writeFile(path.join(root, dir, "package.json"), JSON.stringify(pkg));
+    await writeFile(
+      path.join(root, dir, "package.json"),
+      JSON.stringify({ version: "1.0.0", ...pkg }),
+    );
   };
-  await put(".", { name: "root" });
+  await put(".", { name: "root", workspaces: ["extensions/*", "packages/nested/*"] });
+  await put("packages/nested/example", { name: "nested" });
+  await put("tools/unlisted", { name: "ignore" });
   await put("extensions/a", { name: "a" });
   await put("extensions/b", { name: "a" });
   await put("extensions/c", { name: "c", private: true });
-  assert.deepEqual((await collectPackageNames(root)).sort(), ["a", "root"]);
+  assert.deepEqual((await collectPackageNames(root)).sort(), ["a", "nested", "root"]);
 });
 
 test("computeTotal sums packages", async () => {
