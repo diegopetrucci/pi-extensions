@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -92,6 +92,7 @@ test("librarian disposes a bind-failed session before the next model attempt", a
   await mkdir(path.join(agentDir, "extensions"), { recursive: true });
   t.after(() => rm(agentDir, { recursive: true, force: true }));
   setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) setEnv(t, key, agentDir);
 
   const { librarian, sessionMock } = await loadLibrarianWithSessionHook(t);
   const order = [];
@@ -167,6 +168,9 @@ test("librarian disposes a bind-failed session before the next model attempt", a
     ["dispose:1", "dispose:2"],
   );
   assert.equal(result.details.status, "done");
+  assert.ok(existsSync(result.details.workspace));
+  await harness.handlers.get("session_shutdown")({ type: "session_shutdown", reason: "quit" });
+  assert.equal(existsSync(result.details.workspace), false);
 });
 
 async function createRunFixture(t, cacheEnabled = true) {
@@ -279,6 +283,7 @@ test("librarian releases cache access after errors and caller cancellation", asy
     assert.equal(result.details.status, mode);
     assert.equal(held, true);
     assert.equal(existsSync(lock), false);
+    assert.equal(existsSync(result.details.workspace), false);
   }
 });
 
@@ -292,11 +297,52 @@ test("librarian timeout keeps the checkout leased until the child prompt settles
   const result = await run({ prompt: () => pending.promise });
   clock.mock.restore();
   assert.match(result.details.error, /timed out/);
+  assert.ok(existsSync(result.details.workspace));
   const concurrent = await run();
   pending.reject(Error("late child shutdown"));
   assert.equal(concurrent.details.cache.mode, "disabled");
-  for (let i = 0; i < 100 && existsSync(lock); i++)
+  for (let i = 0; i < 100 && (existsSync(lock) || existsSync(result.details.workspace)); i++)
     await new Promise((resolve) => timer(resolve, 10));
   assert.equal(existsSync(lock), false);
+  assert.equal(existsSync(result.details.workspace), false);
   assert.equal((await run()).details.cache.mode, "enabled");
+});
+
+test("librarian retains successful proofs only through their parent session", async (t) => {
+  const { run, handlers, cacheRoot } = await createRunFixture(t, false);
+  const proof = (cwd) => path.join(cwd, "repos", "proof.txt");
+  const success = await run({ prompt: ({ cwd }) => writeFile(proof(cwd), "evidence") });
+  assert.equal(success.details.status, "done");
+  assert.equal(await readFile(proof(success.details.workspace), "utf8"), "evidence");
+  assert.equal(existsSync(cacheRoot), false);
+
+  const replaced = (await run()).details.workspace;
+  await rename(replaced, replaced + ".moved");
+  await mkdir(replaced);
+  await writeFile(path.join(replaced, "unrelated"), "keep");
+  // The OS may reuse the same inode after removing a directory. Simulate
+  // that identity match deterministically by replacing all its contents.
+  const reused = (await run()).details.workspace;
+  for (const entry of await readdir(reused))
+    await rm(path.join(reused, entry), { recursive: true });
+  await writeFile(path.join(reused, "unrelated"), "keep");
+  const shutdown = handlers.get("session_shutdown");
+  await shutdown({ type: "session_shutdown", reason: "reload" });
+  await shutdown({ type: "session_shutdown", reason: "quit" });
+  assert.equal(existsSync(success.details.workspace), false);
+  assert.equal(await readFile(path.join(replaced, "unrelated"), "utf8"), "keep");
+  assert.equal(await readFile(path.join(reused, "unrelated"), "utf8"), "keep");
+});
+
+test("librarian defers retirement of a workspace still in use at parent shutdown", async (t) => {
+  const { run, handlers, cacheRoot } = await createRunFixture(t);
+  const result = await run({
+    async prompt({ cwd }) {
+      await handlers.get("session_shutdown")({ type: "session_shutdown", reason: "quit" });
+      await writeFile(path.join(cwd, "repos", "last"), "still running");
+    },
+  });
+  assert.equal(result.details.status, "done", result.content[0].text);
+  assert.equal(existsSync(result.details.workspace), false);
+  assert.ok(existsSync(cacheRoot));
 });
