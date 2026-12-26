@@ -1,3 +1,4 @@
+import { SYNC_PAIRS } from "../scripts/sync-shared.mjs";
 import { discoverPackages } from "../scripts/release-workspace.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -453,4 +454,21 @@ test("release discovery agrees with npm workspace packing", async () => {
     (await discoverPackages(repoRoot)).map((pkg) => pkg.name).sort(),
     [...packagePackCache.keys()].sort(),
   );
+});
+
+test("every generated helper ships in the collection and its standalone package", () => {
+  const allFiles = getPackSummary(
+    readManifest(publishablePackages.find((pkg) => pkg.label === "root")).name,
+  ).files;
+  for (const { destination } of SYNC_PAIRS) {
+    const pkg = publishablePackages.find(
+      (pkg) =>
+        pkg.workspace &&
+        destination.startsWith(toPosix(path.relative(repoRoot, pkg.packageRoot)) + "/"),
+    );
+    assert.ok(pkg, destination);
+    assert.ok(allFiles.has(destination), destination);
+    const local = toPosix(path.relative(pkg.packageRoot, path.join(repoRoot, destination)));
+    assert.ok(getPackSummary(readManifest(pkg).name).files.has(local), destination);
+  }
 });
