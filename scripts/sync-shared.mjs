@@ -232,6 +232,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/model-window.ts`,
     }),
   ),
+  ...["dynamic-context-pruning", "quiet-tools"].map((role) =>
+    Object.freeze({
+      source: "shared/read-range/read-range.ts",
+      destination: `extensions/${role}/read-range.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/read-only-bash/read-only-bash.ts",
     destination: "extensions/code-reviewer/read-only-bash.ts",

@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { IMAGE_TOKEN_ESTIMATE, estimateTokensForText } from "./token-estimate.ts";
 import { normalizeSessionProjection as validateProjection } from "./session-projection.ts";
+import { lastReadLine } from "./read-range.ts";
 
 import {
   getAgentDir,
@@ -1743,7 +1744,7 @@ export function computeFileReadRange(args: Record<string, unknown> | undefined):
       ? limitRaw
       : undefined;
   const start = offset ?? 1;
-  const end = limit !== undefined ? start + limit - 1 : undefined;
+  const end = limit !== undefined ? lastReadLine(start, limit) : undefined;
   return { start, end };
 }
 
