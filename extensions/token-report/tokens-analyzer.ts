@@ -1,6 +1,7 @@
 import type { ExtensionContext, SessionEntry, ToolInfo } from "@earendil-works/pi-coding-agent";
 import { computeMedian, pairToolCalls, toolCallName } from "./tool-pairing.ts";
 import { getMcpToolKind } from "./mcp-tools.ts";
+import { estimateCharacterTokens } from "./token-estimate.ts";
 
 // Cache-miss detection ported from pi-coding-agent@0.80.6 core/cache-stats.
 const NOISE_FLOOR_TOKENS = 1024;
@@ -8,8 +9,6 @@ const NOISE_FLOOR_TOKENS = 1024;
 // to cause cache misses because entries expire. Detection reports idleMs but does not gate on the TTL.
 
 const BUILT_IN_TOOL_NAMES = new Set(["bash", "read", "edit", "write", "grep", "find", "ls"]);
-/** Approximate characters per token used for tool-payload size estimates. */
-const CHARS_PER_TOKEN = 4;
 type TokensAnalysisSessionManager = Pick<
   ExtensionContext["sessionManager"],
   "getEntries" | "getHeader" | "getLeafId" | "getSessionName"
@@ -499,7 +498,7 @@ export function analyzeSessionEntries(
           if (name === undefined) continue;
           const tool = getToolUsage(name);
           tool.callCount += 1;
-          tool.approxTokens += Math.ceil(safeArgChars(block.arguments) / CHARS_PER_TOKEN);
+          tool.approxTokens += estimateCharacterTokens(safeArgChars(block.arguments));
 
           turn.toolCalls.total += 1;
           turn.toolCallCounts.set(name, (turn.toolCallCounts.get(name) ?? 0) + 1);
@@ -530,7 +529,7 @@ export function analyzeSessionEntries(
       if (message.isError) {
         tool.errorCount += 1;
       }
-      tool.approxTokens += Math.ceil(resultContentChars(message.content) / CHARS_PER_TOKEN);
+      tool.approxTokens += estimateCharacterTokens(resultContentChars(message.content));
     }
 
     // Pi-standard ToolResultMessage.usage is the source of truth for tool spend.
