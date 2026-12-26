@@ -66,3 +66,8 @@ test("verification and trusted publication pin the same release tools", () => {
   assert.ok(setups[0].includes("registry=" + PUBLIC_REGISTRY));
   assert.equal(root.repository.url, "git+https://github.com/" + REPOSITORY + ".git");
 });
+
+test("GitHub runs the same queued validation command as local development", () => {
+  assert.equal(root.scripts.ci, "node scripts/run-ci.mjs");
+  assert.match(read(".github/workflows/ci.yml"), /^ +run: npm run ci\s*$/m);
+});
