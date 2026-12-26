@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { initTheme } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { initTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
 import { createRuntimeFixture } from "./support/subagent-runtime.mjs";
 
 const reports = [
@@ -16,10 +17,11 @@ const reports = [
 const theme = { fg: (_kind, text) => text, bold: (text) => text };
 initTheme("dark");
 
-async function createRun(t, role, responses) {
+async function createRun(t, role, responses, { tokensPerSecond } = {}) {
   const { load, faux } = await createRuntimeFixture(t, {
     fallback: true,
     tokenSize: { min: 1, max: 1 },
+    tokensPerSecond,
   });
   faux.setResponses(responses);
   const fixture = await load(role);
@@ -143,4 +145,99 @@ test("librarian failure diagnostics include calls from earlier attempts", async 
   const result = await run();
   assert.equal(result.details.status, "error");
   assert.match(result.content[0].text, /toolCalls=82\./);
+});
+
+function narration() {
+  return fauxAssistantMessage(
+    [fauxText("Inspecting."), fauxToolCall("read", { path: "missing.txt" })],
+    { stopReason: "toolUse" },
+  );
+}
+
+function renderPreview({ tool, params, ctx }, update) {
+  const component = new ToolExecutionComponent(
+    tool.name,
+    "fixture",
+    params,
+    { showImages: false },
+    tool,
+    { requestRender() {} },
+    ctx.cwd,
+  );
+  component.markExecutionStarted();
+  component.updateResult({ ...update, isError: false }, true);
+  return [false, true].map((expanded) => {
+    component.setExpanded(expanded);
+    return stripVTControlCharacters(component.render(200).join("\n"));
+  });
+}
+
+for (const role of reports) {
+  test(`${role} streams only the current assistant message in both preview modes`, async (t) => {
+    const fixture = await createRun(t, role, [narration(), fauxAssistantMessage("Check passed.")]);
+    const updates = [];
+    const result = await fixture.run((update) => {
+      if (update.details.status === "running") updates.push(structuredClone(update));
+    });
+    const texts = updates.map((update) => update.content[0].text);
+    assert.match(texts[0], /^\(.*\.\.\.\)$/);
+    assert.ok(texts.includes("Inspecting."), JSON.stringify(texts));
+    // One-token faux chunks give multiple deltas in each message.
+    assert.ok(texts.includes("Chec"));
+    const preview = updates.find((update) => update.content[0].text === "Check passed.");
+    assert.ok(preview);
+    for (const display of renderPreview(fixture, preview)) {
+      assert.match(display, /Check passed\./);
+      assert.doesNotMatch(display, /Inspecting|\.\.\.\)/);
+    }
+    assert.equal(result.details.status, "done");
+    assert.match(result.content[0].text, /^Check passed\.\n/);
+  });
+}
+
+test("code-reviewer drops partial text before switching models", async (t) => {
+  const { run } = await createRun(t, "code-reviewer", [
+    fauxAssistantMessage("Discard.", { stopReason: "error", errorMessage: "model not found" }),
+    fauxAssistantMessage("Fresh answer."),
+  ]);
+  const texts = [];
+  const result = await run(({ content, details }) => {
+    if (details.status === "running") texts.push(content[0].text);
+  });
+  assert.equal(result.details.status, "done");
+  assert.ok(texts.includes("Discard."), JSON.stringify(texts));
+  assert.ok(texts.includes("Fresh answer."));
+  assert.ok(texts.slice(texts.lastIndexOf("Discard.") + 1).includes(texts[0]));
+  assert.doesNotMatch(result.content[0].text, /Discard/);
+});
+
+test("an empty assistant reply cannot promote narration to a final answer", async (t) => {
+  const { run } = await createRun(t, "developer", [narration(), fauxAssistantMessage([])]);
+  const result = await run();
+  assert.equal(result.details.status, "error");
+  assert.doesNotMatch(result.content[0].text, /Inspecting/);
+});
+
+test("aborting a streamed preview replaces partial text in both modes", async (t) => {
+  const fixture = await createRun(
+    t,
+    "repo-scout",
+    [fauxAssistantMessage("Checking the repository.")],
+    { tokensPerSecond: 100 },
+  );
+  const controller = new AbortController();
+  const updates = [];
+  const result = await fixture.run((update) => {
+    updates.push(structuredClone(update));
+    if (update.content[0].text.includes("Chec")) controller.abort();
+  }, controller.signal);
+  assert.equal(result.details.status, "aborted");
+  const aborted = updates.findIndex((update) => update.details.status === "aborted");
+  assert.ok(aborted > 0);
+  for (const update of updates.slice(aborted)) {
+    for (const display of renderPreview(fixture, update)) {
+      assert.match(display, /Aborted/);
+      assert.doesNotMatch(display, /Chec/);
+    }
+  }
 });

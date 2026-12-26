@@ -470,7 +470,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         startedAt: Date.now(),
       };
 
-      let lastContent = "(scanning repository...)";
+      let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
       let runTimeout: NodeJS.Timeout | undefined;
@@ -480,7 +480,10 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
       const usage = createEmptyUsage();
 
       const emit = () => {
-        onUpdate?.({ content: [{ type: "text", text: lastContent }], details });
+        onUpdate?.({
+          content: [{ type: "text", text: lastContent || "(scanning repository...)" }],
+          details,
+        });
       };
 
       const abortForCleanup = () => {
@@ -584,6 +587,9 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
                 details.toolCalls.splice(0, details.toolCalls.length - MAX_TOOL_CALLS_TO_KEEP);
               }
               emit();
+              break;
+            case "message_start":
+              if (event.message?.role === "assistant") lastContent = "";
               break;
             case "message_update":
               if (event.assistantMessageEvent?.type === "text_delta") {

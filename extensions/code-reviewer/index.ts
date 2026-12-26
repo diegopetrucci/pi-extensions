@@ -1223,7 +1223,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         startedAt: Date.now(),
       };
 
-      let lastContent = "(reviewing change...)";
+      let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
       let runTimeout: NodeJS.Timeout | undefined;
@@ -1233,7 +1233,10 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
       const usage = createEmptyUsage();
 
       const emit = () => {
-        onUpdate?.({ content: [{ type: "text", text: lastContent }], details });
+        onUpdate?.({
+          content: [{ type: "text", text: lastContent || "(reviewing change...)" }],
+          details,
+        });
       };
 
       const abortForCleanup = () => {
@@ -1306,7 +1309,11 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
           let attemptSession: AgentSession | undefined;
           let attemptUnsubscribe: (() => void) | undefined;
           let succeeded = false;
-          lastContent = "(reviewing change...)";
+          if (index > 0) {
+            lastContent = "";
+            emit();
+            signal?.throwIfAborted();
+          }
           try {
             const created = await createAgentSession({
               cwd,
@@ -1343,6 +1350,9 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
                     details.toolCalls.splice(0, details.toolCalls.length - MAX_TOOL_CALLS_TO_KEEP);
                   }
                   emit();
+                  break;
+                case "message_start":
+                  if (event.message?.role === "assistant") lastContent = "";
                   break;
                 case "message_update":
                   if (event.assistantMessageEvent?.type === "text_delta") {
