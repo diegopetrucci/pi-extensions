@@ -50,7 +50,7 @@ Public title: **Security fix for read-only subagents, and Node 24.24 or later**.
 - [x] Changelog placeholders replaced in all 32 CHANGELOG.md files, and each claim checked against the code by an independent review; its corrections are in.
 - [x] `npm pack --dry-run --workspaces --include-workspace-root --ignore-scripts` lists all 35 target versions.
 - [x] `npm run ci` on macOS, Node 26.15.1: 2,421 tests, 2,418 passed, 2 skipped, 1 failed. The failure ("librarian retries transient cache release failures and reports persistent errors") also happens on `main` on this Mac, and not in GitHub CI.
-- [ ] GitHub CI passes on the release PR.
+- [x] GitHub CI passed on the release PR (Validate Node 24.24.0 and 26.15.1, CodeQL).
 - [ ] Contributor audit of `v0.1.95..HEAD`: found no external contributor, but fails because GitHub links `gordicorp@gmail.com` to no account. The commits with it are by "Diego Petrucci". The maintainer must confirm the address, or add it to his GitHub account.
 
 Observed 2026-12-27.

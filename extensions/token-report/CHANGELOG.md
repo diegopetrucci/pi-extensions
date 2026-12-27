@@ -7,7 +7,7 @@ Notable user-facing changes to this package are listed here, newest first.
 - Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
 - Tools that appear only as results are counted under Tool sources.
 - Usage records with only cache or cost values are counted, including explicit zeroes.
-- Coverage and the timeline follow the branch or the whole session, as chosen. Entries with the same label but another provider or model are kept apart.
+- Coverage and the timeline follow the active branch, as the rest of the report does. Entries with the same label but another provider or model are kept apart.
 - Native MCP tools are recognised without catalog metadata.
 - Tool calls recorded under `toolName` are counted, also without a timestamp.
 

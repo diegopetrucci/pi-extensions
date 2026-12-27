@@ -7,7 +7,7 @@ Notable user-facing changes to this package are listed here, newest first.
 - **Security:** its `gh api` check missed write methods in grouped flags (`-iXDELETE`) and flags placed before `api`. It now allows only GET and HEAD.
 - Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
 - A reply cut off at the output limit, or one that ends on a tool call, is now an error instead of a finished answer.
-- The turn and 12-minute limits of the audit's subagent now include its setup, and cancelling during setup stops the audit. Collecting usage after a timeout can take up to ten seconds more.
+- The turn and 12-minute limits of the audit's subagent now include its setup, and cancelling during setup stops the audit once the current setup step ends. Collecting usage after a timeout can take up to ten seconds more.
 - Run details count every tool call, not only the recent ones.
 - Reports say when the Git status before or after the audit is missing, instead of comparing with nothing.
 - `help` inside focus notes is kept as part of the notes, and empty command segments are refused.
