@@ -17,6 +17,7 @@
   },
   "files": [
     "object-guards.ts",
+    "pi-tool-paths.ts",
     "index.ts",
     "token-estimate.ts",
     "session-branch.ts",

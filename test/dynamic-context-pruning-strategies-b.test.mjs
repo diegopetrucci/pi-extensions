@@ -781,3 +781,20 @@ test("zero and negative counts do not supersede a complete read", async (t) => {
     assert.equal(computeFileReadRange({ limit }), undefined);
   assert.equal(computeFileReadRange({ offset: Number.MAX_SAFE_INTEGER, limit: 10 }), undefined);
 });
+
+test("file supersession respects literal trailing spaces", async (t) => {
+  if (process.platform === "win32") return t.skip("Windows strips trailing spaces");
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "dcp-name-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await writeFile(path.join(cwd, "a.txt "), "other file");
+  await checkIncompleteReread(cwd, { path: "a.txt " });
+});
+
+test("file supersession resolves Pi path aliases and ignores invalid URLs", () => {
+  assert.equal(
+    normalizeFileOpsPath("file:///repo/a%20b", "/repo"),
+    normalizeFileOpsPath("a b", "/repo"),
+  );
+  assert.equal(normalizeFileOpsPath("~/a", "/repo"), path.resolve(os.homedir(), "a"));
+  assert.equal(normalizeFileOpsPath("file:///%zz", "/repo"), "");
+});

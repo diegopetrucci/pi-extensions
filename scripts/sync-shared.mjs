@@ -183,6 +183,10 @@ export const SYNC_PAIRS = Object.freeze([
   ),
   Object.freeze({
     source: "shared/pi-tool-paths/pi-tool-paths.ts",
+    destination: "extensions/dynamic-context-pruning/pi-tool-paths.ts",
+  }),
+  Object.freeze({
+    source: "shared/pi-tool-paths/pi-tool-paths.ts",
     destination: "extensions/agent-workflow-audit/pi-tool-paths.ts",
   }),
   Object.freeze({

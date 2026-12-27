@@ -1,3 +1,4 @@
+import { resolveToCwd } from "./pi-tool-paths.ts";
 import { isObjectLike } from "./object-guards.ts";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -1765,11 +1766,13 @@ export function extractFileOpPathArg(
  * spellings of the same file will NOT be unified in that case.
  */
 export function normalizeFileOpsPath(rawPath: string, cwd: string | undefined): string {
-  const trimmed = rawPath.trim();
-  if (!trimmed) return trimmed;
-  const absoluteOrRelative =
-    cwd && !path.isAbsolute(trimmed) ? path.resolve(cwd, trimmed) : trimmed;
-  return path.normalize(absoluteOrRelative);
+  if (!rawPath) return "";
+  try {
+    return cwd ? resolveToCwd(rawPath, cwd) : path.normalize(rawPath);
+  } catch {
+    // Invalid file URLs in historical tool arguments cannot establish identity.
+    return "";
+  }
 }
 
 /** A read's line range. `end === undefined` means the read continues through end-of-file. */
