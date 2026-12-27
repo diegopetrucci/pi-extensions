@@ -1,8 +1,8 @@
 import {
   SAFE_GIT_GLOBAL_FLAGS,
-  GH_GLOBAL_OPTIONS_WITH_VALUE,
-  MUTATING_GH_API_METHODS,
+  READ_ONLY_GH_API_METHODS,
   READ_ONLY_GIT_SUBCOMMANDS,
+  ghCommandIndex,
   isSafeGitBranchCommand,
   isSafeGitRemoteCommand,
 } from "./git-read-policy.ts";
@@ -754,22 +754,7 @@ function getBlockedGitReason(tokens: string[]): string | undefined {
 }
 
 function getGhCommand(tokens: string[]): { command?: string; subcommand?: string; index: number } {
-  let index = 1;
-  while (index < tokens.length) {
-    const token = tokens[index];
-    if (!token.startsWith("-")) break;
-    if (GH_GLOBAL_OPTIONS_WITH_VALUE.has(token)) {
-      index += 2;
-      continue;
-    }
-    if (
-      ["--repo=", "--hostname=", "--jq=", "--template="].some((prefix) => token.startsWith(prefix))
-    ) {
-      index += 1;
-      continue;
-    }
-    index += 1;
-  }
+  const index = ghCommandIndex(tokens);
   return {
     command: tokens[index]?.toLowerCase(),
     subcommand: tokens[index + 1]?.toLowerCase(),
@@ -783,9 +768,14 @@ function getBlockedGhApiReason(tokens: string[]): string | undefined {
   const endpoint = tokens[parsed.index + 1]?.toLowerCase();
   if (endpoint === "graphql")
     return "Agent Workflow Audit blocks gh api graphql because it uses POST/body fields.";
-  for (let index = parsed.index + 1; index < tokens.length; index += 1) {
+  // Also the flags before `api`, which gh passes on to it.
+  for (let index = 1; index < tokens.length; index += 1) {
     const token = tokens[index];
     const lower = token.toLowerCase();
+    // `-i` is the one short flag without a value, so only after it can another hide.
+    if (/^-i[^=]/.test(token)) {
+      return "Agent Workflow Audit blocks grouped gh api flags; pass each one on its own.";
+    }
     if (
       GH_API_FIELD_FLAGS.has(token) ||
       lower.startsWith("--field=") ||
@@ -799,7 +789,7 @@ function getBlockedGhApiReason(tokens: string[]): string | undefined {
     if (lower === "-x" || lower === "--method") method = tokens[index + 1];
     else if (lower.startsWith("-x") && token.length > 2) method = token.slice(2).replace(/^=/, "");
     else if (lower.startsWith("--method=")) method = token.slice("--method=".length);
-    if (method && MUTATING_GH_API_METHODS.has(method.toUpperCase())) {
+    if (method && !READ_ONLY_GH_API_METHODS.has(method.toUpperCase())) {
       return "Agent Workflow Audit allows read-only gh api calls only; mutating methods are blocked.";
     }
   }

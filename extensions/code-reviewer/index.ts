@@ -325,7 +325,7 @@ const modelPreferences: ModelPreferences = {
 };
 
 const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
-const { getBlockedBashReason, buildSafeGitCommand, tokenizeSegment, getExecutableName } =
+const { getBlockedBashReason, guardBashCommand, buildSafeGitCommand } =
   createReadOnlyBash("Code Reviewer bash");
 
 const CodeReviewerParams = Type.Object({
@@ -452,11 +452,9 @@ function createCodeReviewerRuntimeGuardExtension(options: {
         const input = event.input as { command?: unknown; timeout?: unknown };
         if (typeof input.timeout !== "number") input.timeout = DEFAULT_BASH_TIMEOUT_SECONDS;
         const command = typeof input.command === "string" ? input.command : "";
-        const reason = getBlockedBashReason(command);
-        if (reason) return { block: true, reason };
-        const tokens = tokenizeSegment(command.trim());
-        if (getExecutableName(tokens[0] ?? "") === "git")
-          input.command = buildSafeGitCommand(tokens);
+        const guarded = await guardBashCommand(command, options.cwd);
+        if (guarded.reason !== undefined) return { block: true, reason: guarded.reason };
+        input.command = guarded.command;
       }
 
       return undefined;

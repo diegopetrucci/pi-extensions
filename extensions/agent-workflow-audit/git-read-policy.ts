@@ -42,15 +42,8 @@ const GIT_BRANCH_LISTING_FLAGS = new Set([
   "--points-at",
 ]);
 export const SAFE_GIT_GLOBAL_FLAGS = new Set(["--no-pager", "--no-optional-locks"]);
-export const GH_GLOBAL_OPTIONS_WITH_VALUE = new Set([
-  "--repo",
-  "-R",
-  "--hostname",
-  "--jq",
-  "-q",
-  "--template",
-]);
-export const MUTATING_GH_API_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const GH_ROOT_FLAGS = new Set(["--help", "-h", "--version"]);
+export const READ_ONLY_GH_API_METHODS = new Set(["GET", "HEAD"]);
 export const READ_ONLY_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
   "blame",
   "cat-file",
@@ -105,4 +98,14 @@ export function isSafeGitRemoteCommand(
   if (args.length === 1 && (args[0] === "-v" || args[0] === "--verbose")) return true;
   const action = args.find((arg) => !arg.startsWith("-"));
   return (allowShow && action === "show") || action === "get-url";
+}
+/** Where gh's command is in `tokens`, as gh reads it: before it, a flag without its value attached takes the next word. */
+export function ghCommandIndex(tokens: string[]): number {
+  let index = 1;
+  while (index < tokens.length && tokens[index].startsWith("-")) {
+    const token = tokens[index];
+    const takesNext = token.startsWith("--") ? !token.includes("=") : token.length === 2;
+    index += takesNext && !GH_ROOT_FLAGS.has(token) ? 2 : 1;
+  }
+  return index;
 }
