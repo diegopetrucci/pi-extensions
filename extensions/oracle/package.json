@@ -19,6 +19,7 @@
     "model-errors.ts",
     "expand-hint.ts",
     "subagent-cli.ts",
+    "subagent-completion.ts",
     "index.ts",
     "model-ranking.ts",
     "model-preferences.ts",

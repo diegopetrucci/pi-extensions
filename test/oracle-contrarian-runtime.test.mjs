@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
 
+import { testAssistantCompletion } from "./support/subagent-completion.mjs";
 import { createExtensionHarness } from "./extension-test-helpers.mjs";
 import { loadRoleTestUtils } from "./support/provider-policy-contract-support.mjs";
 
@@ -641,6 +642,16 @@ for (const role of ["oracle", "contrarian"]) {
       assert.match(result.error, /tool call.*final answer/i);
       assert.doesNotMatch(result.error, /intermediate/);
     }
+  });
+
+  testAssistantCompletion(role, async (message) => {
+    const result = await runAssistantTurns(role, [
+      ...streamedToolTurn,
+      { type: "message_start", message: { role: "assistant", content: [] } },
+      { type: "message_end", message },
+    ]);
+    assert.equal(result.details.exitCode, result.ok ? 0 : 1);
+    return { ok: result.ok, reason: result.error, answer: result.output };
   });
 
   test(`${role} rejects text cut off by the output token limit`, async () => {

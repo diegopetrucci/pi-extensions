@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { testAssistantCompletion } from "./support/subagent-completion.mjs";
 
 const roles = [
   "agent-workflow-audit",
@@ -46,15 +47,10 @@ for (const role of roles) {
     assert.match(result.reason, /tool call.*final answer/i);
   });
 
-  test(`${role} accepts a later completed answer and older messages without a stop reason`, () => {
-    for (const stopReason of ["stop", undefined]) {
-      const result = inspectFinalAssistant([
-        assistant("intermediate", "toolUse"),
-        assistant("complete", stopReason),
-      ]);
-      assert.equal(result.ok, true);
-      assert.equal(result.answer, "complete");
-    }
+  testAssistantCompletion(role, (message) => {
+    const result = inspectFinalAssistant([assistant("intermediate", "toolUse"), message]);
+    assert.equal(result.stopReason, message.stopReason?.trim());
+    return result;
   });
 
   test(`${role} preserves provider diagnostics and rejects partial text on abort`, () => {
