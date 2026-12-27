@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import { commandInterruption } from "./command-interruption.ts";
 import { pullRequestNumber, currentBranchName } from "./git-references.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
@@ -627,6 +628,15 @@ function formatExecFailure(result: ExecResult): string {
   return lines.slice(-6).join("\n");
 }
 
+function checkInterruption(result: ExecResult, label: string): void {
+  switch (commandInterruption(result)) {
+    case "truncated":
+      throw new Error(`${label} exceeded its output limit.`);
+    case "killed":
+      throw new Error(`${label} timed out or was cancelled.`);
+  }
+}
+
 async function execChecked(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
@@ -639,7 +649,7 @@ async function execChecked(
     signal: ctx.signal,
     timeout: GH_COMMAND_TIMEOUT_MS,
   });
-  if (result.killed) throw new Error(`${label} timed out or was cancelled.`);
+  checkInterruption(result, label);
   if (result.code !== 0) throw new Error(`${label} failed: ${formatExecFailure(result)}`);
   return result.stdout;
 }
@@ -650,7 +660,7 @@ async function assertGitRepo(pi: ExtensionAPI, ctx: ExtensionCommandContext): Pr
     signal: ctx.signal,
     timeout: GH_COMMAND_TIMEOUT_MS,
   });
-  if (result.killed) throw new Error("Checking the git repository timed out or was cancelled.");
+  checkInterruption(result, "Checking the git repository");
   if (result.code !== 0) {
     throw new Error(
       "/triage-comments PR mode must run inside a git repository. Run /triage-comments in a checkout and retry.",
@@ -664,8 +674,7 @@ async function assertGhReady(pi: ExtensionAPI, ctx: ExtensionCommandContext): Pr
     signal: ctx.signal,
     timeout: GH_COMMAND_TIMEOUT_MS,
   });
-  if (version.killed)
-    throw new Error("Checking GitHub CLI availability timed out or was cancelled.");
+  checkInterruption(version, "Checking GitHub CLI availability");
   if (version.code !== 0) {
     throw new Error(
       "GitHub CLI `gh` is required for PR mode but was not found or could not run. Install `gh`, then authenticate with `gh auth login`.",
@@ -677,8 +686,7 @@ async function assertGhReady(pi: ExtensionAPI, ctx: ExtensionCommandContext): Pr
     signal: ctx.signal,
     timeout: GH_COMMAND_TIMEOUT_MS,
   });
-  if (auth.killed)
-    throw new Error("Checking GitHub CLI authentication timed out or was cancelled.");
+  checkInterruption(auth, "Checking GitHub CLI authentication");
   if (auth.code !== 0) {
     throw new Error(
       `GitHub CLI ` +
@@ -1075,7 +1083,7 @@ async function detectCurrentBranchPullRequest(
         signal: ctx.signal,
         timeout: GH_COMMAND_TIMEOUT_MS,
       });
-      return !branch.killed && branch.code === 0 ? branch.stdout : "";
+      return !commandInterruption(branch) && branch.code === 0 ? branch.stdout : "";
     });
     if (!branchName || branchName === "main") return undefined;
 

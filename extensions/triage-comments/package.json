@@ -23,6 +23,7 @@
     "checkout-path-guard.ts",
     "subagent-mcp.ts",
     "pi-tool-paths.ts",
+    "command-interruption.ts",
     "git-references.ts",
     "is-inside.ts",
     "assistant-message.ts",

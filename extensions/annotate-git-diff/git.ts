@@ -12,6 +12,7 @@ import type {
   ReviewWindowData,
   ReviewScope,
 } from "./types.js";
+import { commandInterruption } from "./command-interruption.ts";
 import { currentBranchName } from "./git-references.ts";
 
 interface ChangedPath {
@@ -55,11 +56,11 @@ async function runReviewCommand(
   label = `${command} ${args.join(" ")}`,
 ): Promise<ExecResult> {
   const result = await pi.exec(command, args, { cwd, timeout: GIT_COMMAND_TIMEOUT_MS });
-  if (result.truncated) {
-    throw new Error(`${label} output was truncated`);
-  }
-  if (result.killed) {
-    throw new Error(`${label} timed out after ${GIT_COMMAND_TIMEOUT_MS / 1000}s`);
+  switch (commandInterruption(result)) {
+    case "truncated":
+      throw new Error(`${label} output was truncated`);
+    case "killed":
+      throw new Error(`${label} timed out after ${GIT_COMMAND_TIMEOUT_MS / 1000}s`);
   }
   return result;
 }
