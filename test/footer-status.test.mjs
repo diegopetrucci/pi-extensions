@@ -1520,3 +1520,34 @@ test(
     await handlers.get("session_shutdown")({}, ctx);
   },
 );
+
+test("branch changes clear cached status and PR before refreshing", async (t) => {
+  for (const { testing } of suites) {
+    const { runner } = createScriptedRunner(
+      ["old", "new"].flatMap((branch, i) => [
+        {
+          command: "git",
+          result: { stdout: createStatusOutput({ branch }), stderr: "", exitCode: 0 },
+        },
+        {
+          command: "gh",
+          result: { stdout: JSON.stringify({ number: i + 1 }), stderr: "", exitCode: 0 },
+        },
+      ]),
+    );
+    const cache = new testing.GitFooterCache({
+      cwd: () => "/tmp/footer-status",
+      clock: createFakeClock().clock,
+      runner,
+    });
+    t.after(() => cache.dispose());
+    await cache.refresh();
+    assert.equal(cache.getPullRequestSnapshot().number, 1);
+    const pending = cache.branchChanged();
+    assert.equal(cache.getStatusSnapshot(), undefined);
+    assert.equal(cache.getPullRequestSnapshot(), undefined);
+    await pending;
+    assert.equal(cache.getStatusSnapshot().branch, "new");
+    assert.equal(cache.getPullRequestSnapshot().number, 2);
+  }
+});

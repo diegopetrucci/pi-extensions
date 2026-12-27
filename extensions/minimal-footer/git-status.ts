@@ -342,6 +342,13 @@ export class GitFooterCache {
     return this.pullRequestSnapshot;
   }
 
+  branchChanged(): Promise<void> {
+    this.cancelRefresh();
+    this.statusSnapshot = undefined;
+    this.pullRequestSnapshot = undefined;
+    return this.refresh();
+  }
+
   private cancelRefresh(): void {
     // A runner can still return a result after cancellation and a new trust grant.
     this.refreshVersion += 1;
