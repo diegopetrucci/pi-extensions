@@ -17,6 +17,7 @@
   },
   "files": [
     "index.ts",
+    "git-references.ts",
     "git-status.ts",
     "project-trust.ts",
     "README.md",

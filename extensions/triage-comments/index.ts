@@ -717,10 +717,11 @@ function normalizePullRequestContext(raw: unknown, target: string): PullRequestC
   if (!record)
     throw new Error("Could not parse PR metadata from `gh pr view`: expected a JSON object.");
 
-  const number = asFiniteNumber(record.number) ?? parsePullRequestUrl(target)?.number;
+  const number =
+    record.number == null ? parsePullRequestUrl(target)?.number : pullRequestNumber(record.number);
   const url = asTrimmedString(record.url);
   const parsedUrl = (url ? parsePullRequestUrl(url) : undefined) ?? parsePullRequestUrl(target);
-  if (!number || !Number.isInteger(number) || number <= 0) {
+  if (number === undefined || (parsedUrl && parsedUrl.number !== number)) {
     throw new Error("Could not parse the PR number from `gh pr view` output.");
   }
   if (!parsedUrl) {
@@ -1051,7 +1052,7 @@ function assignDisplayNumbers(comments: CommandComment[]): CommandComment[] {
 
 function prContextFallbackTarget(raw: unknown, explicitTarget?: string): string {
   const record = asRecord(raw);
-  const number = asFiniteNumber(record?.number);
+  const number = pullRequestNumber(record?.number);
   return explicitTarget ?? asTrimmedString(record?.url) ?? (number ? String(number) : "");
 }
 

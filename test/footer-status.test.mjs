@@ -370,6 +370,11 @@ test("footer status helpers handle formatting oddities without rendering junk", 
         }),
         "~1 ↓4",
       );
+      assert.equal(testing.formatPullRequestFooterSegment({ number: "007" }), "PR #7");
+      assert.equal(
+        testing.formatPullRequestFooterSegment({ number: "9007199254740992" }),
+        undefined,
+      );
       assert.equal(testing.formatPullRequestFooterSegment({ number: 4.2 }), undefined);
       assert.equal(
         testing.formatPullRequestFooterSegment({ number: Number.MAX_SAFE_INTEGER + 1 }),

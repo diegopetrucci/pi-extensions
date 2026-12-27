@@ -1,3 +1,4 @@
+import { pullRequestNumber } from "./git-references.ts";
 import { spawn } from "node:child_process";
 
 export type GitStatusSnapshot = {
@@ -159,13 +160,8 @@ export function formatGitStatusFooterSegment(
 export function formatPullRequestFooterSegment(
   pullRequest: PullRequestSnapshot | undefined,
 ): string | undefined {
-  const value = pullRequest?.number;
-  if (Number.isSafeInteger(value) && Number(value) > 0) return `PR #${value}`;
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (/^[1-9]\d*$/.test(trimmed)) return `PR #${trimmed}`;
-  }
-  return undefined;
+  const number = pullRequestNumber(pullRequest?.number);
+  return number === undefined ? undefined : `PR #${number}`;
 }
 
 export function formatGitFooterStatus(
