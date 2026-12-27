@@ -1,6 +1,7 @@
 // Generated copy of shared/footer/git-status.ts.
 // Edit the canonical source, then run `npm run sync:shared`.
 // Do not edit this package-local copy directly.
+import { MAX_NODE_TIMER_DELAY_MS } from "./timer-limits.ts";
 import { pullRequestNumber } from "./git-references.ts";
 import { spawn } from "node:child_process";
 
@@ -58,7 +59,6 @@ const BRANCH_HEAD_PREFIX = "# branch.head ";
 const BRANCH_AB_PREFIX = "# branch.ab ";
 const STATUS_SEPARATOR = " • ";
 // Node replaces delays above the signed 32-bit limit with 1 ms.
-const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
 export const DEFAULT_REFRESH_INTERVAL_MS = 8_000;
 export const DEFAULT_GIT_TIMEOUT_MS = 1_500;
 export const DEFAULT_GH_TIMEOUT_MS = 3_000;

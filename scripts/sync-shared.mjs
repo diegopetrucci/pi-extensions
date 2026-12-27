@@ -312,9 +312,9 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/git-read-policy.ts`,
     }),
   ),
-  ...["permission-gate", "minimal-footer"].map((role) =>
+  ...["permission-gate", "minimal-footer", "git-footer"].map((role) =>
     Object.freeze({
-      source: "shared/timer-limits/timer-limits.ts",
+      source: "shared/footer/timer-limits.ts",
       destination: `extensions/${role}/timer-limits.ts`,
     }),
   ),
