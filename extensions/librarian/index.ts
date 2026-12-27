@@ -954,8 +954,10 @@ function getBlockedBashReason(
     return "Librarian bash blocks credential/environment inspection.";
   }
 
-  // `gh api`, also behind flags that may each take a value, up to the end of its command.
-  const apiCalls = scan.match(
+  // `gh api`, also behind flags that may each take a value, up to the end of its command. A redirection may stand
+  // between any two words, or end one.
+  const words = scan.replace(/(?:\d|&)?[<>]{1,2}[&|]?\s*[^\s;&|()<>]+/g, " ");
+  const apiCalls = words.match(
     /\bgh(?:\s+-\S+(?:\s+(?!api(?=\s|$))[^\s\-;&|()]\S*)?)*\s+api(?=\s|$)[^\n;&|]*/g,
   );
   if (

@@ -236,7 +236,7 @@ async function createHostileRepository(t) {
     "module",
   );
   commit(root);
-  git(root, "tag", "v1");
+  git(root, "tag", "--no-sign", "v1");
 
   // A repository it borrows objects from.
   const other = path.join(folder, "other");
