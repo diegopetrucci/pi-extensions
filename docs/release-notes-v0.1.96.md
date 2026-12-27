@@ -27,7 +27,7 @@
 
 ## Scope
 
-Prepared on `release/v0.1.96-prep` from `origin/main` at `fa7b44c`, covering every change since v0.1.95 (`8eb99e2`). All 35 packages are selected, because each one's `engines.node` changed. For `confirm-destructive`, `inline-bash` and `notify` nothing else changes for users, and `claude-fast` and `openai-fast` stay deprecated notices. No fleet markers change and no fleet certification is claimed. Package `CHANGELOG.md` newest entries are the source of truth for user-facing wording.
+Prepared on `release/v0.1.96-prep` from `origin/main` at `506c48d`, covering every change since v0.1.95 (`8eb99e2`). All 35 packages are selected, because each one's `engines.node` changed. For `confirm-destructive`, `inline-bash` and `notify` nothing else changes for users, and `claude-fast` and `openai-fast` stay deprecated notices. No fleet markers change and no fleet certification is claimed. Package `CHANGELOG.md` newest entries are the source of truth for user-facing wording.
 
 ## Packaging
 

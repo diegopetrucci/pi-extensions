@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-Prepared on `release/v0.1.96-prep` from `origin/main` at `fa7b44c`. All 35 packages are selected (34 extensions and the umbrella root), because each one's `engines.node` changed. It includes the security fix for the read-only bash guards (#326), so publish it soon. No fleet markers change and no fleet certification is claimed.
+Prepared on `release/v0.1.96-prep` from `origin/main` at `506c48d`. All 35 packages are selected (34 extensions and the umbrella root), because each one's `engines.node` changed. It includes the security fix for the read-only bash guards (#326), so publish it soon. No fleet markers change and no fleet certification is claimed.
 
 Public title: **Security fix for read-only subagents, and Node 24.24 or later**.
 
@@ -49,7 +49,7 @@ Public title: **Security fix for read-only subagents, and Node 24.24 or later**.
 - [x] `prepare-release --write` selected 35 packages; a dry-run after it reports changelog action `keep` for 32, `skip` for the 3 without a changelog, and 4 documents preserved.
 - [x] Changelog placeholders replaced in all 32 CHANGELOG.md files, and each claim checked against the code by an independent review; its corrections are in.
 - [x] `npm pack --dry-run --workspaces --include-workspace-root --ignore-scripts` lists all 35 target versions.
-- [x] `npm run ci` on macOS, Node 26.15.1: 2,421 tests, 2,418 passed, 2 skipped, 1 failed. The failure ("librarian retries transient cache release failures and reports persistent errors") also happens on `main` on this Mac, and not in GitHub CI.
+- [x] `npm run ci` on macOS, Node 26.15.1: 2,480 tests, 2,477 passed, 2 skipped, 1 failed. The failure ("librarian retries transient cache release failures and reports persistent errors") also happens on `main` on this Mac, and not in GitHub CI.
 - [x] GitHub CI passed on the release PR (Validate Node 24.24.0 and 26.15.1, CodeQL).
 - [ ] Contributor audit of `v0.1.95..HEAD`: found no external contributor, but fails because GitHub links `gordicorp@gmail.com` to no account. The commits with it are by "Diego Petrucci". The maintainer must confirm the address, or add it to his GitHub account.
 

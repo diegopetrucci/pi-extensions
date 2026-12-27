@@ -11,6 +11,7 @@ Notable user-facing changes to this package are listed here, newest first.
 - The turn and time limits now cover the whole run, including setup and retries, and cancelling during setup stops it. The last second is kept for reporting usage.
 - Run details count every tool call, not only the recent ones.
 - Late replies are matched to the first comment of their thread when filtering.
+- When a GitHub or Git reply is too large, `/triage-comments` says that it hit the output limit, not that it timed out.
 - File reads work when the checkout is the filesystem root.
 - A cancelled run stays cancelled when a last reply still arrives. Tokens and costs are added up from their parts when the provider gives no total.
 
