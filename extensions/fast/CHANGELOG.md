@@ -2,6 +2,12 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.18] - 2026-12-27
+
+- Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
+- Ultrafast turns on, and changes a request, only with configured direct authentication.
+- `/ultrafast` help lists the models that are supported.
+
 ## [0.1.17] - 2026-12-22
 
 - README only: Claude Opus 5.6 and Sonnet 5.6 are intentionally not Fast-enabled yet; see [#270](https://github.com/diegopetrucci/pi-extensions/issues/270). No behaviour change.

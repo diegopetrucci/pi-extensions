@@ -2,6 +2,18 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.27] - 2026-12-27
+
+- **Security:** its `gh api` check missed write methods in grouped flags (`-iXDELETE`), flags placed before `api`, and commands with a redirection.
+- Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
+- A reply cut off at the output limit, or one that ends on a tool call, is now an error instead of a finished answer.
+- Each call has ten turns and ten minutes in total, including setup and fallback models.
+- Run details count every tool call, not only the recent ones.
+- Cached checkouts are kept while a call uses them, and cleanup goes by the newest timestamp, so recently used ones are no longer deleted. Only one call uses the cache at a time; others meanwhile work through the GitHub API and temporary files.
+- `model: "auto"` bypasses the saved model for one call. When preferences can't be saved, a warning says that the change holds for this session only.
+- With caching off, searches may contain phrases such as `git clone`. Temporary files are removed with the session, and a cache folder at the filesystem root turns caching off.
+- Partial usage reports and explicit zero costs are kept.
+
 ## [0.1.26] - 2026-12-22
 
 - Read-only path guards now handle Pi 1.11's path reading: Pi 1.11 reads paths as written, without stripping a leading `@` or mapping Unicode spaces, and also tries spelling variants. The guards check both the Pi 1.11 and older Pi interpretations and block the read if either leaves the checkout. Symlinks are resolved the way the filesystem follows them.

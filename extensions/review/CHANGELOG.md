@@ -2,6 +2,14 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.21] - 2026-12-27
+
+- Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
+- A pull request URL from another repository is refused. Before, `/review` could check out a pull request with the same number from the current one.
+- The fix loop reads verdicts written as headings or in bold, ignores fenced examples, and stops when a review reply is empty, leaving the review open for `/end-review`.
+- Folder reviews may report existing problems. Windows paths in quotes and `{placeholders}` in target names are kept.
+- Output limits are reported apart from timeouts, and cancelling is reported once.
+
 ## [0.1.20] - 2026-12-19
 
 - Requires Node.js `>=22.19.0 <26 || >=26.15.1`: Node 22.19+ and below 26 remain supported, while Node 26 must be 26.15.1 or later because earlier Node 26 releases have a critical JSON parser vulnerability. Users on Node 26 should update Node and fully restart Pi (`/reload` keeps the existing process's Node version).
