@@ -7,13 +7,18 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   CHANGELOG_FILE_NAME,
+  changelogEnabled,
   CHANGELOG_PLACEHOLDER_BULLET,
   formatChangelogHeading,
   parseChangelogEntries,
 } from "./changelog.mjs";
+import { evidenceMarker, readEvidenceMarker, packageEvidence } from "./release-evidence.mjs";
+import { PUBLIC_REGISTRY, REGISTRY_READ_TIMEOUT_MS } from "./release-targets.mjs";
+import { packArgs, singlePackResult } from "./release-pack.mjs";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
 import {
   assertStablePackageVersion,
+  isReleaseVersion,
   discoverPackages,
   findRoot,
   isExactNotFound,
@@ -21,8 +26,7 @@ import {
 } from "./release-workspace.mjs";
 
 const execFileAsync = promisify(execFile);
-export const PUBLIC_REGISTRY = "https://registry.npmjs.org";
-const REGISTRY_READ_TIMEOUT_MS = 60_000;
+export { PUBLIC_REGISTRY };
 
 async function defaultRun(file, args, options = {}) {
   try {
@@ -48,14 +52,13 @@ async function defaultRun(file, args, options = {}) {
   }
 }
 
-const SEMVER_RE = "\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?";
-const TAG_RE = new RegExp(`^v${SEMVER_RE}$`);
-const RELEASE_VERSION_RE = new RegExp(`^${SEMVER_RE}$`);
-
 /** Previous release ref: explicit input, else latest reachable v* tag, else v<root version>. */
 async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
   if (input.previousTag !== undefined) {
-    if (typeof input.previousTag !== "string" || !TAG_RE.test(input.previousTag))
+    if (
+      typeof input.previousTag !== "string" ||
+      !isReleaseVersion(input.previousTag, { tag: true })
+    )
       throw new Error(`previousTag must look like v<semver>; got ${String(input.previousTag)}`);
     return input.previousTag;
   }
@@ -66,7 +69,7 @@ async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
       { cwd: root, encoding: "utf8" },
     );
     const tag = stdout.trim();
-    if (TAG_RE.test(tag)) return tag;
+    if (isReleaseVersion(tag, { tag: true })) return tag;
   } catch {
     // No git or no reachable tag: fall back to the root manifest version.
   }
@@ -87,15 +90,7 @@ async function readJson(filePath) {
 }
 
 function parsePack(stdout, label) {
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    throw new Error(`Invalid npm pack JSON for ${label}`);
-  }
-  if (!Array.isArray(parsed) || parsed.length !== 1)
-    throw new Error(`Expected one npm pack result for ${label}`);
-  const pack = parsed[0];
+  const pack = singlePackResult(stdout, label);
   return {
     filename: typeof pack.filename === "string" ? pack.filename : null,
     shasum: pack.shasum,
@@ -114,15 +109,7 @@ async function checked(run, file, args, options, label) {
 
 async function packArtifact(pkg, run, destination, spec) {
   await mkdir(destination, { recursive: true });
-  const args = ["pack"];
-  if (spec) args.push(spec);
-  args.push(
-    "--json",
-    "--ignore-scripts",
-    "--pack-destination",
-    destination,
-    `--registry=${PUBLIC_REGISTRY}`,
-  );
+  const args = packArgs(destination, PUBLIC_REGISTRY, spec);
   const result = await checked(
     run,
     "npm",
@@ -213,13 +200,9 @@ function packageLines(ordered, versions) {
   return ordered.map((pkg) => `- \`${pkg.name}@${versions[pkg.name]}\``).join("\n");
 }
 
-function packageEvidence(ordered, versions) {
-  return JSON.stringify(ordered.map((pkg) => [pkg.name, versions[pkg.name]]));
-}
-
 function scaffolds(version, ordered, versions, previousTag, bodyPath) {
   const packages = packageLines(ordered, versions);
-  const marker = `<!-- prepare-release:packages ${packageEvidence(ordered, versions)} -->`;
+  const marker = evidenceMarker(ordered, versions);
   return new Map([
     [
       `release-notes-v${version}.md`,
@@ -243,10 +226,10 @@ function scaffolds(version, ordered, versions, previousTag, bodyPath) {
 async function validateExistingDocument(filePath, expectedEvidence) {
   if (!(await exists(filePath))) return;
   const content = await readFile(filePath, "utf8");
-  const match = content.match(/<!-- prepare-release:packages (\[[^\n]*\]) -->/);
-  if (!match)
+  const raw = readEvidenceMarker(content);
+  if (!raw)
     throw new Error(`Existing release document lacks managed package evidence: ${filePath}`);
-  if (match[1] !== expectedEvidence)
+  if (raw !== expectedEvidence)
     throw new Error(`Existing release document has stale package evidence: ${filePath}`);
 }
 
@@ -265,10 +248,6 @@ async function restoreSnapshots(snapshots) {
       await writeFile(filePath, content);
     }
   }
-}
-
-function changelogEnabled(pkg) {
-  return Array.isArray(pkg.manifest.files) && pkg.manifest.files.includes(CHANGELOG_FILE_NAME);
 }
 
 /** Returns the new changelog content, or null when the target heading already exists. */
@@ -321,10 +300,7 @@ export async function prepareRelease({
   const input = await readJson(path.resolve(cwd, inputPath));
   if (!input?.versions || typeof input.versions !== "object" || Array.isArray(input.versions))
     throw new Error("Input must contain a versions object");
-  if (
-    input.releaseVersion !== undefined &&
-    (typeof input.releaseVersion !== "string" || !RELEASE_VERSION_RE.test(input.releaseVersion))
-  )
+  if (input.releaseVersion !== undefined && !isReleaseVersion(input.releaseVersion))
     throw new Error("Input releaseVersion must be an exact version string");
   const allPackages = await discoverPackages(root);
   const known = new Set(allPackages.map((pkg) => pkg.name));
@@ -390,7 +366,7 @@ export async function prepareRelease({
   const date = new Date(now).toISOString().slice(0, 10);
   const changelogPlans = new Map();
   for (const pkg of selected) {
-    if (!changelogEnabled(pkg)) {
+    if (!changelogEnabled(pkg.manifest)) {
       changelogPlans.set(pkg.name, {
         action: "skip",
         filePath: null,

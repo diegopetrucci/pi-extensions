@@ -45,10 +45,11 @@ function workspacePatterns(manifest) {
   return [];
 }
 
-async function walkDirectories(base) {
+async function walkDirectories(base, prefixes) {
   const result = [];
   for (const entry of await readdir(base, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name === "node_modules" || entry.name === ".git") continue;
+    if (prefixes && !prefixes.has(entry.name)) continue;
     const child = path.join(base, entry.name);
     result.push(child, ...(await walkDirectories(child)));
   }
@@ -67,9 +68,14 @@ function globRegex(pattern) {
 
 export async function discoverPackages(root) {
   const rootManifest = await readJson(path.join(root, "package.json"));
-  const directories = await walkDirectories(root);
+  const patterns = workspacePatterns(rootManifest);
+  // Stay within declared workspace trees when all globs have a literal first segment.
+  const prefixes = patterns.every((pattern) => /^[^*/\\]+\//.test(pattern))
+    ? new Set(patterns.map((pattern) => pattern.split("/")[0]))
+    : undefined;
+  const directories = await walkDirectories(root, prefixes);
   const matches = [];
-  for (const pattern of workspacePatterns(rootManifest)) {
+  for (const pattern of patterns) {
     const regex = globRegex(pattern);
     for (const directory of directories) {
       const relative = path.relative(root, directory).split(path.sep).join("/");
@@ -95,8 +101,21 @@ export async function discoverPackages(root) {
   return packages;
 }
 
+const STABLE_VERSION_RE = /^\d+\.\d+\.\d+$/;
+export function isReleaseVersion(value, { tag = false, stable = false } = {}) {
+  if (typeof value !== "string") return false;
+  if (tag && !value.startsWith("v")) return false;
+  const version = tag ? value.slice(1) : value;
+  if (stable) return STABLE_VERSION_RE.test(version);
+  const separator = version.indexOf("-");
+  return separator < 0
+    ? STABLE_VERSION_RE.test(version)
+    : STABLE_VERSION_RE.test(version.slice(0, separator)) &&
+        /^[0-9A-Za-z.-]+$/.test(version.slice(separator + 1));
+}
+
 export function assertStablePackageVersion(name, version) {
-  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) {
+  if (!isReleaseVersion(version, { stable: true })) {
     throw new Error(
       `Changed package ${name} needs an exact target version (stable x.y.z), got ${version}`,
     );

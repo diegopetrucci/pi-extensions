@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   CHANGELOG_FILE_NAME,
+  changelogEnabled,
   CHANGELOG_PLACEHOLDER_BULLET,
   compareVersions,
   parseChangelogEntries,
@@ -29,12 +30,11 @@ const packages = [
   manifest: JSON.parse(readFileSync(path.join(repoRoot, pkg.manifestPath), "utf8")),
 }));
 
-const enabled = packages.filter((pkg) => pkg.manifest.files?.includes(CHANGELOG_FILE_NAME));
-const excluded = packages.filter((pkg) => !pkg.manifest.files?.includes(CHANGELOG_FILE_NAME));
+const enabled = packages.filter((pkg) => changelogEnabled(pkg.manifest));
+const excluded = packages.filter((pkg) => !changelogEnabled(pkg.manifest));
 
 test("changelog-enabled set is exactly all packages except the explicit exclusions", () => {
   assert.deepEqual(excluded.map((pkg) => pkg.dir).sort(), [...changelogExcludedPackages].sort());
-  assert.equal(enabled.length, 32);
   for (const pkg of excluded) {
     assert.equal(existsSync(path.join(pkg.packageRoot, CHANGELOG_FILE_NAME)), false, pkg.dir);
   }

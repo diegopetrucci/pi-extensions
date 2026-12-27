@@ -17,8 +17,10 @@ function toPosix(filePath) {
   return filePath.split(path.sep).join("/");
 }
 
-const expectedNodeEngine = "^24.24.0 || >=26.15.1";
-const expectedCiNodeVersions = ["24.24.0", "26.15.1"];
+const minimumNode24 = "24.24.0";
+const minimumNode26 = "26.15.1";
+const expectedNodeEngine = `^${minimumNode24} || >=${minimumNode26}`;
+const expectedCiNodeVersions = [minimumNode24, minimumNode26];
 const documentedNonExecutableWorkspacePackages = new Set(["illustrations-to-explain-things"]);
 // Packages skipped by the executable-entry import. Must stay exactly the non-executable workspace set.
 const executableEntryImportExclusions = documentedNonExecutableWorkspacePackages;
@@ -119,7 +121,13 @@ test("workspace package manifests keep directory, publish, runtime, and Node met
 
     assert.equal(manifest.name, getExpectedPackageName(packageDir));
     assert.match(manifest.version, /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
-    assert.equal(manifest.repository?.directory, `extensions/${packageDir}`);
+    assert.deepEqual(manifest.repository, {
+      ...readJson("package.json").repository,
+      directory: "extensions/" + packageDir,
+    });
+    assert.equal(manifest.license, packageDir === "review" ? "Apache-2.0" : "MIT", manifest.name);
+    assert.ok(manifest.description?.trim(), manifest.name);
+    assert.ok(manifest.keywords?.includes("pi-package"), manifest.name);
     assert.deepEqual(manifest.publishConfig, { access: "public" });
     assert.deepEqual(manifest.engines, { node: expectedNodeEngine });
     assert.ok(Array.isArray(manifest.files), `${packageDir} should declare published files`);
@@ -188,14 +196,13 @@ test("the lockfile records the shared Node requirement for every local package",
 });
 
 test("publish and badge workflows use the patched Node 24 version tested in CI", () => {
-  const [node24] = expectedCiNodeVersions;
   for (const [file, count] of [
     ["publish.yml", 2],
     ["download-badge.yml", 1],
   ]) {
     const workflow = readText(`.github/workflows/${file}`);
     const versions = Array.from(workflow.matchAll(/node-version: +(\S+)/g), (match) => match[1]);
-    assert.deepEqual(versions, Array(count).fill(node24), file);
+    assert.deepEqual(versions, Array(count).fill(minimumNode24), file);
   }
 });
 
