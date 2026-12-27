@@ -220,6 +220,8 @@ test("CI validates the patched Node 24 and 26 minimums", () => {
 
   assert.deepEqual(actualCiNodeVersions, expectedCiNodeVersions);
   assert.match(workflow, /name: Validate \(Node \$\{\{ matrix\.node-version \}\}\)/);
+  // The versions are full ones, so comparing one with `24` is never true and skips its step without a word.
+  assert.doesNotMatch(workflow, /matrix\.node-version\s*[!=]=/);
 });
 
 test("all executable TypeScript workspace packages declare explicit ESM metadata while skill-only packages stay exempt", () => {
