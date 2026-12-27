@@ -19,6 +19,7 @@
     "index.ts",
     "subagent-thinking.ts",
     "subagent-tool-calls.ts",
+    "builtin-tools.ts",
     "subagent-mcp.ts",
     "pi-tool-paths.ts",
     "is-inside.ts",
@@ -26,6 +27,7 @@
     "subagent-answer.ts",
     "subagent-runtime.ts",
     "subagent-project-trust.ts",
+    "child-usage.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

@@ -16,7 +16,9 @@
     "directory": "extensions/quiet-tools"
   },
   "files": [
+    "builtin-tools.ts",
     "index.ts",
+    "read-range.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

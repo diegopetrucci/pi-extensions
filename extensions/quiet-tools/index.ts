@@ -1,5 +1,7 @@
+import { BUILTIN_TOOL_NAMES, type BuiltinToolName } from "./builtin-tools.ts";
 import { homedir } from "node:os";
 import { sep } from "node:path";
+import { lastReadLine } from "./read-range.ts";
 
 import {
   keyHint,
@@ -9,7 +11,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Box, Container, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
-const QUIET_TOOL_NAMES = new Set(["bash", "edit", "find", "grep", "ls", "read", "write"]);
+const QUIET_TOOL_NAMES = new Set<string>(BUILTIN_TOOL_NAMES);
 const MAX_MCP_ARG_LENGTH = 2000;
 
 type ToolRenderCall = NonNullable<ToolRenderers["renderCall"]>;
@@ -185,7 +187,7 @@ function formatReadLineRange(args: unknown, theme: RenderTheme): string {
   if (limit == null) return theme.fg("warning", `:${startLine}`);
   const count = parseReadLineNumber(limit);
   if (count === undefined) return "";
-  const endLine = startLine + count - 1;
+  const endLine = lastReadLine(startLine, count);
   return theme.fg("warning", `:${startLine}${endLine ? `-${endLine}` : ""}`);
 }
 
@@ -253,25 +255,18 @@ function formatQuietPathOnlyCall(
   return `${formatToolTitle(toolName, theme)} ${formatPathArg(args, theme)}`;
 }
 
+const quietFormatters: Record<BuiltinToolName, (args: unknown, theme: RenderTheme) => string> = {
+  bash: formatQuietBashCall,
+  edit: (args, theme) => formatQuietPathOnlyCall("edit", args, theme),
+  find: formatQuietFindCall,
+  grep: formatQuietGrepCall,
+  ls: formatQuietLsCall,
+  read: formatQuietReadCall,
+  write: (args, theme) => formatQuietPathOnlyCall("write", args, theme),
+};
 function formatQuietCallLine(toolName: string, args: unknown, theme: RenderTheme): string {
-  switch (toolName) {
-    case "bash":
-      return formatQuietBashCall(args, theme);
-    case "edit":
-      return formatQuietPathOnlyCall("edit", args, theme);
-    case "find":
-      return formatQuietFindCall(args, theme);
-    case "grep":
-      return formatQuietGrepCall(args, theme);
-    case "ls":
-      return formatQuietLsCall(args, theme);
-    case "read":
-      return formatQuietReadCall(args, theme);
-    case "write":
-      return formatQuietPathOnlyCall("write", args, theme);
-    default:
-      return formatToolTitle(toolName, theme);
-  }
+  if (!QUIET_TOOL_NAMES.has(toolName)) return formatToolTitle(toolName, theme);
+  return quietFormatters[toolName as BuiltinToolName](args, theme);
 }
 
 function formatMcpCallLine(toolName: string, args: unknown, theme: RenderTheme): string {
@@ -450,7 +445,8 @@ const STATUS_MESSAGE =
   "Quiet tool previews are always on. Collapsed built-in and MCP tool rows show a one-line invocation and hide output until expanded. Model-visible tool results are unchanged.";
 const FALLBACK_STATUS_MESSAGE =
   "Quiet tool previews are inactive: this Pi host lacks registerToolRenderer (requires Pi >=1.0.1).";
-const STATUS_USAGE = "Usage: /quiet-tools status";
+const STATUS_COMMAND = "status";
+const STATUS_USAGE = `Usage: /quiet-tools ${STATUS_COMMAND}`;
 
 export default function quietToolsExtension(pi: ExtensionAPI) {
   let notifiedFallback = false;
@@ -473,10 +469,12 @@ export default function quietToolsExtension(pi: ExtensionAPI) {
     description: "Show always-on one-line collapsed invocations for built-in and MCP tool rows",
     getArgumentCompletions: (prefix) => {
       const query = prefix.trim().toLowerCase();
-      return "status".startsWith(query) ? [{ value: "status", label: "status" }] : null;
+      return STATUS_COMMAND.startsWith(query)
+        ? [{ value: STATUS_COMMAND, label: STATUS_COMMAND }]
+        : null;
     },
     handler: async (args, ctx) => {
-      if (!args.trim() || args.trim().toLowerCase() === "status") {
+      if (!args.trim() || args.trim().toLowerCase() === STATUS_COMMAND) {
         ctx.ui.notify(hasRenderer ? STATUS_MESSAGE : FALLBACK_STATUS_MESSAGE, "info");
         return;
       }

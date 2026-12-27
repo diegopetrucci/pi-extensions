@@ -1,6 +1,9 @@
 import { isObjectLike } from "./object-guards.ts";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { IMAGE_TOKEN_ESTIMATE, estimateTokensForText } from "./token-estimate.ts";
+import { normalizeSessionProjection as validateProjection } from "./session-projection.ts";
+import { lastReadLine } from "./read-range.ts";
 
 import {
   getAgentDir,
@@ -95,10 +98,6 @@ export interface MinimalSessionProjection {
 
 const isRecord = isObjectLike;
 
-function isMinimalMessage(value: unknown): value is MinimalMessage {
-  return isRecord(value) && typeof value.role === "string" && value.role.length > 0;
-}
-
 function isResultBlock(value: unknown): value is MinimalTextContent | MinimalImageContent {
   if (!isRecord(value)) return false;
   return (
@@ -150,44 +149,8 @@ function isUsableResult(value: unknown): value is MinimalToolResultMessage {
   );
 }
 
-function isProjectionSourceEntry(value: unknown): value is MinimalSessionEntry {
-  return (
-    isRecord(value) &&
-    typeof value.type === "string" &&
-    value.type.length > 0 &&
-    typeof value.id === "string" &&
-    value.id.length > 0
-  );
-}
-
 export function normalizeSessionProjection(value: unknown): MinimalSessionProjection | undefined {
-  if (!isRecord(value) || !Array.isArray(value.entries)) return undefined;
-
-  const entries: MinimalProjectedSessionEntry[] = [];
-  for (const candidate of value.entries) {
-    if (
-      !isRecord(candidate) ||
-      !isProjectionSourceEntry(candidate.sourceEntry) ||
-      !Array.isArray(candidate.messages)
-    )
-      return undefined;
-    if (!candidate.messages.every(isMinimalMessage)) return undefined;
-    entries.push({
-      sourceEntry: candidate.sourceEntry,
-      messages: candidate.messages,
-    });
-  }
-
-  // Entries carry the provenance that Pi uses to apply omissions and
-  // replacements. Validate the optional flattened field for compatibility, but
-  // derive the messages used by pruning from entries so stale/invented records
-  // cannot bypass canonical context edits.
-  if (
-    "messages" in value &&
-    (!Array.isArray(value.messages) || !value.messages.every(isMinimalMessage))
-  )
-    return undefined;
-  return { entries, messages: entries.flatMap((entry) => entry.messages) };
+  return validateProjection(value) as MinimalSessionProjection | undefined;
 }
 
 const EXTENSION_ID = "dynamic-context-pruning";
@@ -252,8 +215,24 @@ const DEFAULT_MIN_CHARS_SAVED = 200;
 /** Default "older than N turns" threshold for the error-input purge strategy. */
 const DEFAULT_ERROR_PURGE_MIN_TURNS_OLD = 4;
 
-const DEDUPE_STRATEGY_ID = "dedupe";
-const ERROR_PURGE_STRATEGY_ID = "error-purge";
+const STRATEGY_DEFINITIONS = {
+  dedupe: { id: "dedupe", defaults: { enabled: true } },
+  errorPurge: {
+    id: "error-purge",
+    defaults: { enabled: true, minTurnsOld: DEFAULT_ERROR_PURGE_MIN_TURNS_OLD },
+  },
+  supersededFileOps: { id: "superseded-file-ops", defaults: { enabled: true } },
+} as const;
+export type StrategyKey = keyof typeof STRATEGY_DEFINITIONS;
+const strategyKeys = Object.keys(STRATEGY_DEFINITIONS) as StrategyKey[];
+const STRATEGY_ALIASES = new Map<string, StrategyKey>();
+for (const key of strategyKeys) {
+  const { id } = STRATEGY_DEFINITIONS[key];
+  for (const alias of [id, key.toLowerCase(), id.replaceAll("-", "_")])
+    STRATEGY_ALIASES.set(alias, key);
+}
+const DEDUPE_STRATEGY_ID = STRATEGY_DEFINITIONS.dedupe.id;
+const ERROR_PURGE_STRATEGY_ID = STRATEGY_DEFINITIONS.errorPurge.id;
 
 export interface PruneProtections {
   /** Tool names (case-insensitive) whose calls are never pruned. */
@@ -330,9 +309,9 @@ export function defaultConfig(): DynamicContextPruningConfig {
       minCharsSaved: DEFAULT_MIN_CHARS_SAVED,
     },
     strategies: {
-      dedupe: { enabled: true },
-      errorPurge: { enabled: true, minTurnsOld: DEFAULT_ERROR_PURGE_MIN_TURNS_OLD },
-      supersededFileOps: { enabled: true },
+      dedupe: { ...STRATEGY_DEFINITIONS.dedupe.defaults },
+      errorPurge: { ...STRATEGY_DEFINITIONS.errorPurge.defaults },
+      supersededFileOps: { ...STRATEGY_DEFINITIONS.supersededFileOps.defaults },
     },
     gate: {
       mode: "on",
@@ -483,10 +462,7 @@ async function writeConfig(config: DynamicContextPruningConfig): Promise<void> {
   await fs.writeFile(configPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
 }
 
-export function estimateTokensForText(text: string): number {
-  if (!text) return 0;
-  return Math.max(0, Math.ceil(text.length / 4));
-}
+export { estimateTokensForText };
 
 export function estimateTokensForContent(
   content: string | (MinimalTextContent | MinimalImageContent)[],
@@ -498,7 +474,7 @@ export function estimateTokensForContent(
   for (const block of content) {
     if (!isResultBlock(block)) continue;
     if (block.type === "text") total += estimateTokens(block.text);
-    else if (block.type === "image") total += 1200; // rough fixed estimate, mirrors context-inspector's convention
+    else if (block.type === "image") total += IMAGE_TOKEN_ESTIMATE;
   }
   return total;
 }
@@ -935,39 +911,58 @@ export interface PruneTombstoneState {
  * Idempotent: replaying the same entries any number of times yields identical results.
  */
 export function resolvePruneTombstoneState(entries: MinimalSessionEntry[]): PruneTombstoneState {
+  return createPruneHistory(entries).snapshot();
+}
+
+function createPruneHistory(entries: MinimalSessionEntry[]) {
   const lastDecisionByKey = new Map<string, PruneDecisionRecord>();
   const lastEventKindByKey = new Map<string, "decision" | "restore">();
 
+  function decide(record: PruneDecisionRecord) {
+    lastDecisionByKey.set(record.idempotencyKey, record);
+    lastEventKindByKey.set(record.idempotencyKey, "decision");
+  }
+  function restore(key: string) {
+    lastEventKindByKey.set(key, "restore");
+  }
   for (const entry of entries) {
     if (entry.type !== "custom") continue;
     if (entry.customType === DECISION_ENTRY_TYPE) {
       const record = parseDecisionRecord(entry.data);
       if (!record) continue;
-      lastDecisionByKey.set(record.idempotencyKey, record);
-      lastEventKindByKey.set(record.idempotencyKey, "decision");
+      decide(record);
     } else if (entry.customType === RESTORE_ENTRY_TYPE) {
       const record = parseRestoreRecord(entry.data);
       if (!record) continue;
-      lastEventKindByKey.set(record.idempotencyKey, "restore");
+      restore(record.idempotencyKey);
     }
   }
 
-  const activeDecisions: PruneDecisionRecord[] = [];
-  const activeIdempotencyKeys = new Set<string>();
-  const restoredKeys = new Set<string>();
-  for (const [key, kind] of lastEventKindByKey) {
-    if (kind === "decision") {
-      const record = lastDecisionByKey.get(key);
-      if (record) {
-        activeDecisions.push(record);
-        activeIdempotencyKeys.add(key);
+  function snapshot(): PruneTombstoneState {
+    const activeDecisions: PruneDecisionRecord[] = [];
+    const activeIdempotencyKeys = new Set<string>();
+    const restoredKeys = new Set<string>();
+    for (const [key, kind] of lastEventKindByKey) {
+      if (kind === "decision") {
+        const record = lastDecisionByKey.get(key);
+        if (record) {
+          activeDecisions.push(record);
+          activeIdempotencyKeys.add(key);
+        }
+      } else {
+        restoredKeys.add(key);
       }
-    } else {
-      restoredKeys.add(key);
     }
-  }
 
-  return { activeDecisions, activeIdempotencyKeys, restoredKeys, lastDecisionByKey };
+    return { activeDecisions, activeIdempotencyKeys, restoredKeys, lastDecisionByKey };
+  }
+  return {
+    decide,
+    restore,
+    snapshot,
+    isActive: (key: string) => lastEventKindByKey.get(key) === "decision",
+    isRestored: (key: string) => lastEventKindByKey.get(key) === "restore",
+  };
 }
 
 function buildPlaceholderText(reason: string, charsRemoved: number): string {
@@ -1065,13 +1060,21 @@ function resolveToolNameForPair(
   return undefined;
 }
 
-function resolveArgStringsForPair(pair: ToolCallPairIndices, messages: MinimalMessage[]): string[] {
-  if (pair.assistantIndex === undefined || pair.toolCallBlockIndex === undefined) return [];
-  const assistantMessage = messages[pair.assistantIndex] as MinimalAssistantMessage;
-  const block = assistantMessage.content[pair.toolCallBlockIndex] as
-    | MinimalToolCallContent
-    | undefined;
-  return collectArgStringValues(block?.arguments);
+export function hasProtectedArgument(
+  args: Record<string, unknown> | undefined,
+  protections: PruneProtections,
+  depth?: number,
+): boolean {
+  return collectArgStringValues(args, depth).some((value) => isProtectedPath(value, protections));
+}
+
+function resolveArgsForPair(pair: ToolCallPairIndices, messages: MinimalMessage[]) {
+  if (pair.assistantIndex === undefined || pair.toolCallBlockIndex === undefined) return undefined;
+  const message = messages[pair.assistantIndex];
+  const block = Array.isArray(message?.content)
+    ? message.content[pair.toolCallBlockIndex]
+    : undefined;
+  return block?.type === "toolCall" ? block.arguments : undefined;
 }
 
 function protectionReason(
@@ -1082,7 +1085,7 @@ function protectionReason(
 ): string | undefined {
   if (isProtectedToolName(resolveToolNameForPair(pair, messages), protections))
     return "protected tool";
-  if (resolveArgStringsForPair(pair, messages).some((value) => isProtectedPath(value, protections)))
+  if (hasProtectedArgument(resolveArgsForPair(pair, messages), protections))
     return "protected path";
   if (
     (pair.resultIndex !== undefined &&
@@ -1439,6 +1442,13 @@ export function foldStatsRecord(
   };
 }
 
+function applyStatsOnce(state: RebuiltStatsState, record: PruneStatsRecord): boolean {
+  if (state.seenKeys.has(record.idempotencyKey)) return false;
+  state.seenKeys.add(record.idempotencyKey);
+  state.stats = foldStatsRecord(state.stats, record);
+  return true;
+}
+
 export interface RebuiltStatsState {
   stats: CumulativePruneStats;
   seenKeys: Set<string>;
@@ -1449,17 +1459,14 @@ export interface RebuiltStatsState {
  * Idempotent: duplicate or replayed entries for the same idempotencyKey collapse to a single fold.
  */
 export function rebuildStatsStateFromEntries(entries: MinimalSessionEntry[]): RebuiltStatsState {
-  let stats = emptyCumulativeStats();
-  const seenKeys = new Set<string>();
+  const state = { stats: emptyCumulativeStats(), seenKeys: new Set<string>() };
   for (const entry of entries) {
     if (entry.type !== "custom" || entry.customType !== STATS_ENTRY_TYPE) continue;
     const record = parseStatsRecord(entry.data);
     if (!record) continue;
-    if (seenKeys.has(record.idempotencyKey)) continue;
-    seenKeys.add(record.idempotencyKey);
-    stats = foldStatsRecord(stats, record);
+    applyStatsOnce(state, record);
   }
-  return { stats, seenKeys };
+  return state;
 }
 
 /** Live (non-persisted) snapshot of raw vs effective (post-prune) context size for a single call. */
@@ -1734,7 +1741,7 @@ export const errorPurgeStrategy: PruneStrategy = {
   },
 };
 
-const SUPERSEDED_FILE_OPS_STRATEGY_ID = "superseded-file-ops";
+const SUPERSEDED_FILE_OPS_STRATEGY_ID = STRATEGY_DEFINITIONS.supersededFileOps.id;
 
 type FileOpKind = "read" | "write" | "edit";
 
@@ -1784,7 +1791,7 @@ export function computeFileReadRange(args: Record<string, unknown> | undefined):
       ? limitRaw
       : undefined;
   const start = offset ?? 1;
-  const end = limit !== undefined ? start + limit - 1 : undefined;
+  const end = limit !== undefined ? lastReadLine(start, limit) : undefined;
   return { start, end };
 }
 
@@ -2477,24 +2484,6 @@ export function formatPrunableItemsReport(items: PrunableItem[]): string[] {
   return items.map((item, index) => `${index + 1}. ${formatPrunableItemOption(item)}`);
 }
 
-export type StrategyKey = "dedupe" | "errorPurge" | "supersededFileOps";
-
-const STRATEGY_ALIASES: Record<string, StrategyKey> = {
-  dedupe: "dedupe",
-  "error-purge": "errorPurge",
-  errorpurge: "errorPurge",
-  error_purge: "errorPurge",
-  "superseded-file-ops": "supersededFileOps",
-  supersededfileops: "supersededFileOps",
-  superseded_file_ops: "supersededFileOps",
-};
-
-const STRATEGY_DISPLAY_NAMES: Record<StrategyKey, string> = {
-  dedupe: "dedupe",
-  errorPurge: "error-purge",
-  supersededFileOps: "superseded-file-ops",
-};
-
 export type ContextPruningSubcommand =
   | { kind: "help" }
   | { kind: "status" }
@@ -2530,10 +2519,7 @@ export function parseContextPruningArgs(rawArgs: string): ContextPruningSubcomma
     case "strategy": {
       const [nameRaw, valueRaw] = rest;
       const normalizedName = nameRaw?.toLowerCase();
-      const key =
-        normalizedName && Object.hasOwn(STRATEGY_ALIASES, normalizedName)
-          ? STRATEGY_ALIASES[normalizedName]
-          : undefined;
+      const key = STRATEGY_ALIASES.get(normalizedName);
       const value = valueRaw?.toLowerCase();
       if (!key || (value !== "on" && value !== "off")) return { kind: "unknown", raw: rawArgs };
       return { kind: "strategy", strategy: key, value: value === "on" };
@@ -2556,7 +2542,7 @@ export function contextPruningUsage(): string {
     "  status                        Show enabled state, strategies, protections, and context size.",
     "  stats                         Show cumulative tokens saved per strategy.",
     "  on | off | toggle             Enable/disable dynamic context pruning entirely.",
-    "  strategy <name> on|off        Toggle one strategy: dedupe | error-purge | superseded-file-ops.",
+    `  strategy <name> on|off        Toggle one strategy: ${strategyKeys.map((key) => STRATEGY_DEFINITIONS[key].id).join(" | ")}.`,
     "  gate on|off|always-apply      Control the net-benefit gate: reject/bypass/model-only.",
   ].join("\n");
 }
@@ -2597,7 +2583,7 @@ export function applyContextPruningConfigMutation(
     };
     return {
       config: { ...config, strategies },
-      message: `Strategy "${STRATEGY_DISPLAY_NAMES[subcommand.strategy]}" ${subcommand.value ? "enabled" : "disabled"}.`,
+      message: `Strategy "${STRATEGY_DEFINITIONS[subcommand.strategy].id}" ${subcommand.value ? "enabled" : "disabled"}.`,
     };
   }
   return {
@@ -2621,13 +2607,11 @@ export function formatStatusReport(input: StatusReportInput): string[] {
     `Gate: mode=${config.gate.mode} thresholds={idle:${resolveBreakEvenThreshold(config.gate, "idle")}, mid_loop:${resolveBreakEvenThreshold(config.gate, "mid_loop")}} cachedPriceRatio=${config.gate.cachedPriceRatio}`,
   );
   lines.push("Strategies:");
-  lines.push(`  dedupe: ${config.strategies.dedupe.enabled ? "on" : "off"}`);
-  lines.push(
-    `  error-purge: ${config.strategies.errorPurge.enabled ? "on" : "off"} (minTurnsOld=${config.strategies.errorPurge.minTurnsOld})`,
-  );
-  lines.push(
-    `  superseded-file-ops: ${config.strategies.supersededFileOps.enabled ? "on" : "off"}`,
-  );
+  for (const key of strategyKeys) {
+    const options = config.strategies[key];
+    const extra = "minTurnsOld" in options ? ` (minTurnsOld=${options.minTurnsOld})` : "";
+    lines.push(`  ${STRATEGY_DEFINITIONS[key].id}: ${options.enabled ? "on" : "off"}${extra}`);
+  }
   lines.push(
     `Protections: recentTurns=${config.protections.recentTurns}, protectedTools=${config.protections.toolNames.length}, protectedPathGlobs=${config.protections.pathGlobs.length}`,
   );
@@ -2686,12 +2670,8 @@ export const __testing = {
 
 export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
   let config: DynamicContextPruningConfig = defaultConfig();
-  let persistedDecisions: PruneDecisionRecord[] = [];
-  let knownIdempotencyKeys = new Set<string>();
-  let restoredIdempotencyKeys = new Set<string>();
-  let lastDecisionByKey = new Map<string, PruneDecisionRecord>();
-  let cumulativeStats: CumulativePruneStats = emptyCumulativeStats();
-  let knownStatsKeys = new Set<string>();
+  let history = createPruneHistory([]);
+  let statsState = rebuildStatsStateFromEntries([]);
   let lastContextSizeSnapshot: ContextSizeSnapshot | undefined;
   let suspectDedupeIds = new Set<string>();
   // These already passed the gate and affected the request. Retry only on
@@ -2702,19 +2682,14 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
   const rebuildState = (ctx: ExtensionContext) => {
     branchRevision++;
     const branchEntries = ctx.sessionManager.getBranch() as unknown as MinimalSessionEntry[];
-    const tombstoneState = resolvePruneTombstoneState(branchEntries);
-    persistedDecisions = tombstoneState.activeDecisions;
+    history = createPruneHistory(branchEntries);
+    const persistedDecisions = history.snapshot().activeDecisions;
     suspectDedupeIds = new Set();
     if (persistedDecisions.some(isAutomaticDedupe)) {
       const raw = sessionEntriesToMessages(branchEntries);
       suspectDedupeIds = unverifiedDedupeIds(raw, buildToolCallPairIndex(raw));
     }
-    knownIdempotencyKeys = tombstoneState.activeIdempotencyKeys;
-    restoredIdempotencyKeys = tombstoneState.restoredKeys;
-    lastDecisionByKey = tombstoneState.lastDecisionByKey;
-    const rebuiltStats = rebuildStatsStateFromEntries(branchEntries);
-    cumulativeStats = rebuiltStats.stats;
-    knownStatsKeys = rebuiltStats.seenKeys;
+    statsState = rebuildStatsStateFromEntries(branchEntries);
   };
 
   pi.on("session_start", async (_event, ctx) => {
@@ -2755,33 +2730,25 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
 
   const persistDecision = (ctx: ExtensionContext, decision: PruneDecisionRecord) => {
     const key = decision.idempotencyKey;
-    if (knownIdempotencyKeys.has(key)) return true;
+    if (history.isActive(key)) return true;
     return append(
       ctx,
       DECISION_ENTRY_TYPE,
       decision,
-      () => {
-        knownIdempotencyKeys.add(key);
-        persistedDecisions.push(decision);
-        restoredIdempotencyKeys.delete(key);
-        lastDecisionByKey.set(key, decision);
-      },
-      () => knownIdempotencyKeys.has(key),
+      () => history.decide(decision),
+      () => history.isActive(key),
     );
   };
 
   const persistStats = (ctx: ExtensionContext, record: PruneStatsRecord) => {
     const key = record.idempotencyKey;
-    if (!knownIdempotencyKeys.has(key) || knownStatsKeys.has(key)) return;
+    if (!history.isActive(key) || statsState.seenKeys.has(key)) return;
     append(
       ctx,
       STATS_ENTRY_TYPE,
       record,
-      () => {
-        knownStatsKeys.add(key);
-        cumulativeStats = foldStatsRecord(cumulativeStats, record);
-      },
-      () => knownStatsKeys.has(key),
+      () => applyStatsOnce(statsState, record),
+      () => statsState.seenKeys.has(key),
     );
   };
 
@@ -2790,27 +2757,24 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
       ctx,
       RESTORE_ENTRY_TYPE,
       buildRestoreRecord(key),
-      () => {
-        persistedDecisions = persistedDecisions.filter((d) => d.idempotencyKey !== key);
-        knownIdempotencyKeys.delete(key);
-        restoredIdempotencyKeys.add(key);
-      },
-      () => restoredIdempotencyKeys.has(key),
+      () => history.restore(key),
+      () => history.isRestored(key),
     );
   };
 
   pi.on("context", async (event, ctx) => {
     if (!config.enabled) return undefined;
 
+    const { activeDecisions, activeIdempotencyKeys, restoredKeys } = history.snapshot();
     const result = runDynamicContextPruningPipeline({
       messages: event.messages as unknown as MinimalMessage[],
       ambiguousIds: sessionTargets(ctx).ambiguousIds,
       suspectDedupeIds,
       config,
-      persistedDecisions: [...persistedDecisions, ...pendingDecisions.values()],
-      knownIdempotencyKeys,
-      knownStatsKeys,
-      restoredIdempotencyKeys,
+      persistedDecisions: [...activeDecisions, ...pendingDecisions.values()],
+      knownIdempotencyKeys: activeIdempotencyKeys,
+      knownStatsKeys: statsState.seenKeys,
+      restoredIdempotencyKeys: restoredKeys,
       agentState: classifyAgentStateFromMessages(event.messages as unknown as MinimalMessage[]),
       cwd: ctx.sessionManager.getCwd(),
     });
@@ -2839,6 +2803,11 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
       "Review, manually prune, and restore prunable tool results (interactive picker in TUI/RPC)",
     handler: async (_args, ctx) => {
       const inventory = () => {
+        const {
+          activeDecisions: persistedDecisions,
+          restoredKeys: restoredIdempotencyKeys,
+          lastDecisionByKey,
+        } = history.snapshot();
         const { messages, pairIndex } = sessionTargets(ctx);
         const activeByToolCallId = buildActiveResultDecisionMap(
           replayableDecisions(
@@ -2863,7 +2832,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
           restoredToolCallIds,
           pairIndex,
           config,
-          knownStatsKeys,
+          statsState.seenKeys,
         );
         // Digest and token count alone can collide after edits.
         const selection = (id: string) => {
@@ -3053,7 +3022,7 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
         return;
       }
       if (subcommand.kind === "stats") {
-        notify(ctx, formatStatsReport(cumulativeStats).join("\n"), "info");
+        notify(ctx, formatStatsReport(statsState.stats).join("\n"), "info");
         return;
       }
 

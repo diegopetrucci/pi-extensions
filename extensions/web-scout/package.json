@@ -28,6 +28,7 @@
     "subagent-answer.ts",
     "subagent-runtime.ts",
     "subagent-project-trust.ts",
+    "child-usage.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

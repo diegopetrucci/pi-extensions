@@ -546,3 +546,9 @@ Then reload pi:
 - Token counts throughout (`status`, `stats`, the benchmark harness) are
   estimates from a simple chars/4-style heuristic, not exact provider token
   counts.
+
+### Comparing savings
+
+The live gate prices the entire set of new automatic decisions in one context update. They share the cost of invalidating the cache after the earliest change. The offline benchmark prices individual decisions to estimate their benefit over later calls. Adding those individual penalties can count the same suffix twice.
+
+The status snapshot compares the current input before and after pruning. Cumulative statistics count each saved decision key once across the branch, including work later restored.

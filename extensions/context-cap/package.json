@@ -17,6 +17,7 @@
   "files": [
     "object-guards.ts",
     "index.ts",
+    "model-window.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

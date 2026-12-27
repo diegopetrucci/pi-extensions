@@ -1311,3 +1311,54 @@ test("native MCP names identify direct calls in logs without source metadata", a
   for (const other of ["mcp__", "my_mcp__tool", "mcpish"])
     assert.equal(getMcpToolKind(other), undefined);
 });
+
+test("routed replies use the served model for spend and the requested route for cache continuity", () => {
+  const a = assistantEntry("a", null, "2026-07-01T11:00:00Z", {
+    model: "router",
+    usage: usageRaw({ input: 4000, cacheRead: 3000 }),
+  });
+  const b = assistantEntry("b", "a", "2026-07-01T11:01:00Z", {
+    model: "router",
+    usage: usageRaw({ input: 7000, costInput: 0.021 }),
+  });
+  a.message.responseModel = "served-a";
+  b.message.responseModel = "served-b";
+  const analysis = analyzeSessionEntries([a, b]);
+  assert.equal(analysis.cacheMisses.worst[0].modelChanged, false);
+  assert.deepEqual(
+    analysis.primaryAssistant.timeline.map((turn) => turn.modelId),
+    ["served-a", "served-b"],
+  );
+});
+
+test("primary totals equal the disjoint buckets including turns without usage", () => {
+  const a = analyzeSessionEntries([
+    assistantEntry("a", null, "t"),
+    { type: "usage", id: "u", parentId: "a", kind: "other", usage: { input: 7, costUsd: 1 } },
+    { type: "branch_summary", id: "s", parentId: "u", usage: { output: 3, costUsd: 2 } },
+  ]);
+  for (const key of ["totalTokens", "costUsd", "turns", "assistantMessages"])
+    assert.equal(
+      a.totals.primary[key],
+      ["assistantTurnUsage", "cacheWarmUsage", "summaryUsage", "otherUsage"].reduce(
+        (sum, k) => sum + a.primaryAssistant[k][key],
+        0,
+      ),
+    );
+  assert.equal(a.totals.primary.turns, 1);
+  assert.equal(a.totals.primary.totalTokens, 10);
+});
+
+test("toolName-only calls count without timestamps and unnamed calls do not fabricate latency", () => {
+  const a = assistantEntry("a", null, undefined, {
+    content: [
+      { type: "toolCall", toolName: "mcp", toolCallId: "a" },
+      { type: "toolCall", id: "missing-name" },
+    ],
+  });
+  const report = analyzeSessionEntries([a]);
+  assert.equal(report.tools.totalCalls, 1);
+  assert.equal(report.tools.mcpProxyCalls, 1);
+  assert.equal(report.primaryAssistant.timeline[0].toolCalls.mcp, 1);
+  assert.equal(report.tools.byTool[0].observedLatency, undefined);
+});

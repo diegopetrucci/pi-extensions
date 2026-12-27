@@ -613,3 +613,20 @@ test("context-cap selection and enable report the live shared window in either r
     }
   }
 });
+
+test("a host window change survives both holders releasing the same model", async () => {
+  const cap = await loadExtension("extensions/context-cap/index.ts");
+  const model = { provider: "test", id: "host-change", contextWindow: 500000 };
+  const holders = [createContextCapHarness(), createContextCapHarness()];
+  const { ctx } = createContextCapContext({ model });
+  for (const h of holders) {
+    cap(h.pi);
+    await getHandler(h, "session_start")({}, ctx);
+  }
+  assert.equal(model.contextWindow, 350000);
+  model.contextWindow = 175000;
+  for (const h of holders) {
+    await getHandler(h, "session_shutdown")({}, ctx);
+    assert.equal(model.contextWindow, 175000);
+  }
+});

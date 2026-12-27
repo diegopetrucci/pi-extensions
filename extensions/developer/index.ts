@@ -19,6 +19,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { resolveRunCwd, firstOutsideToolPath } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
+import { BUILTIN_TOOL_NAMES } from "./builtin-tools.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
@@ -28,6 +29,7 @@ import {
   isMcpCompatibleVersion,
   isSubagentMcpTool,
 } from "./subagent-mcp.ts";
+import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
 
 import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import {
@@ -45,7 +47,6 @@ const MAX_TURNS = 40;
 const MAX_RUN_MS = 30 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 120;
 const DEFAULT_THINKING_LEVEL = "high";
-const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "grep", "find", "ls", "bash"] as const;
 
 const DeveloperParams = Type.Object({
   task: Type.String({
@@ -103,61 +104,6 @@ type CreateAgentSessionModel = CreateAgentSessionOptions["model"];
 
 function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
   return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
-}
-
-function createEmptyUsage(): Usage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
-
-// Tracks whether every usage record added to an accumulator was provider-billed.
-// Absent entry = empty accumulator (flag omitted).
-const providerBilledCostState = new WeakMap<Usage, boolean>();
-
-function addUsage(total: Usage, usage: Usage): void {
-  total.input += usage.input || 0;
-  total.output += usage.output || 0;
-  total.cacheRead += usage.cacheRead || 0;
-  total.cacheWrite += usage.cacheWrite || 0;
-  if (usage.cacheWrite1h !== undefined)
-    total.cacheWrite1h = (total.cacheWrite1h ?? 0) + usage.cacheWrite1h;
-  if (usage.reasoning !== undefined) total.reasoning = (total.reasoning ?? 0) + usage.reasoning;
-  total.totalTokens += usage.totalTokens || 0;
-  total.cost.input += usage.cost?.input || 0;
-  total.cost.output += usage.cost?.output || 0;
-  total.cost.cacheRead += usage.cost?.cacheRead || 0;
-  total.cost.cacheWrite += usage.cost?.cacheWrite || 0;
-  total.cost.total += usage.cost?.total || 0;
-  const allProviderBilled =
-    (providerBilledCostState.get(total) ?? true) && usage.cost?.totalFromProvider === true;
-  providerBilledCostState.set(total, allProviderBilled);
-  if (allProviderBilled) total.cost.totalFromProvider = true;
-  else delete total.cost.totalFromProvider;
-}
-
-function addAssistantMessageUsage(total: Usage, message: unknown): void {
-  const assistant = message as AssistantLikeMessage;
-  if (assistant?.role !== "assistant" || !assistant.usage || typeof assistant.usage !== "object")
-    return;
-  addUsage(total, assistant.usage as Usage);
-}
-
-function addSessionEventUsage(total: Usage, event: unknown): void {
-  const sessionEvent = event as {
-    type?: string;
-    message?: unknown;
-    result?: { usage?: Usage };
-  };
-  if (sessionEvent?.type === "message_end")
-    return void addAssistantMessageUsage(total, sessionEvent.message);
-  if (sessionEvent?.type === "compaction_end" && sessionEvent.result?.usage)
-    addUsage(total, sessionEvent.result.usage);
 }
 
 const inspectFinalAssistant = createFinalAssistantInspector("developer");

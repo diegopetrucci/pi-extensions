@@ -66,14 +66,26 @@ const MAX_BASH_TIMEOUT_SECONDS = 300;
 const COLLAPSED_REPORT_LINES = 24;
 const GIT_STATUS_TIMEOUT_MS = 15_000;
 
-const USAGE = `Usage: /agent-workflow-audit [--yes] [--plan-only] [focus notes]
+const AUDIT_OPTIONS = [
+  { key: "yes", flag: "--yes", aliases: ["-y"], help: "Skip the interactive safety confirmation." },
+  {
+    key: "planOnly",
+    flag: "--plan-only",
+    aliases: ["--dry-run"],
+    help: "Read docs/manifests and report the intended workflow without running project commands.",
+  },
+  { key: "help", flag: "--help", aliases: ["-h", "help"], help: "Show this help." },
+] as const;
+const USAGE = `Usage: /agent-workflow-audit ${AUDIT_OPTIONS.filter(
+  (option) => option.key !== "help",
+)
+  .map((option) => "[" + option.flag + "]")
+  .join(" ")} [focus notes]
 
 Runs an isolated Agent Workflow Audit subagent. The subagent does the noisy repo inspection, command execution, failures, and retries in an in-memory child session, then returns only its final report to the main session.
 
 Options:
-  --yes, -y       Skip the interactive safety confirmation.
-  --plan-only     Read docs/manifests and report the intended workflow without running project commands.
-  --help, -h      Show this help.`;
+${AUDIT_OPTIONS.map(({ flag, aliases, help }) => "  " + [flag, ...aliases].join(", ").padEnd(24) + help).join("\n")}`;
 
 type AuditStatus = "running" | "done" | "error" | "aborted";
 type AuditMode = "execute" | "plan-only";
@@ -117,16 +129,11 @@ function parseArgs(args: string): ParsedArgs {
   const parsed: ParsedArgs = { help: false, yes: false, planOnly: false };
 
   for (const part of parts) {
-    if (part === "--help" || part === "-h" || (part === "help" && parts.length === 1)) {
-      parsed.help = true;
-      continue;
-    }
-    if (part === "--yes" || part === "-y") {
-      parsed.yes = true;
-      continue;
-    }
-    if (part === "--plan-only" || part === "--dry-run") {
-      parsed.planOnly = true;
+    const option = AUDIT_OPTIONS.find(
+      ({ flag, aliases }) => part === flag || aliases.some((alias) => part === alias),
+    );
+    if (option && (part.startsWith("-") || parts.length === 1)) {
+      parsed[option.key] = true;
       continue;
     }
     if (part.startsWith("-")) {
@@ -1786,7 +1793,7 @@ export default function agentWorkflowAuditExtension(pi: ExtensionAPI) {
     description:
       "Run an isolated repo workflow audit and return only the final report to this session",
     getArgumentCompletions: (prefix) => {
-      const commands = ["--yes", "--plan-only", "--help"];
+      const commands = AUDIT_OPTIONS.map((option) => option.flag);
       const normalized = prefix.trim().toLowerCase();
       const matches = commands.filter((command) => command.startsWith(normalized));
       return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;

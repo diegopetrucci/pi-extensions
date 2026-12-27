@@ -33,6 +33,7 @@
     "subagent-project-trust.ts",
     "git-read-policy.ts",
     "read-only-bash.ts",
+    "child-usage.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"
