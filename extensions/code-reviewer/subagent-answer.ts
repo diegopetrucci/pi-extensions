@@ -1,6 +1,7 @@
 // Generated copy of shared/subagent-answer/subagent-answer.ts.
 // Edit the canonical source, then run `npm run sync:shared`.
 // Do not edit this package-local copy directly.
+import { classifyAssistantStop } from "./subagent-completion.ts";
 import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 export type AssistantLikeMessage = {
   role?: string;
@@ -19,16 +20,16 @@ function assistantText(content: unknown) {
 export function readFinalAssistant(messages: unknown[], readText = assistantText) {
   const message = latestAssistant(messages, (item) => item) as AssistantLikeMessage | undefined;
   if (message) {
-    const stopReason = typeof message.stopReason === "string" ? message.stopReason.trim() : "";
+    const stop = classifyAssistantStop(message.stopReason);
     const errorMessage =
       typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
     const text = readText(message.content);
-    const turn = { message, stopReason, errorMessage };
-    if (stopReason === "length")
-      return { ...turn, incomplete: "reached the output token limit before completing its answer" };
-    if (stopReason === "toolUse" && text)
-      return { ...turn, incomplete: "stopped after a tool call without a final answer" };
-    if (stopReason === "error" || stopReason === "aborted" || !text) return turn;
+    const turn = { message, stopReason: stop.stopReason, errorMessage };
+    if (stop.kind === "incomplete") {
+      if (!text && stop.stopReason === "toolUse") return turn;
+      return { ...turn, incomplete: stop.reason };
+    }
+    if (stop.kind === "failed" || !text) return turn;
     return { ...turn, answer: text };
   }
   return undefined;

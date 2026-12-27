@@ -29,6 +29,7 @@
     "is-inside.ts",
     "assistant-message.ts",
     "subagent-answer.ts",
+    "subagent-completion.ts",
     "subagent-runtime.ts",
     "subagent-project-trust.ts",
     "git-read-policy.ts",

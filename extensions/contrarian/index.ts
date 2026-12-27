@@ -1,4 +1,5 @@
 import { formatExpandHint } from "./expand-hint.ts";
+import { classifyAssistantStop } from "./subagent-completion.ts";
 import { renderCollapsedText, runPiChild } from "./subagent-cli.ts";
 import {
   isTransientErrorMessage,
@@ -479,25 +480,22 @@ async function runContrarian(
   // streamed assistant message via stopReason/errorMessage. Surface that here
   // so callers can distinguish transient provider errors from a genuinely
   // empty response.
-  if (lastStopReason === "error" || lastStopReason === "aborted") {
+  const stop = classifyAssistantStop(lastStopReason);
+  if (stop.kind === "failed") {
     if (details.exitCode === 0) details.exitCode = 1;
     return {
       ok: false,
-      error: formatContrarianModelError(lastStopReason, lastErrorMessage),
-      modelUnavailable: lastStopReason === "error" && isModelAvailabilityError(lastErrorMessage),
+      error: formatContrarianModelError(stop.stopReason, lastErrorMessage),
+      modelUnavailable: stop.stopReason === "error" && isModelAvailabilityError(lastErrorMessage),
       details,
     };
   }
 
-  if (lastStopReason === "toolUse" || lastStopReason === "length") {
+  if (stop.kind === "incomplete") {
     if (details.exitCode === 0) details.exitCode = 1;
-    const explanation =
-      lastStopReason === "toolUse"
-        ? "Contrarian stopped after a tool call without a final answer."
-        : "Contrarian reached the output token limit before completing its answer.";
     return {
       ok: false,
-      error: exitStatus !== 0 && details.stderr ? details.stderr : explanation,
+      error: exitStatus !== 0 && details.stderr ? details.stderr : `Contrarian ${stop.reason}.`,
       details,
     };
   }
