@@ -2,6 +2,16 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.4] - 2026-12-27
+
+- Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
+- A reply cut off at the output limit, or one that ends on a tool call, is now an error instead of a finished answer.
+- The turn and time limits now cover the whole run, including setup and retries, and cancelling during setup stops it.
+- Run details count every tool call, not only the recent ones. The progress preview shows only the current message.
+- Steps are passed on exactly, including line breaks, and kept apart from the context.
+- The subagent is told to install dependencies only as a step you assigned, never to fix a failure.
+- A cancelled run stays cancelled when a last reply still arrives. Tokens and costs are added up from their parts when the provider gives no total.
+
 ## [0.1.3] - 2026-12-22
 
 - The `cwd` parameter accepts the path as written, falling back to the older `@`-stripped or Unicode-space spelling. When both spellings are different existing directories, the call is rejected as ambiguous before anything starts.

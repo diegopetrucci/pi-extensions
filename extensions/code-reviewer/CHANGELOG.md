@@ -2,6 +2,20 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.28] - 2026-12-27
+
+- **Security:** a crafted `gh` command could get a second command past the read-only bash guard, which then ran. The guard now passes on exactly the command it checked. Please update.
+- **Security:** `git` and `gh` commands no longer run programs named in the repository's git configuration, such as filters and merge drivers. `gh api` allows only GET and HEAD, also when flags are grouped or come before `api`. Refused now: `git describe --dirty` and `--broken`, options that look into submodules, long `git cat-file` options and grouped `gh api` flags. `git` and `gh` are also refused when the git configuration can't be read or overridden safely, and Git no longer fetches missing objects in partial clones. `git status` and `git diff` no longer show uncommitted changes inside submodules.
+- Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
+- A reply cut off at the output limit, or one that ends on a tool call, is now an error instead of a finished answer.
+- The turn and time limits now cover the whole run, including setup and retries, and cancelling during setup stops it.
+- Run details count every tool call, not only the recent ones. The progress preview shows only the current message.
+- The reviewer is told to use MCP tools only to gather evidence, whatever the task says.
+- Model ladders refreshed for Pi 1.12.0: Claude Opus 5.6 and Sonnet 5.6 rank directly above their 5.5 counterparts on `amazon-bedrock`, `github-copilot` and `radius` (on `github-copilot` and `radius` only Opus is ranked). From an Anthropic session, Bedrock's GPT-6.3 Astra is now preferred over 6.2.
+- Model preferences are kept on retries within each tier.
+- File reads work when the checkout is the filesystem root.
+- A cancelled run stays cancelled when a last reply still arrives. Tokens and costs are added up from their parts when the provider gives no total.
+
 ## [0.1.27] - 2026-12-23
 
 - The read-only bash guard now comes from a shared module. Internal refactor: allow/block decisions and block messages matched the previous release on all 458 commands compared.

@@ -2,6 +2,13 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.96] - 2026-12-27
+
+- **Security:** bundles a fix for the read-only bash guard in `code-reviewer`, `diff-summarizer`, `repo-scout` and `triage-comments`: a crafted `gh` command could get a second command past it, which then ran. Related gaps are closed there and in `librarian` and `agent-workflow-audit`. Please update.
+- Requires Node.js `^24.24.0 || >=26.15.1` in every package: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
+- Bundles fixes in nearly every extension, listed in their own changelogs. Among them: subagents report cut-off answers as errors and keep to one turn and time limit, `annotate-git-diff` keeps feedback on refresh and shows Git errors, `review` refuses pull request URLs from another repository, and `permission-gate` no longer misses commands after an empty argument.
+- Refreshed `oracle`, `contrarian` and `code-reviewer` model ladders for Pi 1.12.0. The development baseline moves to Pi 1.12.0 (automated checks only; no fleet certification is claimed).
+
 ## [0.1.95] - 2026-12-23
 
 - Bundles the v0.1.95 package updates: `project-mcp-json` now loads `pi-mcp-adapter` servers from `.mcp.json`, and the read-only bash guard in `code-reviewer`, `diff-summarizer`, `repo-scout` and `triage-comments` is now one shared module (internal refactor, no behavior change in the compared command set). **Heads-up:** a top-level `settings.approveTools` in `.mcp.json` other than `false` or `[]` now skips every server in the file, so servers in such files that loaded before no longer load.
