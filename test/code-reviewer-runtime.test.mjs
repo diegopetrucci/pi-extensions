@@ -1,38 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 
-import ts from "typescript";
-import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
+import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
 import { accumulateAssistantMessages } from "./support/usage-accumulator.mjs";
 
-let tempDir;
-let runtime;
-
-async function loadRuntime() {
-  if (runtime) return runtime;
-  const sourcePath = path.resolve("extensions/code-reviewer/index.ts");
-  const source = await readFile(sourcePath, "utf8");
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-  }).outputText;
-  tempDir = await mkdtemp(path.join(path.resolve("test"), ".tmp-code-reviewer-"));
-  const compiledPath = path.join(tempDir, "index.mjs");
-  await writeFile(compiledPath, compiled, "utf8");
-  await copyExtensionSiblingRuntimeFiles(sourcePath, path.dirname(compiledPath));
-  runtime = await import(pathToFileURL(compiledPath).href);
-  return runtime;
-}
-
-test.after(async () => {
-  if (tempDir) await rm(tempDir, { recursive: true, force: true });
-});
+const loadRuntime = extensionRuntimeLoader("code-reviewer");
 
 function createGuardHandlers(factory) {
   const handlers = new Map();
@@ -494,6 +469,10 @@ test("runtime guard blocks unsafe calls, rewrites git bash commands, and enforce
   });
 
   await turnStart({ turnIndex: 0 });
+  // The guidance does not filter the configured MCP tool surface.
+  for (const toolName of ["mcp__fixture__read", "mcp__fixture__write"]) {
+    assert.equal(await toolCall({ toolName, input: {} }), undefined);
+  }
   const blockedRead = await toolCall({ toolName: "read", input: { path: outside } });
   assert.equal(blockedRead?.block, true);
   assert.match(blockedRead?.reason ?? "", /^read is limited to the local checkout: /);
@@ -515,6 +494,7 @@ test("runtime guard blocks unsafe calls, rewrites git bash commands, and enforce
   });
 
   await turnStart({ turnIndex: 1 });
+  assert.equal((await toolCall({ toolName: "mcp__fixture__read", input: {} })).block, true);
   assert.deepEqual(await toolCall({ toolName: "read", input: { path: "README.md" } }), {
     block: true,
     reason:

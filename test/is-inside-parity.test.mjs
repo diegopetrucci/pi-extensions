@@ -9,8 +9,12 @@ import { assertSharedHelperImports } from "./support/shared-helper-imports.mjs";
 
 const source = "shared/is-inside/is-inside.ts";
 const consumers = sharedConsumers(source);
+const volume = path.parse(repoRoot).root;
 
 const CORPUS = [
+  [volume, volume, true],
+  [volume, repoRoot, true],
+  [volume, path.join(volume, "nested", "file"), true],
   ["/repo", "/repo", true],
   ["/repo", "/repo/src/index.ts", true],
   ["/repo", "/repo/../outside", false],
@@ -18,6 +22,21 @@ const CORPUS = [
   ["/tmp/foo", "/tmp/foo/bar", true],
   ["/tmp/foo", "/tmp/foo", true],
 ];
+
+if (process.platform === "win32") {
+  CORPUS.push(
+    ["C:\\", "D:\\file", false],
+    ["\\\\host\\share\\", "\\\\host\\share\\file", true],
+    ["\\\\host\\share\\", "\\\\host\\other\\file", false],
+  );
+  test("drive and UNC roots are distinct from their subdirectories", async () => {
+    const { isFilesystemRoot } = await import("../shared/is-inside/is-inside.ts");
+    for (const root of ["C:\\", "\\\\host\\share", "\\\\?\\UNC\\host\\share"]) {
+      assert.equal(isFilesystemRoot(path.resolve(root)), true);
+      assert.equal(isFilesystemRoot(path.resolve(root, "dir")), false);
+    }
+  });
+}
 
 async function loadIsInside(relativePath) {
   const module = await import(pathToFileURL(path.join(repoRoot, relativePath)).href);

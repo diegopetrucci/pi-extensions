@@ -18,6 +18,7 @@
   "files": [
     "index.ts",
     "git-status.ts",
+    "project-trust.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"
@@ -35,6 +36,6 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.19.0 <26 || >=26.15.1"
+    "node": "^24.24.0 || >=26.15.1"
   }
 }

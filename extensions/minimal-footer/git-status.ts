@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 
 export type GitStatusSnapshot = {
   branch?: string;
+  detached?: boolean;
   staged: number;
   unstaged: number;
   untracked: number;
@@ -55,6 +56,8 @@ export type GitFooterCacheOptions = {
 const BRANCH_HEAD_PREFIX = "# branch.head ";
 const BRANCH_AB_PREFIX = "# branch.ab ";
 const STATUS_SEPARATOR = " • ";
+// Node replaces delays above the signed 32-bit limit with 1 ms.
+const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
 export const DEFAULT_REFRESH_INTERVAL_MS = 8_000;
 export const DEFAULT_GIT_TIMEOUT_MS = 1_500;
 export const DEFAULT_GH_TIMEOUT_MS = 3_000;
@@ -97,11 +100,6 @@ function parseBranchAheadBehind(line: string, status: GitStatusSnapshot): void {
   status.behind = Number.parseInt(match[2]!, 10);
 }
 
-function normalizeBranchHead(value: string): string {
-  const branch = value.trim();
-  return branch === "(detached)" ? "detached" : branch;
-}
-
 export function parseGitStatusPorcelainV2(output: string): GitStatusSnapshot {
   const status = createEmptyGitStatus();
 
@@ -110,7 +108,7 @@ export function parseGitStatusPorcelainV2(output: string): GitStatusSnapshot {
     if (!line) continue;
 
     if (line.startsWith(BRANCH_HEAD_PREFIX)) {
-      status.branch = normalizeBranchHead(line.slice(BRANCH_HEAD_PREFIX.length)) || undefined;
+      status.branch = line.slice(BRANCH_HEAD_PREFIX.length).trim() || undefined;
       continue;
     }
 
@@ -132,6 +130,10 @@ export function parseGitStatusPorcelainV2(output: string): GitStatusSnapshot {
     if (line.startsWith("? ")) status.untracked += 1;
   }
 
+  if (status.branch === "(detached)") {
+    status.detached = true;
+    status.branch = "detached";
+  }
   return status;
 }
 
@@ -205,6 +207,7 @@ function gitStatusSnapshotsEqual(
 ): boolean {
   return (
     left?.branch === right?.branch &&
+    left?.detached === right?.detached &&
     left?.staged === right?.staged &&
     left?.unstaged === right?.unstaged &&
     left?.untracked === right?.untracked &&
@@ -260,11 +263,11 @@ export function defaultRunner(
       finish(new Error("aborted"));
     };
 
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      stdout += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
     });
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      stderr += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
     });
     child.on("error", finish);
     child.on("close", (code) => finish({ stdout, stderr, exitCode: code }));
@@ -307,10 +310,10 @@ export class GitFooterCache {
   private intervalHandle: TimerHandle | undefined;
   private readonly inflightControllers = new Set<AbortController>();
   private disposed = false;
+  private refreshVersion = 0;
   private refreshInFlight: Promise<void> | undefined;
   private statusSnapshot: GitStatusSnapshot | undefined;
   private pullRequestSnapshot: PullRequestSnapshot | undefined;
-  private lastSeenBranch: string | undefined;
 
   constructor(options: GitFooterCacheOptions) {
     this.cwd = options.cwd;
@@ -322,9 +325,12 @@ export class GitFooterCache {
     this.ghTimeoutMs = options.ghTimeoutMs ?? DEFAULT_GH_TIMEOUT_MS;
     this.onChange = options.onChange;
 
-    this.intervalHandle = this.clock.setInterval(() => {
-      void this.refresh();
-    }, this.refreshIntervalMs);
+    this.intervalHandle = this.clock.setInterval(
+      () => {
+        void this.refresh();
+      },
+      Math.min(this.refreshIntervalMs, MAX_NODE_TIMER_DELAY_MS),
+    );
     void this.refresh();
   }
 
@@ -336,38 +342,50 @@ export class GitFooterCache {
     return this.pullRequestSnapshot;
   }
 
+  private cancelRefresh(): void {
+    // A runner can still return a result after cancellation and a new trust grant.
+    this.refreshVersion += 1;
+    this.refreshInFlight = undefined;
+    for (const controller of this.inflightControllers) controller.abort();
+    this.inflightControllers.clear();
+  }
+
+  private checkRefreshAllowed(version: number): boolean {
+    if (this.disposed || version !== this.refreshVersion) return false;
+    if (this.canRun()) return true;
+
+    this.cancelRefresh();
+    const previousStatusSnapshot = this.statusSnapshot;
+    const previousPullRequestSnapshot = this.pullRequestSnapshot;
+    this.statusSnapshot = undefined;
+    this.pullRequestSnapshot = undefined;
+    this.emitChangeIfSnapshotsChanged(previousStatusSnapshot, previousPullRequestSnapshot);
+    return false;
+  }
+
   refresh(): Promise<void> {
-    if (this.disposed) return Promise.resolve();
-    if (!this.canRun()) {
-      const previousStatusSnapshot = this.statusSnapshot;
-      const previousPullRequestSnapshot = this.pullRequestSnapshot;
-      this.statusSnapshot = undefined;
-      this.pullRequestSnapshot = undefined;
-      this.lastSeenBranch = undefined;
-      this.emitChangeIfSnapshotsChanged(previousStatusSnapshot, previousPullRequestSnapshot);
-      return Promise.resolve();
-    }
+    const version = this.refreshVersion;
+    if (!this.checkRefreshAllowed(version)) return Promise.resolve();
     if (this.refreshInFlight) return this.refreshInFlight;
-    const run = this.runRefresh()
+    const run = this.runRefresh(version)
       .finally(() => {
-        this.refreshInFlight = undefined;
+        if (version === this.refreshVersion) this.refreshInFlight = undefined;
       })
       .catch(() => undefined);
     this.refreshInFlight = run;
     return run;
   }
 
-  private async runRefresh(): Promise<void> {
+  private async runRefresh(version: number): Promise<void> {
     const previousStatusSnapshot = this.statusSnapshot;
     const previousPullRequestSnapshot = this.pullRequestSnapshot;
 
     const result = await this.fetchGitStatus();
-    if (this.disposed) return;
+    if (!this.checkRefreshAllowed(version)) return;
     if (result.kind === "transient") return;
     if (result.kind === "not-a-repo" || result.kind === "unavailable") {
       this.statusSnapshot = undefined;
       this.pullRequestSnapshot = undefined;
-      this.lastSeenBranch = undefined;
       this.emitChangeIfSnapshotsChanged(previousStatusSnapshot, previousPullRequestSnapshot);
       return;
     }
@@ -375,21 +393,20 @@ export class GitFooterCache {
     const status = result.status;
     this.statusSnapshot = status;
 
-    const branch = typeof status.branch === "string" ? status.branch : undefined;
-    const isValidBranch = !!branch && branch !== "detached";
-    const branchChanged = branch !== this.lastSeenBranch;
+    const branch = status.detached ? undefined : status.branch;
+    const branchChanged =
+      branch !== previousStatusSnapshot?.branch || !!previousStatusSnapshot?.detached;
 
     if (branchChanged) this.pullRequestSnapshot = undefined;
-    this.lastSeenBranch = branch;
 
-    if (!isValidBranch) {
+    if (!branch) {
       this.pullRequestSnapshot = undefined;
       this.emitChangeIfSnapshotsChanged(previousStatusSnapshot, previousPullRequestSnapshot);
       return;
     }
 
     const pr = await this.fetchPullRequest();
-    if (this.disposed) return;
+    if (!this.checkRefreshAllowed(version)) return;
     if (pr.kind === "ok") this.pullRequestSnapshot = pr.pullRequest;
     else if (pr.kind === "not-found" || pr.kind === "unavailable")
       this.pullRequestSnapshot = undefined;
@@ -447,7 +464,10 @@ export class GitFooterCache {
     if (this.disposed) return { kind: "transient" };
     const controller = new AbortController();
     this.inflightControllers.add(controller);
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const timeoutId = setTimeout(
+      () => controller.abort(),
+      Math.min(timeoutMs, MAX_NODE_TIMER_DELAY_MS),
+    );
     try {
       const result = await this.runner(command, args, {
         cwd: this.cwd(),
@@ -469,7 +489,6 @@ export class GitFooterCache {
       this.clock.clearInterval(this.intervalHandle);
       this.intervalHandle = undefined;
     }
-    for (const controller of this.inflightControllers) controller.abort();
-    this.inflightControllers.clear();
+    this.cancelRefresh();
   }
 }

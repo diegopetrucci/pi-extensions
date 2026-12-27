@@ -19,6 +19,7 @@
   "files": [
     "index.ts",
     "pi-tool-paths.ts",
+    "timer-limits.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"
@@ -36,6 +37,6 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.19.0 <26 || >=26.15.1"
+    "node": "^24.24.0 || >=26.15.1"
   }
 }

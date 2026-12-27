@@ -6,7 +6,9 @@ function formatScopeLabel(comment: DiffReviewComment): string {
       return "branch diff";
     case "commits":
       return comment.commitKind === "working-tree"
-        ? "working tree changes"
+        ? comment.beforeRefresh === true
+          ? "working tree changes before refresh, location may be outdated"
+          : "working tree changes"
         : comment.commitShort
           ? `commit ${comment.commitShort}`
           : "commit";
@@ -46,6 +48,7 @@ export function composeReviewPrompt(files: ReviewFile[], payload: ReviewSubmitPa
   lines.push("");
 
   const overallComment = payload.overallComment.trim();
+  if (!overallComment && !comments.length) return "";
   if (overallComment.length > 0) {
     lines.push(overallComment);
     lines.push("");

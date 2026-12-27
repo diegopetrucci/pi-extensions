@@ -1,15 +1,16 @@
+import { BUILTIN_TOOL_NAMES } from "./builtin-tools.ts";
 import type { ExtensionContext, SessionEntry, ToolInfo } from "@earendil-works/pi-coding-agent";
-import { computeMedian, pairToolCalls } from "./tool-pairing.ts";
+import { computeMedian, pairToolCalls, toolCallName } from "./tool-pairing.ts";
 import { getMcpToolKind } from "./mcp-tools.ts";
+import { estimateCharacterTokens } from "./token-estimate.ts";
+import { branchIds } from "./session-branch.ts";
 
 // Cache-miss detection ported from pi-coding-agent@0.80.6 core/cache-stats.
 const NOISE_FLOOR_TOKENS = 1024;
 // The upstream provider prompt-cache TTL is ~5 minutes; large idle gaps between turns tend
 // to cause cache misses because entries expire. Detection reports idleMs but does not gate on the TTL.
 
-const BUILT_IN_TOOL_NAMES = new Set(["bash", "read", "edit", "write", "grep", "find", "ls"]);
-/** Approximate characters per token used for tool-payload size estimates. */
-const CHARS_PER_TOKEN = 4;
+const BUILT_IN_TOOL_NAMES = new Set<string>(BUILTIN_TOOL_NAMES);
 type TokensAnalysisSessionManager = Pick<
   ExtensionContext["sessionManager"],
   "getEntries" | "getHeader" | "getLeafId" | "getSessionName"
@@ -114,7 +115,8 @@ export type UsageTimelineTurn = {
   turnIndex: number;
   entryId: string;
   timestamp: string;
-  activeBranch: boolean;
+  /** Unknown when the caller supplied no active leaf. */
+  activeBranch: boolean | undefined;
   provider?: string;
   modelId?: string;
   stopReason?: string;
@@ -198,14 +200,12 @@ type CacheMissAnalysisState = {
   previous?: CacheMissPrev;
   assistantTurnIndex: number;
   events: CacheMissEvent[];
-  totalMissedTokens: number;
-  totalMissedCost: number;
 };
 
 type CacheMissAnalyzer = {
   reset(): void;
-  record(message: CacheMissMessage, timestamp: string): void;
-  recordCacheWarm(message: CacheMissMessage, timestamp: string): void;
+  record(message: CacheMissMessage, timestamp: string, usage: UsageTotals): void;
+  recordCacheWarm(message: CacheMissMessage, timestamp: string, usage: UsageTotals): void;
   summarize(): CacheMisses;
 };
 
@@ -225,9 +225,9 @@ export type SessionUsageAnalysis = {
     sessionId?: string;
     sessionName?: string;
     startedAt?: string;
-    /** Whole-session entry count (all branches); spend totals cover the active branch only. */
+    /** Whole-session entry count across all branches. */
     entryCount: number;
-    /** Entries on the analyzed active branch. */
+    /** Entries in the analyzed scope. */
     branchEntryCount: number;
     leafCount: number;
     activeLeafId?: string | null;
@@ -327,7 +327,7 @@ export function analyzeSessionEntries(
   }
 
   const leafCount = allEntries.filter((entry) => !childCounts.has(entry.id)).length;
-  const activeBranchIds = collectActiveBranchIds(activeLeafId, byId);
+  const activeBranchIds = branchIds(activeLeafId, byId);
   // Spend and cache-miss baselines are scoped to the active branch only; sibling branches are
   // counted in session metadata but never contribute. An explicit null leaf (navigated to the
   // root) is an empty branch; an unknown leaf id fails closed (nothing analyzed) rather than
@@ -349,7 +349,7 @@ export function analyzeSessionEntries(
     (entry) => entry.type === "message" && entry.message.role === "assistant",
   ).length;
   const toolCatalogByName = new Map(toolCatalog.map((tool) => [tool.name, tool]));
-  const primaryTotals = createUsageTotals();
+
   const primaryAssistantUsage = createUsageTotals();
   const primaryCacheWarmUsage = createUsageTotals();
   const primarySummaryUsage = createUsageTotals();
@@ -360,19 +360,34 @@ export function analyzeSessionEntries(
   const primaryCoverage: UsageCoverage = { assistantMessages: 0, withUsage: 0, withoutUsage: 0 };
   const modelUsage = new Map<string, ModelUsage>();
   const toolUsage = new Map<string, ToolUsage>();
-  const toolSourceUsage = new Map<
-    string,
-    { source: ToolSourceEstimate; callCount: number; approxTokens: number; tools: Set<string> }
-  >();
   const timeline: MutableTurn[] = [];
   let currentTurn: MutableTurn | undefined;
   let totalToolResults = 0;
   let totalToolErrors = 0;
-  let mcpProxyCalls = 0;
-  let mcpDirectCalls = 0;
 
   // Cache-miss detection is kept separate so the session aggregation below only coordinates it.
   const cacheMissAnalyzer = createCacheMissAnalyzer(priceSource);
+
+  function getToolUsage(toolName: string): ToolUsage {
+    const existing = toolUsage.get(toolName);
+    if (existing) {
+      return existing;
+    }
+    const source = estimateToolSource(toolName, toolCatalogByName.get(toolName));
+    const tool: ToolUsage = {
+      toolName,
+      callCount: 0,
+      resultCount: 0,
+      errorCount: 0,
+      approxTokens: 0,
+      nestedUsage: createUsageTotals(),
+      nestedUsageResultCount: 0,
+      mcp: source.kind === "mcp-proxy" || source.kind === "mcp-direct",
+      source,
+    };
+    toolUsage.set(toolName, tool);
+    return tool;
+  }
 
   for (const entry of entries) {
     // Cache-miss detection: compaction and branch_summary legitimately change context — clear prev.
@@ -384,7 +399,6 @@ export function analyzeSessionEntries(
       // Summary generation is provider spend but not an assistant turn.
       const usage = normalizeUsage((entry as { usage?: unknown }).usage);
       if (usage) {
-        addUsage(primaryTotals, usage, { turns: 0, assistantMessages: 0 });
         addUsage(primarySummaryUsage, usage, { turns: 0, assistantMessages: 0 });
       }
       continue;
@@ -398,7 +412,7 @@ export function analyzeSessionEntries(
         // Usage entries represent provider spend but not an assistant turn.
         // Include their tokens/cost in primary totals and model attribution while
         // keeping turn/message counts tied to assistant messages.
-        addUsage(primaryTotals, usage, { turns: 0, assistantMessages: 0 });
+
         if (isCacheWarm) {
           addUsage(primaryCacheWarmUsage, usage, { turns: 0, assistantMessages: 0 });
           primaryCacheWarmRequestCount += 1;
@@ -417,14 +431,11 @@ export function analyzeSessionEntries(
           });
         }
       }
-      if (isCacheWarm) {
+      if (isCacheWarm && usage) {
         // Pi's native warmer is the previous provider request for cache-miss
         // purposes. It must replace the prior assistant baseline without advancing
         // the assistant turn index. Other kinds do not touch the cache baseline.
-        cacheMissAnalyzer.recordCacheWarm(
-          { usage: entry.usage, provider: entry.provider, model: entry.model },
-          entry.timestamp,
-        );
+        cacheMissAnalyzer.recordCacheWarm(entry, entry.timestamp, usage);
       }
       continue;
     }
@@ -440,27 +451,27 @@ export function analyzeSessionEntries(
       primaryCoverage.assistantMessages += 1;
       if (usage) {
         primaryCoverage.withUsage += 1;
-        addUsage(primaryTotals, usage, { turns: 1, assistantMessages: 1 });
+
         addUsage(primaryAssistantUsage, usage, { turns: 1, assistantMessages: 1 });
       } else {
         primaryCoverage.withoutUsage += 1;
-        primaryTotals.turns += 1;
-        primaryTotals.assistantMessages += 1;
+
         primaryAssistantUsage.turns += 1;
         primaryAssistantUsage.assistantMessages += 1;
       }
 
       // Cache-miss detection is primary-session-only.
-      cacheMissAnalyzer.record(message, entry.timestamp);
+      cacheMissAnalyzer.record(message, entry.timestamp, turnUsage);
 
-      const activeBranch = true;
+      const servedModel = assistantModelId(message);
+      const activeBranch = scope === "active-branch" ? true : undefined;
       const turn: MutableTurn = {
         turnIndex: timeline.length + 1,
         entryId: entry.id,
         timestamp: entry.timestamp,
         activeBranch,
         provider: typeof message.provider === "string" ? message.provider : undefined,
-        modelId: assistantModelId(message),
+        modelId: servedModel,
         stopReason: typeof message.stopReason === "string" ? message.stopReason : undefined,
         usageReported: usage != null,
         usage: turnUsage,
@@ -471,11 +482,10 @@ export function analyzeSessionEntries(
       timeline.push(turn);
       currentTurn = turn;
 
-      const attributedModelId = assistantModelId(message);
-      if (attributedModelId !== undefined) {
+      if (servedModel !== undefined) {
         addModelUsage(modelUsage, {
-          provider: typeof message.provider === "string" ? message.provider : undefined,
-          modelId: attributedModelId,
+          provider: turn.provider,
+          modelId: servedModel,
           source: "primary",
           usage: usage ?? createUsageTotals(),
           countAsTurn: 1,
@@ -485,48 +495,16 @@ export function analyzeSessionEntries(
 
       if (Array.isArray(message.content)) {
         for (const block of message.content) {
-          if (block?.type !== "toolCall" || typeof block.name !== "string") {
-            continue;
-          }
-
-          const source = estimateToolSource(block.name, toolCatalogByName.get(block.name));
-          const existing = toolUsage.get(block.name) ?? {
-            toolName: block.name,
-            callCount: 0,
-            resultCount: 0,
-            errorCount: 0,
-            approxTokens: 0,
-            nestedUsage: createUsageTotals(),
-            nestedUsageResultCount: 0,
-            mcp: source.kind === "mcp-proxy" || source.kind === "mcp-direct",
-            source,
-          };
-          existing.callCount += 1;
-          const argApproxTokens = Math.ceil(safeArgChars(block.arguments) / CHARS_PER_TOKEN);
-          existing.approxTokens += argApproxTokens;
-          toolUsage.set(block.name, existing);
-
-          const sourceBucket = toolSourceUsage.get(source.key) ?? {
-            source,
-            callCount: 0,
-            approxTokens: 0,
-            tools: new Set<string>(),
-          };
-          sourceBucket.callCount += 1;
-          sourceBucket.approxTokens += argApproxTokens;
-          sourceBucket.tools.add(block.name);
-          toolSourceUsage.set(source.key, sourceBucket);
+          if (block?.type !== "toolCall") continue;
+          const name = toolCallName(block);
+          if (name === undefined) continue;
+          const tool = getToolUsage(name);
+          tool.callCount += 1;
+          tool.approxTokens += estimateCharacterTokens(safeArgChars(block.arguments));
 
           turn.toolCalls.total += 1;
-          turn.toolCallCounts.set(block.name, (turn.toolCallCounts.get(block.name) ?? 0) + 1);
-          if (source.kind === "mcp-proxy" || source.kind === "mcp-direct") {
-            turn.toolCalls.mcp += 1;
-            if (source.kind === "mcp-proxy") {
-              mcpProxyCalls += 1;
-            } else {
-              mcpDirectCalls += 1;
-            }
-          }
+          turn.toolCallCounts.set(name, (turn.toolCallCounts.get(name) ?? 0) + 1);
+          if (tool.mcp) turn.toolCalls.mcp += 1;
         }
       }
       continue;
@@ -548,29 +526,12 @@ export function analyzeSessionEntries(
     }
 
     if (typeof message.toolName === "string") {
-      const source = estimateToolSource(message.toolName, toolCatalogByName.get(message.toolName));
-      const existing = toolUsage.get(message.toolName) ?? {
-        toolName: message.toolName,
-        callCount: 0,
-        resultCount: 0,
-        errorCount: 0,
-        approxTokens: 0,
-        nestedUsage: createUsageTotals(),
-        nestedUsageResultCount: 0,
-        mcp: source.kind === "mcp-proxy" || source.kind === "mcp-direct",
-        source,
-      };
-      existing.resultCount += 1;
+      const tool = getToolUsage(message.toolName);
+      tool.resultCount += 1;
       if (message.isError) {
-        existing.errorCount += 1;
+        tool.errorCount += 1;
       }
-      const resultApproxTokens = Math.ceil(resultContentChars(message.content) / CHARS_PER_TOKEN);
-      existing.approxTokens += resultApproxTokens;
-      toolUsage.set(message.toolName, existing);
-      const resultSourceBucket = toolSourceUsage.get(source.key);
-      if (resultSourceBucket) {
-        resultSourceBucket.approxTokens += resultApproxTokens;
-      }
+      tool.approxTokens += estimateCharacterTokens(resultContentChars(message.content));
     }
 
     // Pi-standard ToolResultMessage.usage is the source of truth for tool spend.
@@ -596,6 +557,9 @@ export function analyzeSessionEntries(
     },
   }));
 
+  const primaryTotals = cloneUsageTotals(primaryAssistantUsage);
+  for (const bucket of [primaryCacheWarmUsage, primarySummaryUsage, primaryOtherUsage])
+    addUsage(primaryTotals, bucket);
   const combinedTotals = cloneUsageTotals(primaryTotals);
   // Native Pi records are the source of truth.
   addUsage(combinedTotals, toolResultTotals);
@@ -624,6 +588,19 @@ export function analyzeSessionEntries(
     toolEntry.observedLatency = { medianMs, maxMs, pairedCount: latencies.length };
   }
 
+  const byTool = [...toolUsage.values()].sort(
+    (left, right) =>
+      right.approxTokens - left.approxTokens ||
+      right.callCount - left.callCount ||
+      right.resultCount - left.resultCount ||
+      left.toolName.localeCompare(right.toolName),
+  );
+
+  const bySource = groupToolsBySource(byTool);
+  const callsFor = (kind: ToolSourceEstimate["kind"]) =>
+    bySource.find((group) => group.source.kind === kind)?.callCount ?? 0;
+  const mcpProxyCalls = callsFor("mcp-proxy");
+  const mcpDirectCalls = callsFor("mcp-direct");
   return {
     cacheMisses: cacheMissAnalyzer.summarize(),
     session: {
@@ -662,42 +639,20 @@ export function analyzeSessionEntries(
     },
     tools: {
       precision: "estimated",
-      totalCalls: [...toolUsage.values()].reduce((sum, tool) => sum + tool.callCount, 0),
+      totalCalls: byTool.reduce((sum, tool) => sum + tool.callCount, 0),
       totalResults: totalToolResults,
       totalErrors: totalToolErrors,
       mcpCalls: mcpProxyCalls + mcpDirectCalls,
       mcpProxyCalls,
       mcpDirectCalls,
-      byTool: [...toolUsage.values()].sort(
-        (left, right) =>
-          right.approxTokens - left.approxTokens ||
-          right.callCount - left.callCount ||
-          right.resultCount - left.resultCount ||
-          left.toolName.localeCompare(right.toolName),
-      ),
-      mcpApproxTokens: [...toolUsage.values()].reduce(
-        (sum, tool) => (tool.mcp ? sum + tool.approxTokens : sum),
-        0,
-      ),
-      totalToolApproxTokens: [...toolUsage.values()].reduce(
-        (sum, tool) => sum + tool.approxTokens,
-        0,
-      ),
-      bySource: [...toolSourceUsage.values()]
-        .map((bucket) => ({
-          source: bucket.source,
-          callCount: bucket.callCount,
-          approxTokens: bucket.approxTokens,
-          tools: [...bucket.tools].sort((left, right) => left.localeCompare(right)),
-        }))
-        .sort(
-          (left, right) =>
-            right.callCount - left.callCount || left.source.label.localeCompare(right.source.label),
-        ),
+      byTool,
+      mcpApproxTokens: byTool.reduce((sum, tool) => (tool.mcp ? sum + tool.approxTokens : sum), 0),
+      totalToolApproxTokens: byTool.reduce((sum, tool) => sum + tool.approxTokens, 0),
+      bySource,
     },
     caveats: [
       "Primary token and cost totals use provider-reported assistant usage plus session usage entries (cache_warm and other kinds) and compaction/branch-summary spend; usage entries are not assistant messages or turns.",
-      "Totals use only Pi-native records on the active branch (assistant usage, usage entries, compaction/branch-summary usage, ToolResultMessage.usage). Sibling branches are excluded. Tokens are input + output + cacheRead + cacheWrite; assistant spend is grouped by responseModel ?? model.",
+      "Totals use Pi-native records in the analyzed scope (assistant usage, usage entries, compaction/branch-summary usage, ToolResultMessage.usage). Tokens are input + output + cacheRead + cacheWrite. Assistant spend is grouped by responseModel ?? model.",
       "Tool, MCP, and source attribution are estimates derived from tool names and the current tool catalog.",
       "Tool I/O token counts are estimated from payload size (~4 chars/token), are not provider-reported, and reflect model-visible tool arguments and result content rather than turn-level token attribution.",
       "Nested spend (LLM calls made inside tools) appears only where Pi attached usage to the tool result; it is shown per tool and is not attributed to individual agents.",
@@ -709,82 +664,55 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
   const state: CacheMissAnalysisState = {
     assistantTurnIndex: 0,
     events: [],
-    totalMissedTokens: 0,
-    totalMissedCost: 0,
   };
 
-  const updatePreviousFromUsage = (
-    message: CacheMissMessage,
-    timestamp: string,
-    reportedCache: boolean,
-  ): void => {
-    const rawMsgUsage = isRecord(message.usage) ? message.usage : undefined;
-    const cmInput = numberFromUnknown(rawMsgUsage?.input ?? rawMsgUsage?.inputTokens) ?? 0;
-    const cmCacheRead =
-      numberFromUnknown(
-        rawMsgUsage?.cacheRead ??
-          rawMsgUsage?.cacheReadTokens ??
-          rawMsgUsage?.cache_read_input_tokens ??
-          rawMsgUsage?.cacheReadInputTokens,
-      ) ?? 0;
-    const cmCacheWrite =
-      numberFromUnknown(
-        rawMsgUsage?.cacheWrite ??
-          rawMsgUsage?.cacheWriteTokens ??
-          rawMsgUsage?.cache_creation_input_tokens ??
-          rawMsgUsage?.cacheWriteInputTokens,
-      ) ?? 0;
-    const cmPromptTokens = cmInput + cmCacheRead + cmCacheWrite;
-    if (cmPromptTokens <= 0) return;
-
-    const cmProvider = typeof message.provider === "string" ? message.provider : "";
-    const cmModel = typeof message.model === "string" ? message.model : "";
-    const cmTimestampMs = Date.parse(timestamp);
-    state.previous = {
-      promptTokens: cmPromptTokens,
-      timestamp: Number.isFinite(cmTimestampMs) ? cmTimestampMs : 0,
-      modelKey: `${cmProvider}/${cmModel}`,
-      reportedCache: reportedCache || cmCacheRead + cmCacheWrite > 0,
+  function requestSnapshot(message: CacheMissMessage, timestamp: string, usage: UsageTotals) {
+    const provider = typeof message.provider === "string" ? message.provider : "";
+    // Cache continuity and the pricing catalog use the requested route.
+    const requestedModel = typeof message.model === "string" ? message.model : "";
+    const ms = Date.parse(timestamp);
+    return {
+      provider,
+      model: requestedModel,
+      modelKey: JSON.stringify([provider, requestedModel]),
+      timestamp: Number.isFinite(ms) ? ms : 0,
+      promptTokens: usage.inputTokens + cacheTokenCount(usage),
     };
-  };
+  }
+
+  function remember(request: ReturnType<typeof requestSnapshot>, reportedCache: boolean) {
+    if (request.promptTokens > 0) state.previous = { ...request, reportedCache };
+  }
 
   return {
     reset() {
       // Compaction and branch_summary legitimately change context, so clear the previous baseline.
       state.previous = undefined;
     },
-    record(message, timestamp) {
+    record(message, timestamp, usage) {
       // Cache-miss detection is ported from pi-coding-agent@0.80.6 core/cache-stats.
       // Raw per-message cost breakdown is read directly here; normalizeUsage collapses
       // cost to a single total and is NOT sufficient for the per-component rate math.
       const rawMsgUsage = isRecord(message.usage) ? message.usage : undefined;
-      const cmInput = numberFromUnknown(rawMsgUsage?.input ?? rawMsgUsage?.inputTokens) ?? 0;
-      const cmCacheRead =
-        numberFromUnknown(
-          rawMsgUsage?.cacheRead ??
-            rawMsgUsage?.cacheReadTokens ??
-            rawMsgUsage?.cache_read_input_tokens ??
-            rawMsgUsage?.cacheReadInputTokens,
-        ) ?? 0;
-      const cmCacheWrite =
-        numberFromUnknown(
-          rawMsgUsage?.cacheWrite ??
-            rawMsgUsage?.cacheWriteTokens ??
-            rawMsgUsage?.cache_creation_input_tokens ??
-            rawMsgUsage?.cacheWriteInputTokens,
-        ) ?? 0;
-      const cmPromptTokens = cmInput + cmCacheRead + cmCacheWrite;
+      const {
+        inputTokens: cmInput,
+        cacheReadTokens: cmCacheRead,
+        cacheWriteTokens: cmCacheWrite,
+      } = usage;
+      const request = requestSnapshot(message, timestamp, usage);
+      const {
+        provider: cmProvider,
+        model: cmModel,
+        modelKey: cmModelKey,
+        timestamp: cmTimestamp,
+        promptTokens: cmPromptTokens,
+      } = request;
 
       const rawCost = isRecord(rawMsgUsage?.cost) ? rawMsgUsage.cost : undefined;
       const cmCostInput = numberFromUnknown(rawCost?.input) ?? 0;
       const cmCostCacheWrite = numberFromUnknown(rawCost?.cacheWrite) ?? 0;
       const cmCostCacheRead = numberFromUnknown(rawCost?.cacheRead) ?? 0;
 
-      const cmProvider = typeof message.provider === "string" ? message.provider : "";
-      const cmModel = typeof message.model === "string" ? message.model : "";
-      const cmModelKey = `${cmProvider}/${cmModel}`;
-      const cmTimestampMs = Date.parse(timestamp);
-      const cmTimestamp = Number.isFinite(cmTimestampMs) ? cmTimestampMs : 0;
       const previous = state.previous;
 
       // Evaluate miss: skip when no prev, zero promptTokens, or no cache activity ever seen.
@@ -811,28 +739,26 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
             missedTokens,
             missedCost,
           });
-          state.totalMissedTokens += missedTokens;
-          state.totalMissedCost += missedCost;
         }
       }
 
       // Update prev for next iteration (only when promptTokens > 0).
-      updatePreviousFromUsage(message, timestamp, previous?.reportedCache ?? false);
+      remember(request, !!previous?.reportedCache || cmCacheRead + cmCacheWrite > 0);
       state.assistantTurnIndex += 1;
     },
-    recordCacheWarm(message, timestamp) {
+    recordCacheWarm(message, timestamp, usage) {
       // Pi's cache warmer appends a usage entry for a provider request that is
       // newer than the last assistant message. It is a new cache baseline, not
       // an assistant turn and therefore does not advance assistantTurnIndex.
-      updatePreviousFromUsage(message, timestamp, true);
+      remember(requestSnapshot(message, timestamp, usage), true);
     },
     summarize() {
       const worstMisses = [...state.events]
         .sort((a, b) => b.missedTokens - a.missedTokens)
         .slice(0, 10);
       return {
-        missedTokens: state.totalMissedTokens,
-        missedCost: state.totalMissedCost,
+        missedTokens: state.events.reduce((sum, event) => sum + event.missedTokens, 0),
+        missedCost: state.events.reduce((sum, event) => sum + event.missedCost, 0),
         missCount: state.events.length,
         worst: worstMisses,
       };
@@ -884,40 +810,37 @@ function normalizeUsage(value: unknown): UsageTotals | undefined {
     return undefined;
   }
 
-  const inputTokens = numberFromUnknown(value.input ?? value.inputTokens) ?? 0;
-  const outputTokens = numberFromUnknown(value.output ?? value.outputTokens) ?? 0;
+  // Check presence while selecting the first non-null alias. Explicit zeroes count.
+  let hasAnyUsageField = false;
+  const read = (...names: string[]): unknown => {
+    for (const name of names) {
+      if (!(name in value)) continue;
+      hasAnyUsageField = true;
+      if (value[name] != null) return value[name];
+    }
+    return undefined;
+  };
+
+  const inputTokens = numberFromUnknown(read("input", "inputTokens")) ?? 0;
+  const outputTokens = numberFromUnknown(read("output", "outputTokens")) ?? 0;
   const cacheReadTokens =
     numberFromUnknown(
-      value.cacheRead ??
-        value.cacheReadTokens ??
-        value.cache_read_input_tokens ??
-        value.cacheReadInputTokens,
+      read("cacheRead", "cacheReadTokens", "cache_read_input_tokens", "cacheReadInputTokens"),
     ) ?? 0;
   const cacheWriteTokens =
     numberFromUnknown(
-      value.cacheWrite ??
-        value.cacheWriteTokens ??
-        value.cache_creation_input_tokens ??
-        value.cacheWriteInputTokens,
+      read(
+        "cacheWrite",
+        "cacheWriteTokens",
+        "cache_creation_input_tokens",
+        "cacheWriteInputTokens",
+      ),
     ) ?? 0;
-  const costUsd = costFromUnknown(value.cost) ?? numberFromUnknown(value.costUsd) ?? 0;
+  const costUsd = costFromUnknown(read("cost")) ?? numberFromUnknown(read("costUsd")) ?? 0;
+  if (!hasAnyUsageField) return undefined;
+
   const turns = numberFromUnknown(value.turns) ?? 0;
   const assistantMessages = numberFromUnknown(value.assistantMessages) ?? turns;
-  const hasAnyUsageField =
-    "input" in value ||
-    "inputTokens" in value ||
-    "output" in value ||
-    "outputTokens" in value ||
-    "cacheRead" in value ||
-    "cacheReadTokens" in value ||
-    "cacheWrite" in value ||
-    "cacheWriteTokens" in value ||
-    "cache_read_input_tokens" in value ||
-    "cache_creation_input_tokens" in value ||
-    "cost" in value;
-  if (!hasAnyUsageField) {
-    return undefined;
-  }
 
   return {
     inputTokens,
@@ -962,23 +885,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function collectActiveBranchIds(
-  activeLeafId: string | null | undefined,
-  byId: Map<string, SessionEntry>,
-): Set<string> {
-  const branch = new Set<string>();
-  if (!activeLeafId) {
-    return branch;
-  }
-  let currentId: string | null | undefined = activeLeafId;
-  while (currentId) {
-    if (branch.has(currentId)) {
-      break;
+// A result can precede its call or be the only event for a tool on the active branch.
+function groupToolsBySource(tools: readonly ToolUsage[]): ToolSourceUsage[] {
+  const groups = new Map<string, ToolSourceUsage>();
+  for (const tool of tools) {
+    let group = groups.get(tool.source.key);
+    if (!group) {
+      group = { source: tool.source, callCount: 0, approxTokens: 0, tools: [] };
+      groups.set(tool.source.key, group);
     }
-    branch.add(currentId);
-    currentId = byId.get(currentId)?.parentId;
+    group.callCount += tool.callCount;
+    group.approxTokens += tool.approxTokens;
+    group.tools.push(tool.toolName);
   }
-  return branch;
+  for (const group of groups.values()) {
+    group.tools.sort((left, right) => left.localeCompare(right));
+  }
+  return [...groups.values()].sort(
+    (left, right) =>
+      right.callCount - left.callCount || left.source.label.localeCompare(right.source.label),
+  );
 }
 
 function estimateToolSource(toolName: string, catalogEntry?: ToolCatalogEntry): ToolSourceEstimate {
@@ -1011,7 +937,7 @@ function addModelUsage(
     countAsAssistantMessage: number;
   },
 ): void {
-  const key = `${input.source}:${input.provider ? `${input.provider}/` : ""}${input.modelId}`;
+  const key = JSON.stringify([input.source, input.provider, input.modelId]);
   const existing = store.get(key) ?? {
     key: input.provider ? `${input.provider}/${input.modelId}` : input.modelId,
     provider: input.provider,
@@ -1037,7 +963,7 @@ function addUsageKindBucket(
   const provider = typeof entry.provider === "string" ? entry.provider : undefined;
   const modelId = typeof entry.model === "string" && entry.model ? entry.model : undefined;
   const label = note ? `${kind}: ${note}` : kind;
-  const key = `${label}|${provider ?? ""}/${modelId ?? ""}`;
+  const key = JSON.stringify([kind, note, provider, modelId]);
   const bucket = store.get(key) ?? {
     key,
     kind,
@@ -1120,3 +1046,7 @@ export { addUsage };
  * Exported for use by sibling modules.
  */
 export { normalizeUsage };
+
+export function cacheTokenCount(usage: UsageTotals): number {
+  return usage.cacheReadTokens + usage.cacheWriteTokens;
+}

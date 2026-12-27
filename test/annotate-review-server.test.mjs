@@ -41,6 +41,7 @@ async function transpileModule(sourceName, outputName) {
 
 await mkdir(compiledExtensionDir, { recursive: true });
 await writeFile(path.join(compiledExtensionDir, "package.json"), '{"type":"module"}\n');
+await transpileModule("inline-script.ts", "inline-script.js");
 await transpileModule("ui.ts", "ui.js");
 await transpileModule("review-server.ts", "review-server.js");
 await cp(path.join(sourceExtensionDir, "web"), path.join(compiledExtensionDir, "web"), {
@@ -102,6 +103,8 @@ async function createPackageLayout(name) {
   return {
     layoutRoot,
     extensionDir,
+    tailwindPackagePath,
+    monacoPackagePath,
     tailwindPath,
     monacoVsDirectory,
     monacoLoaderPath,
@@ -324,4 +327,42 @@ test("review UI server uses a tokenized loopback origin, serves the Monaco graph
   server.dispose();
   server.dispose();
   await assert.rejects(rawRequest(server.url));
+});
+
+test("annotation asset gates accept declared versions and enforce their boundaries", async () => {
+  const layout = await createPackageLayout("version-boundaries");
+  const manifest = async (dir) =>
+    JSON.parse(await readFile(path.join(dir, "package.json"), "utf8"));
+  const root = await manifest(repoRoot);
+  const git = await manifest(sourceExtensionDir);
+  const last = await manifest(path.join(repoRoot, "extensions/annotate-last-message"));
+  for (const name of ["glimpseui", "monaco-editor", "@tailwindcss/browser"])
+    assert.equal(git.dependencies[name], root.dependencies[name]);
+  assert.equal(last.dependencies.glimpseui, git.dependencies.glimpseui);
+  const tailwind = git.dependencies["@tailwindcss/browser"];
+  assert.equal(tailwind, "^4.3.2");
+  for (const [version, valid] of [
+    [tailwind.slice(1), true],
+    ["4.4.0", true],
+    ["4.3.1", false],
+    ["5.0.0", false],
+  ]) {
+    await writeFile(
+      layout.tailwindPackagePath,
+      JSON.stringify({ name: "@tailwindcss/browser", version }),
+    );
+    const resolve = () => resolveReviewUiAssetPaths(layout.extensionDir);
+    if (valid) assert.doesNotThrow(resolve);
+    else assert.throws(resolve, /Incompatible packaged @tailwindcss/);
+  }
+  await writeFile(
+    layout.tailwindPackagePath,
+    JSON.stringify({ name: "@tailwindcss/browser", version: tailwind.slice(1) }),
+  );
+  for (const version of [git.dependencies["monaco-editor"], "0.52.3"]) {
+    await writeFile(layout.monacoPackagePath, JSON.stringify({ name: "monaco-editor", version }));
+    const resolve = () => resolveReviewUiAssetPaths(layout.extensionDir);
+    if (version === "0.52.3") assert.throws(resolve, /Incompatible packaged monaco-editor/);
+    else assert.doesNotThrow(resolve);
+  }
 });

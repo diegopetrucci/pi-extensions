@@ -9,8 +9,10 @@ import type {
   ReviewFileComparison,
   ReviewFileContents,
   ReviewFileKind,
+  ReviewWindowData,
   ReviewScope,
 } from "./types.js";
+import { currentBranchName } from "./git-references.ts";
 
 interface ChangedPath {
   status: ChangeStatus;
@@ -32,23 +34,17 @@ interface WorkingTreeStatusInfo {
 
 const GIT_COMMAND_TIMEOUT_MS = 30_000;
 
-const WORKING_TREE_COMMIT_SHA = "__tlh_working_tree__";
-const WORKING_TREE_COMMIT_SHORT_SHA = "WT";
-const WORKING_TREE_COMMIT_SUBJECT = "Uncommitted changes";
+const WORKING_TREE_COMMIT: Readonly<ReviewCommitInfo> = Object.freeze({
+  sha: "__tlh_working_tree__",
+  shortSha: "WT",
+  subject: "Uncommitted changes",
+  authorName: "",
+  authorDate: "",
+  kind: "working-tree",
+});
 
 export function isWorkingTreeCommitSha(sha: string): boolean {
-  return sha === WORKING_TREE_COMMIT_SHA;
-}
-
-function createWorkingTreeCommitInfo(): ReviewCommitInfo {
-  return {
-    sha: WORKING_TREE_COMMIT_SHA,
-    shortSha: WORKING_TREE_COMMIT_SHORT_SHA,
-    subject: WORKING_TREE_COMMIT_SUBJECT,
-    authorName: "",
-    authorDate: "",
-    kind: "working-tree",
-  };
+  return sha === WORKING_TREE_COMMIT.sha;
 }
 
 async function runReviewCommand(
@@ -105,20 +101,20 @@ async function hasHead(pi: ExtensionAPI, repoRoot: string): Promise<boolean> {
   return result.code === 0;
 }
 
-async function currentBranch(pi: ExtensionAPI, repoRoot: string): Promise<string> {
-  const output = await runGitAllowFailure(pi, repoRoot, ["branch", "--show-current"]);
-  return output.trim() || "HEAD";
-}
+async function getReviewUpstreamRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
+  const branch = await currentBranchName((args) => runGitAllowFailure(pi, repoRoot, args));
+  if (!branch) return null;
 
-async function getUpstreamRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
+  // Both remote and branch names can contain slashes. Let Git identify the tracked branch.
+  const localRef = `refs/heads/${branch}`;
   const output = await runGitAllowFailure(pi, repoRoot, [
-    "rev-parse",
-    "--abbrev-ref",
-    "--symbolic-full-name",
-    "@{upstream}",
+    "for-each-ref",
+    "--format=%(upstream:short)%00%(upstream:remoteref)",
+    "--",
+    localRef,
   ]);
-  const value = output.trim();
-  return value.length > 0 ? value : null;
+  const [upstream, remoteRef] = output.trimEnd().split("\0");
+  return upstream && remoteRef !== localRef ? upstream : null;
 }
 
 async function getOriginHeadRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
@@ -131,18 +127,10 @@ async function getOriginHeadRef(pi: ExtensionAPI, repoRoot: string): Promise<str
   return value.length > 0 ? value : null;
 }
 
-function isSameBranchRef(ref: string, branch: string): boolean {
-  if (!branch || branch === "HEAD") return false;
-  return ref === branch || ref.endsWith(`/${branch}`);
-}
-
 async function findReviewBase(pi: ExtensionAPI, repoRoot: string): Promise<ReviewBaseInfo | null> {
-  const branch = await currentBranch(pi, repoRoot);
   const candidates: string[] = [];
-  const upstreamRef = await getUpstreamRef(pi, repoRoot);
-  if (upstreamRef && !isSameBranchRef(upstreamRef, branch)) {
-    candidates.push(upstreamRef);
-  }
+  const upstreamRef = await getReviewUpstreamRef(pi, repoRoot);
+  if (upstreamRef) candidates.push(upstreamRef);
 
   const originHeadRef = await getOriginHeadRef(pi, repoRoot);
   if (originHeadRef) {
@@ -282,8 +270,6 @@ function toComparison(change: ChangedPath): ReviewFileComparison {
     oldPath: change.oldPath,
     newPath: change.newPath,
     displayPath: toDisplayPath(change),
-    hasOriginal: change.oldPath != null,
-    hasModified: change.newPath != null,
   };
 }
 
@@ -461,7 +447,6 @@ function toReviewFile(change: ChangedPath, commitSha: string | null): ReviewFile
     path,
     worktreeStatus: usesWorkingTree ? change.status : null,
     hasWorkingTreeFile: usesWorkingTree && change.newPath != null,
-    inGitDiff: true,
     gitDiff: comparison,
     kind: meta.kind,
     mimeType: meta.mimeType,
@@ -650,7 +635,6 @@ function toSnapshotReviewFile(repoRoot: string, path: string): ReviewFile {
     path,
     worktreeStatus: null,
     hasWorkingTreeFile: workingTreeFile,
-    inGitDiff: false,
     gitDiff: null,
     kind: meta.kind,
     mimeType: meta.mimeType,
@@ -689,14 +673,7 @@ function compareReviewFiles(a: ReviewFile, b: ReviewFile): number {
 export async function getReviewWindowData(
   pi: ExtensionAPI,
   cwd: string,
-): Promise<{
-  repoRoot: string;
-  files: ReviewFile[];
-  commits: ReviewCommitInfo[];
-  branchBaseRef: string | null;
-  branchMergeBaseSha: string | null;
-  repositoryHasHead: boolean;
-}> {
+): Promise<ReviewWindowData> {
   const repoRoot = await getRepoRoot(pi, cwd);
   const repositoryHasHead = await hasHead(pi, repoRoot);
   const reviewBase = repositoryHasHead ? await findReviewBase(pi, repoRoot) : null;
@@ -716,9 +693,7 @@ export async function getReviewWindowData(
   const commits = reviewBase
     ? await listRangeCommits(pi, repoRoot, `${reviewBase.mergeBase}..HEAD`, 100)
     : [];
-  const workingTreeCommit = workingTreeStatus.hasReviewableChanges
-    ? [createWorkingTreeCommitInfo()]
-    : [];
+  const workingTreeCommit = workingTreeStatus.hasReviewableChanges ? [WORKING_TREE_COMMIT] : [];
   const fallbackCommits =
     repositoryHasHead &&
     branchFiles.length === 0 &&
@@ -743,30 +718,22 @@ async function listRangeCommits(
   range: string,
   limit: number,
 ): Promise<ReviewCommitInfo[]> {
-  const sep = "\x1f";
-  const format = ["%H", "%h", "%s", "%an", "%aI"].join(sep);
+  // Use NUL between fields and records. Empty subjects still occupy one field.
+  const columns = ["%H", "%h", "%s", "%an", "%aI"];
   const output = await runGitAllowFailure(pi, repoRoot, [
     "log",
     `-${limit}`,
-    `--format=${format}`,
+    "-z",
+    `--format=${columns.join("%x00")}`,
     range,
   ]);
-  return output
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd())
-    .filter((line) => line.length > 0)
-    .map((line) => {
-      const [sha, shortSha, subject, authorName, authorDate] = line.split(sep);
-      return {
-        sha: sha ?? "",
-        shortSha: shortSha ?? (sha ?? "").slice(0, 7),
-        subject: subject ?? "",
-        authorName: authorName ?? "",
-        authorDate: authorDate ?? "",
-        kind: "commit",
-      } satisfies ReviewCommitInfo;
-    })
-    .filter((commit) => commit.sha.length > 0);
+  const fields = output.split("\0");
+  const commits: ReviewCommitInfo[] = [];
+  for (let i = 0; i + columns.length <= fields.length; i += columns.length) {
+    const [sha, shortSha, subject, authorName, authorDate] = fields.slice(i, i + columns.length);
+    commits.push({ sha, shortSha, subject, authorName, authorDate, kind: "commit" });
+  }
+  return commits;
 }
 
 export async function getCommitFiles(

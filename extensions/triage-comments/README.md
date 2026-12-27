@@ -134,7 +134,7 @@ Do not implement changes from this triage automatically; ask the parent/user whi
 ## Limitations
 
 - At most 50 comments can be triaged in one tool call.
-- The subagent has an 8-turn and 8-minute budget.
+- The subagent has an 8-turn and 8-minute budget. It reserves up to the last second for final usage from a timed-out prompt. Cleanup can continue in the background.
 - PR mode depends on the GitHub API data available to `gh`; authentication, permissions, host configuration, and API availability can affect what is fetched.
 - Resolved/outdated filtering is best effort and only applies to inline review comments. If GitHub does not return review-thread metadata for an inline comment, `/triage-comments` keeps it visible and labels the thread state as unavailable.
 - The tool validates against the current local checkout. If the checkout does not match the PR head/base or supplied diff context, the result may be `needs clarification` or call out stale/missing evidence.

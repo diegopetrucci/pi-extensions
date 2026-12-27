@@ -1,37 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 
-import ts from "typescript";
-import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
+import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
 
-let tempDir;
-let runtime;
-
-async function loadRuntime() {
-  if (runtime) return runtime;
-  const sourcePath = path.resolve("extensions/repo-scout/index.ts");
-  const source = await readFile(sourcePath, "utf8");
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-  }).outputText;
-  tempDir = await mkdtemp(path.join(path.resolve("test"), ".tmp-repo-scout-"));
-  const compiledPath = path.join(tempDir, "index.mjs");
-  await writeFile(compiledPath, compiled, "utf8");
-  await copyExtensionSiblingRuntimeFiles(sourcePath, path.dirname(compiledPath));
-  runtime = await import(pathToFileURL(compiledPath).href);
-  return runtime;
-}
-
-test.after(async () => {
-  if (tempDir) await rm(tempDir, { recursive: true, force: true });
-});
+const loadRuntime = extensionRuntimeLoader("repo-scout");
 
 function createGuardHandlers(factory) {
   const handlers = new Map();
@@ -210,4 +185,30 @@ test("git branch guard uses a strict read-only flag allowlist", async (t) => {
   ]) {
     assert.equal(await call(command), undefined, command);
   }
+});
+
+test("the run summary counts all 81 tool starts and lists only the most recent 80", async () => {
+  const { recordToolCall } = await import("../extensions/repo-scout/subagent-tool-calls.ts");
+  const { appendRunDetails } = (await loadRuntime()).__test__;
+  const details = {
+    status: "done",
+    cwd: "/repo",
+    turns: 2,
+    toolCallCount: 0,
+    toolCalls: [],
+    startedAt: 0,
+    endedAt: 1500,
+    modelRef: "p/m",
+    effectiveThinkingLevel: "medium",
+  };
+  for (let i = 0; i < 81; i++) {
+    recordToolCall(details, { name: "read", args: { path: "file-" + i } });
+  }
+  assert.equal(details.toolCallCount, 81);
+  assert.equal(details.toolCalls.length, 80);
+  const summary = appendRunDetails("ok", details);
+  assert.match(summary, /81 tool call/);
+  assert.match(summary, /recent tools/);
+  assert.doesNotMatch(summary, /file-0/);
+  assert.match(summary, /file-80/);
 });

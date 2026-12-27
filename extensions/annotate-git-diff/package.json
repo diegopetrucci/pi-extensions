@@ -17,17 +17,21 @@
     "directory": "extensions/annotate-git-diff"
   },
   "files": [
+    "object-guards.ts",
     "index.ts",
     "clipboard.ts",
     "git.ts",
     "prompt.ts",
+    "window-result.ts",
     "quiet-glimpse.ts",
     "review-server.ts",
     "types.ts",
+    "inline-script.ts",
     "ui.ts",
     "watch.ts",
     "web",
     "glimpseui.d.ts",
+    "git-references.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"
@@ -50,6 +54,6 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.19.0 <26 || >=26.15.1"
+    "node": "^24.24.0 || >=26.15.1"
   }
 }

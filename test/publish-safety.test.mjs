@@ -1,10 +1,12 @@
+import { SYNC_PAIRS } from "../scripts/sync-shared.mjs";
+import { discoverPackages } from "../scripts/release-workspace.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import ts from "typescript";
-import { CHANGELOG_FILE_NAME } from "../scripts/changelog.mjs";
+import { CHANGELOG_FILE_NAME, changelogEnabled } from "../scripts/changelog.mjs";
 import { getWorkspacePackageDefs, repoRoot } from "./workspace-package-helpers.mjs";
 
 let packagePackCache;
@@ -403,11 +405,7 @@ test("npm pack output includes CHANGELOG.md for each enabled package", () => {
   for (const packageDef of publishablePackages) {
     const manifest = readManifest(packageDef);
     const { files } = getPackSummary(manifest.name);
-    assert.equal(
-      files.has(CHANGELOG_FILE_NAME),
-      manifest.files?.includes(CHANGELOG_FILE_NAME) ?? false,
-      manifest.name,
-    );
+    assert.equal(files.has(CHANGELOG_FILE_NAME), changelogEnabled(manifest), manifest.name);
   }
 });
 
@@ -444,4 +442,29 @@ test("illustration package dry-run publishes compressed assets and excludes lega
     [],
     "expected illustration package to exclude legacy .png calibration assets",
   );
+});
+
+test("release discovery agrees with npm workspace packing", async () => {
+  packagePackCache ??= loadPackSummaries();
+  assert.deepEqual(
+    (await discoverPackages(repoRoot)).map((pkg) => pkg.name).sort(),
+    [...packagePackCache.keys()].sort(),
+  );
+});
+
+test("every generated helper ships in the collection and its standalone package", () => {
+  const allFiles = getPackSummary(
+    readManifest(publishablePackages.find((pkg) => pkg.label === "root")).name,
+  ).files;
+  for (const { destination } of SYNC_PAIRS) {
+    const pkg = publishablePackages.find(
+      (pkg) =>
+        pkg.workspace &&
+        destination.startsWith(toPosix(path.relative(repoRoot, pkg.packageRoot)) + "/"),
+    );
+    assert.ok(pkg, destination);
+    assert.ok(allFiles.has(destination), destination);
+    const local = toPosix(path.relative(pkg.packageRoot, path.join(repoRoot, destination)));
+    assert.ok(getPackSummary(readManifest(pkg).name).files.has(local), destination);
+  }
 });

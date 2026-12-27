@@ -1,13 +1,13 @@
+import { loadConfigLayers } from "./config-layers.ts";
+import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
 import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import {
-  CONFIG_DIR_NAME,
-  getAgentDir,
-  type ExtensionAPI,
-  type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import { basename } from "node:path";
+import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
+  MAX_NODE_TIMER_DELAY_MS,
+  USAGE_SLOTS,
+  type UsageSummaryWindowsConfig,
   fetchOpenAICodexUsage,
   formatUsageStatus,
   formatUsageSummary,
@@ -72,10 +72,6 @@ const DEFAULT_CONFIG: MinimalFooterConfig = {
 
 const DUMB_ZONE_COLORS = new Set<DumbZoneColor>(["error", "warning", "accent", "text", "dim"]);
 
-// Node treats delays above this value as 1ms. Clamp only the identity-check
-// schedule; the configured cache TTL remains the source of truth for lifecycle
-// usage-result caching.
-const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
 const ZERO_CACHE_IDENTITY_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 type RecursivePartial<T> = {
@@ -98,16 +94,7 @@ interface MinimalFooterConfig {
     enabled: boolean;
     cacheTtlMs: number;
     requestTimeoutMs: number;
-    windows: {
-      primary: {
-        enabled: boolean;
-        label: string;
-      };
-      secondary: {
-        enabled: boolean;
-        label: string;
-      };
-    };
+    windows: UsageSummaryWindowsConfig;
   };
   experimentalMarker: {
     enabled: boolean;
@@ -144,11 +131,6 @@ type UsageSessionState = {
   gitCache?: GitFooterCache;
 };
 
-type ProjectConfigContext = {
-  cwd: string;
-  isProjectTrusted?: () => boolean;
-};
-
 function readConfigFile(path: string): RecursivePartial<MinimalFooterConfig> {
   if (!existsSync(path)) return {};
 
@@ -171,8 +153,15 @@ function mergeConfig(
   const context = overrides.context;
   const dumbZone = context?.dumbZone;
   const codexUsage = overrides.codexUsage;
-  const primaryWindow = codexUsage?.windows?.primary;
-  const secondaryWindow = codexUsage?.windows?.secondary;
+  const windows = { ...base.codexUsage.windows };
+  for (const slot of USAGE_SLOTS) {
+    const override = codexUsage?.windows?.[slot];
+    const defaults = windows[slot];
+    windows[slot] = {
+      enabled: normalizeBoolean(override?.enabled, defaults.enabled),
+      label: normalizeLabel(override?.label, defaults.label),
+    };
+  }
   const experimentalMarker = overrides.experimentalMarker;
   const gitStatus = overrides.gitStatus;
 
@@ -196,22 +185,7 @@ function mergeConfig(
         codexUsage?.requestTimeoutMs,
         base.codexUsage.requestTimeoutMs,
       ),
-      windows: {
-        primary: {
-          enabled: normalizeBoolean(
-            primaryWindow?.enabled,
-            base.codexUsage.windows.primary.enabled,
-          ),
-          label: normalizeLabel(primaryWindow?.label, base.codexUsage.windows.primary.label),
-        },
-        secondary: {
-          enabled: normalizeBoolean(
-            secondaryWindow?.enabled,
-            base.codexUsage.windows.secondary.enabled,
-          ),
-          label: normalizeLabel(secondaryWindow?.label, base.codexUsage.windows.secondary.label),
-        },
-      },
+      windows,
     },
     experimentalMarker: {
       enabled: normalizeBoolean(experimentalMarker?.enabled, base.experimentalMarker.enabled),
@@ -250,34 +224,20 @@ function normalizeDumbZoneColor(value: unknown, fallback: DumbZoneColor): DumbZo
   return DUMB_ZONE_COLORS.has(value as DumbZoneColor) ? (value as DumbZoneColor) : fallback;
 }
 
-function canReadProjectConfig(ctx: ProjectConfigContext): boolean {
-  return typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
-
-function findProjectConfigPath(cwd: string): string {
-  let current = cwd;
-  while (true) {
-    const candidate = join(current, CONFIG_DIR_NAME, "minimal-footer.json");
-    if (existsSync(candidate)) return candidate;
-
-    const parent = dirname(current);
-    if (parent === current) return join(cwd, CONFIG_DIR_NAME, "minimal-footer.json");
-    current = parent;
-  }
-}
-
 function loadConfig(ctx: ProjectConfigContext): MinimalFooterConfig {
-  const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "minimal-footer.json"));
-  const projectConfig = canReadProjectConfig(ctx)
-    ? readConfigFile(findProjectConfigPath(ctx.cwd))
-    : {};
-  return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);
+  return loadConfigLayers(
+    ctx,
+    "minimal-footer.json",
+    "ancestors",
+    DEFAULT_CONFIG,
+    readConfigFile,
+    mergeConfig,
+  );
 }
 
 function shouldShowCodexUsage(config: MinimalFooterConfig): boolean {
   return (
-    config.codexUsage.enabled &&
-    (config.codexUsage.windows.primary.enabled || config.codexUsage.windows.secondary.enabled)
+    config.codexUsage.enabled && USAGE_SLOTS.some((slot) => config.codexUsage.windows[slot].enabled)
   );
 }
 
@@ -290,7 +250,7 @@ function shouldShowGitStatus(config: MinimalFooterConfig): boolean {
 }
 
 function canRunProjectGit(ctx: ProjectConfigContext): boolean {
-  return canReadProjectConfig(ctx);
+  return isTrustedProject(ctx);
 }
 
 function renderFooterLines(options: {
@@ -451,19 +411,19 @@ function invalidateUsageState(state: UsageSessionState, usageIdentity?: UsageIde
   state.inflight = undefined;
 }
 
+function ownsUsageRequest(state: UsageSessionState, version: number, key: string | undefined) {
+  return (
+    !state.disposed && state.requestVersion === version && state.usageIdentity?.usageKey === key
+  );
+}
+
 function usageRequestStillCurrent(
   ctx: ExtensionContext,
   state: UsageSessionState,
   requestVersion: number,
   requestUsageKey: string | undefined,
 ): boolean {
-  if (
-    state.disposed ||
-    state.requestVersion !== requestVersion ||
-    state.usageIdentity?.usageKey !== requestUsageKey
-  ) {
-    return false;
-  }
+  if (!ownsUsageRequest(state, requestVersion, requestUsageKey)) return false;
 
   // Account-only login changes do not emit an extension event in Pi 0.99.
   // Re-read the lifecycle identity before accepting a response, but never
@@ -550,12 +510,7 @@ async function refreshUsageIfNeeded(
       state.lastFetchedAt = Date.now();
       state.availability = "unavailable";
     } finally {
-      if (
-        state.disposed ||
-        state.requestVersion !== requestVersion ||
-        state.usageIdentity?.usageKey !== requestUsageKey
-      )
-        return;
+      if (!ownsUsageRequest(state, requestVersion, requestUsageKey)) return;
       state.loading = false;
       state.inflight = undefined;
       state.requestRender?.();
@@ -589,6 +544,7 @@ function startUsageRefreshTimer(ctx: ExtensionContext, state: UsageSessionState)
 
   const requestedIntervalMs =
     configuredIntervalMs === 0 ? ZERO_CACHE_IDENTITY_CHECK_INTERVAL_MS : configuredIntervalMs;
+  // Only clamp the schedule. The full configured TTL controls usage-result caching.
   const intervalMs = Math.min(requestedIntervalMs, MAX_NODE_TIMER_DELAY_MS);
   const handle = setInterval(() => checkUsageIdentity(ctx, state), intervalMs);
   (handle as { unref?: () => void }).unref?.();
@@ -666,6 +622,8 @@ export default function (pi: ExtensionAPI) {
 
       return {
         dispose() {
+          // Pi can replace this component while the same session is still active.
+          if (states.get(ctx.sessionManager) === state) states.delete(ctx.sessionManager);
           disposeState(state);
           unsub();
         },

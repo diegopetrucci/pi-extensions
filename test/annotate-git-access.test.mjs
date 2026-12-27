@@ -8,31 +8,16 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import ts from "typescript";
 
 const execFileAsync = promisify(execFile);
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
 
-async function importGitModule() {
-  const sourcePath = path.join(repoRoot, "extensions/annotate-git-diff/git.ts");
-  const sourceText = await readFile(sourcePath, "utf8");
-  const transpiled = ts.transpileModule(sourceText, {
-    fileName: sourcePath,
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-    reportDiagnostics: true,
-  });
-
-  assert.deepEqual(transpiled.diagnostics ?? [], []);
-  return import(
-    `data:text/javascript;base64,${Buffer.from(transpiled.outputText, "utf8").toString("base64")}`
-  );
-}
-
-const { getCommitFiles, getReviewWindowData, loadReviewFileContents } = await importGitModule();
+import {
+  getCommitFiles,
+  getReviewWindowData,
+  loadReviewFileContents,
+} from "../extensions/annotate-git-diff/git.ts";
 
 async function createRealGitPi() {
   return {
@@ -62,14 +47,11 @@ function createReviewFile(kind) {
     path: "package.json",
     worktreeStatus: "modified",
     hasWorkingTreeFile: false,
-    inGitDiff: true,
     gitDiff: {
       status: "modified",
       oldPath: "package.json",
       newPath: "package.json",
       displayPath: "package.json",
-      hasOriginal: true,
-      hasModified: true,
     },
     kind,
     mimeType: kind === "image" ? "image/png" : null,
@@ -326,6 +308,49 @@ async function createRepo(scratchDir) {
 function sortedPaths(files) {
   return files.map((file) => file.path).sort((a, b) => a.localeCompare(b));
 }
+
+test("branch review skips only an upstream with the same full branch name", async (t) => {
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-upstream-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  git(repoDir, "commit", "--allow-empty", "-m", "base");
+  git(repoDir, "switch", "-qc", "releases/foo");
+  await writeFile(path.join(repoDir, "release.txt"), "shared\n");
+  git(repoDir, "add", ".");
+  git(repoDir, "commit", "-m", "release");
+  git(repoDir, "switch", "-qc", "foo");
+  await writeFile(path.join(repoDir, "topic.txt"), "topic\n");
+  git(repoDir, "add", ".");
+  git(repoDir, "commit", "-m", "topic");
+
+  for (const remote of ["origin", "team/fork"]) {
+    git(repoDir, "remote", "add", remote, repoDir);
+    git(repoDir, "update-ref", `refs/remotes/${remote}/foo`, "releases/foo");
+    git(repoDir, "update-ref", `refs/remotes/${remote}/releases/foo`, "releases/foo");
+  }
+  git(repoDir, "update-ref", "refs/remotes/origin/main", "main");
+  for (const [upstream, sameName] of [
+    ["origin/releases/foo", false],
+    ["team/fork/releases/foo", false],
+    ["releases/foo", false],
+    ["origin/foo", true],
+    ["team/fork/foo", true],
+  ]) {
+    git(repoDir, "branch", "--set-upstream-to", upstream);
+    const expected = sameName ? "origin/main" : upstream;
+    const data = await getReviewWindowData(pi, repoDir);
+    assert.equal(data.branchBaseRef, expected, upstream);
+    assert.equal(data.branchMergeBaseSha, git(repoDir, "merge-base", "HEAD", expected));
+    assert.deepEqual(
+      sortedPaths(data.files.filter((file) => file.gitDiff != null)),
+      sameName ? ["release.txt", "topic.txt"] : ["topic.txt"],
+    );
+    assert.deepEqual(
+      data.commits.map((commit) => commit.subject),
+      sameName ? ["topic", "release"] : ["topic"],
+    );
+  }
+});
 
 for (const operation of ["status", "diff", "ls-files"]) {
   test(`review fails when git ${operation} cannot read the index`, async (t) => {
@@ -678,7 +703,7 @@ test("preserves quoted, backslash, whitespace, and non-ASCII filenames with thei
   for (const name of names) await writeFile(path.join(repoDir, name), "new\n");
 
   const data = await getReviewWindowData(pi, repoDir);
-  const branchFiles = data.files.filter((file) => file.inGitDiff);
+  const branchFiles = data.files.filter((file) => file.gitDiff != null);
   assert.deepEqual(
     sortedPaths(branchFiles),
     [...names].sort((a, b) => a.localeCompare(b)),
@@ -797,7 +822,7 @@ for (const toSymlink of [true, false]) {
     }
 
     const data = await getReviewWindowData(pi, repoDir);
-    onlyTypeChange(data.files.filter((entry) => entry.inGitDiff));
+    onlyTypeChange(data.files.filter((entry) => entry.gitDiff != null));
     git(repoDir, "add", "Makefile");
     const [worktree] = data.commits;
     assert.equal(worktree.kind, "working-tree");
@@ -811,7 +836,7 @@ for (const toSymlink of [true, false]) {
 
     git(repoDir, "commit", "-m", direction);
     const after = await getReviewWindowData(pi, repoDir);
-    onlyTypeChange(after.files.filter((entry) => entry.inGitDiff));
+    onlyTypeChange(after.files.filter((entry) => entry.gitDiff != null));
     const [commit] = after.commits;
     assert.equal(commit.kind, "commit");
     const committed = onlyTypeChange(await getCommitFiles(pi, repoDir, commit.sha));
@@ -843,7 +868,7 @@ test("returns the working tree for all file kinds in an unborn repository", asyn
     assert.equal(missing.modifiedExists, false);
     assert.equal(missing.modifiedPreviewUrl, null);
   }
-  const branchFiles = data.files.filter((file) => file.inGitDiff);
+  const branchFiles = data.files.filter((file) => file.gitDiff != null);
   const workingTreeFiles = await getCommitFiles(pi, repoDir, "__tlh_working_tree__");
 
   for (const name of ["unstaged.txt", "staged.txt", "empty.txt", "photo.png"]) {
@@ -956,6 +981,36 @@ test("compares an octopus merge with its first parent", async (t) => {
     assert.equal(contents.originalExists, false);
     assert.equal(contents.modifiedExists, true);
   }
+});
+
+test("commit metadata preserves unit separators and empty subjects", async (t) => {
+  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pi-annotate-log-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const { pi, git, repoDir } = await createRepo(scratchDir);
+  const commit = (...args) => git(repoDir, "commit", "--allow-empty", ...args);
+  commit("-m", "base");
+  git(repoDir, "switch", "-qc", "topic");
+  commit("-m", "one\x1ftwo");
+  commit("--allow-empty-message", "-m", "");
+  commit("--author=Ada\x1fLovelace <ada@example.invalid>", "-m", "last");
+
+  const { commits } = await getReviewWindowData(pi, repoDir);
+  assert.deepEqual(
+    commits.map(({ subject, authorName }) => [subject, authorName]),
+    [
+      ["last", "Ada\x1fLovelace"],
+      ["", "Diagnostic"],
+      ["one\x1ftwo", "Diagnostic"],
+    ],
+  );
+  assert.deepEqual(
+    commits.map((commit) => commit.authorDate),
+    git(repoDir, "log", "--format=%aI", "main..HEAD").split(/\r?\n/),
+  );
+
+  git(repoDir, "branch", "-d", "main");
+  const fallback = await getReviewWindowData(pi, repoDir);
+  assert.deepEqual(fallback.commits.slice(0, 3), commits);
 });
 
 test("retains root and single-parent commit comparisons", async (t) => {

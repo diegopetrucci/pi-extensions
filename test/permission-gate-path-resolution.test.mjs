@@ -480,7 +480,7 @@ test("permission-gate SDK integration: allowed edit reaches file via SDK tool", 
 // Union of as-written (Pi 1.11) and legacy (Pi <=1.10) resolutions
 // ---------------------------------------------------------------------------
 
-async function decide(toolName, p, cwd) {
+async function decide(toolName, p, cwd, select) {
   const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
   const { pi, handlers } = createPi();
   permissionGate(pi);
@@ -488,10 +488,87 @@ async function decide(toolName, p, cwd) {
     toolName === "write"
       ? { path: p, content: "x" }
       : { path: p, edits: [{ oldText: "a", newText: "b" }] };
-  return handlers.get("tool_call")({ toolName, input }, { hasUI: false, cwd });
+  return handlers.get("tool_call")(
+    { toolName, input },
+    { hasUI: !!select, cwd, ui: select && { select } },
+  );
 }
 
 for (const toolName of ["write", "edit"]) {
+  test(`permission-gate: ${toolName} resolution errors cannot be approved`, async () => {
+    const cwd = path.resolve("project");
+    const local = pathToFileURL(cwd).href;
+    for (const raw of [
+      "file://notlocalhost/tmp/safe.txt",
+      "file://notlocalhost/.env",
+      "@file://notlocalhost/tmp/safe.txt",
+      `${local}/a%2Fb`,
+      `@${local}/a%2Fb`,
+      `${local}/bad%`,
+    ]) {
+      let prompts = 0;
+      const decision = await decide(toolName, raw, cwd, async () => {
+        prompts++;
+        return "Yes";
+      });
+      assert.equal(prompts, 0, raw);
+      assert.equal(decision?.block, true, raw);
+      assert.match(decision.reason, /path could not be resolved/);
+      assert.deepEqual(await decide(toolName, raw, cwd), decision);
+    }
+
+    const localhost = local.replace("file://", "file://localhost");
+    assert.equal(await decide(toolName, `${localhost}/safe.txt`, cwd), undefined);
+    let prompts = 0;
+    const approved = await decide(toolName, `${localhost}/%2Eenv`, cwd, async () => {
+      prompts++;
+      return "Yes";
+    });
+    assert.equal(prompts, 1);
+    assert.equal(approved, undefined);
+  });
+
+  test(`permission-gate: ${toolName} shows the literal request and protected legacy spelling`, async () => {
+    const cwd = path.resolve("project");
+    for (const raw of ["@.env", "@.git/config", "@folder/.env"]) {
+      let prompt;
+      const decision = await decide(toolName, raw, cwd, async (text) => {
+        prompt = text;
+        return "No";
+      });
+      assert.equal(decision?.block, true);
+      assert.ok(prompt.includes(`  ${raw} `), prompt);
+      const legacy = path.resolve(cwd, raw.slice(1));
+      assert.match(prompt, /legacy Pi resolves to/);
+      assert.ok(prompt.includes(legacy) || prompt.includes(JSON.stringify(legacy)), prompt);
+      const blocked = await decide(toolName, raw, cwd);
+      assert.ok(blocked.reason.includes(raw));
+    }
+
+    let ordinary;
+    assert.equal(
+      await decide(toolName, ".env", cwd, async (text) => {
+        ordinary = text;
+        return "Yes";
+      }),
+      undefined,
+    );
+    assert.match(ordinary, /  \.env\n/);
+    assert.doesNotMatch(ordinary, /legacy/);
+  });
+
+  test(`permission-gate: ${toolName} escapes controls in requested and resolved paths`, async () => {
+    const raw = "@dir\n\x1b[0m/.env";
+    let prompt;
+    await decide(toolName, raw, path.resolve("project"), async (text) => {
+      prompt = text;
+      return "No";
+    });
+    assert.ok(prompt.includes(JSON.stringify(raw)), prompt);
+    assert.doesNotMatch(prompt, /dir\n|\x1b/);
+    assert.doesNotMatch((await decide(toolName, raw, path.resolve("project"))).reason, /[\n\x1b]/);
+  });
+
   for (const p of [
     "@.env",
     "@.git/config",
@@ -527,5 +604,24 @@ test("permission-gate: non-protected paths, including in a Bob's repo cwd, need 
     ]) {
       assert.equal(await decide(toolName, p, cwd), undefined, `${toolName} ${p}`);
     }
+  }
+});
+
+test("write confirmation and context protection retain different policies for environment templates", async () => {
+  const { defaultConfig, isProtectedPath } =
+    await import("../extensions/dynamic-context-pruning/index.ts");
+  const { pi, handlers } = createPi();
+  (await loadExtension("extensions/permission-gate/index.ts"))(pi);
+  const cwd = process.cwd();
+  for (const [file, blocked] of [
+    ["src/.env", true],
+    ["src/.env.example", false],
+  ]) {
+    const decision = await handlers.get("tool_call")(
+      { toolName: "write", input: { path: file, content: "example" } },
+      { hasUI: false, cwd },
+    );
+    assert.equal(!!decision?.block, blocked, file);
+    assert.equal(isProtectedPath(file, defaultConfig().protections), true);
   }
 });

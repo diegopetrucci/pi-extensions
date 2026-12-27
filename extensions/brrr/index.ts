@@ -1,3 +1,4 @@
+import { shouldNotify } from "./notification-eligibility.ts";
 /**
  * Pi brrr Extension
  *
@@ -9,17 +10,18 @@
  * - <cwd>/<pi-config-dir>/brrr.json, when the project is trusted
  */
 
+import { loadConfigLayers } from "./config-layers.ts";
+import type { ProjectConfigContext } from "./project-trust.ts";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { promisify } from "node:util";
 import {
-  CONFIG_DIR_NAME,
-  getAgentDir,
   type ExtensionAPI,
   type ExtensionCommandContext,
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -43,11 +45,6 @@ interface BrrrPayload {
   open_url?: string;
   image_url?: string;
 }
-
-type ProjectConfigContext = {
-  cwd: string;
-  isProjectTrusted?: () => boolean;
-};
 
 const DEFAULT_CONFIG: BrrrConfig = {
   enabled: true,
@@ -97,16 +94,8 @@ function mergeConfig(base: BrrrConfig, overrides: Partial<BrrrConfig>): BrrrConf
   };
 }
 
-function canReadProjectConfig(ctx: ProjectConfigContext): boolean {
-  return typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
-
 function loadConfig(ctx: ProjectConfigContext): BrrrConfig {
-  const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "brrr.json"));
-  const projectConfig = canReadProjectConfig(ctx)
-    ? readConfigFile(join(ctx.cwd, CONFIG_DIR_NAME, "brrr.json"))
-    : {};
-  return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);
+  return loadConfigLayers(ctx, "brrr.json", "cwd", DEFAULT_CONFIG, readConfigFile, mergeConfig);
 }
 
 function resolveWebhook(raw: string): string | undefined {
@@ -165,40 +154,16 @@ async function shouldSkipForIdleThreshold(idleSeconds: number | null): Promise<b
 
 function formatTemplate(template: string, cwd: string): string {
   const project = basename(cwd || process.cwd());
-  return template.replaceAll("{project}", project).replaceAll("{cwd}", cwd);
+  return template.replace(/\{(project|cwd)\}/g, (_, key) => (key === "project" ? project : cwd));
 }
 
 function extractTextContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-
-  const parts: string[] = [];
-  for (const part of content) {
-    if (typeof part === "string") {
-      parts.push(part);
-      continue;
-    }
-    if (typeof part !== "object" || part === null) continue;
-
-    const typedPart = part as { type?: unknown; text?: unknown };
-    if (typedPart.type !== undefined && typedPart.type !== "text") continue;
-    if (typeof typedPart.text === "string") parts.push(typedPart.text);
-  }
-
-  return parts.join("\n");
+  return typeof content === "string" ? content : joinAssistantText(content, "\n", "loose");
 }
 
 function lastAssistantMessage(messages: readonly unknown[]): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (typeof message !== "object" || message === null) continue;
-    if ((message as { role?: unknown }).role !== "assistant") continue;
-
-    const text = extractTextContent((message as { content?: unknown }).content).trim();
-    return text || undefined;
-  }
-
-  return undefined;
+  const last = latestAssistant(messages, (item) => item) as { content?: unknown } | undefined;
+  return extractTextContent(last?.content).trim() || undefined;
 }
 
 type SessionMessageSource = {
@@ -216,7 +181,9 @@ function sessionMessages(sessionManager: SessionMessageSource | undefined): read
 function truncateMessage(value: string): string {
   const trimmed = value.trim();
   if (trimmed.length <= 800) return trimmed;
-  return `${trimmed.slice(0, 797).trimEnd()}...`;
+  const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  const end = graphemes.segment(trimmed).containing(797)!.index;
+  return `${trimmed.slice(0, end).trimEnd()}...`;
 }
 
 async function sendBrrr(
@@ -285,8 +252,7 @@ export default function brrrExtension(pi: ExtensionAPI) {
 
   pi.on("agent_settled", async (_event, ctx) => {
     const config = loadConfig(ctx);
-    if (!config.enabled) return;
-    if (config.onlyWhenInteractive && !ctx.hasUI) return;
+    if (!shouldNotify(config, ctx.hasUI)) return;
 
     const webhook = resolveWebhook(config.webhook);
     if (!webhook || !isBrrrWebhookUrl(webhook)) return;

@@ -1,5 +1,7 @@
+import { isNonArrayRecord } from "./object-guards.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Model, Api } from "@earendil-works/pi-ai";
+import { isVirtualModel, isKnownContextWindow } from "./model-window.ts";
 
 const DEFAULT_MAX_CONTEXT_WINDOW = 350_000;
 const DEFAULT_RESERVE_TOKENS = 16_384;
@@ -49,20 +51,10 @@ function modelKey(model: AnyModel): string {
   return `${model.provider}/${model.id}`;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isKnownContextWindow(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
-}
+const isRecord = isNonArrayRecord;
 
 function isNonNegativeSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function isVirtualModel(model: AnyModel): boolean {
-  return (model as AnyModel & { api?: string }).api === "pi-virtual";
 }
 
 function readCapGuard(pi: ExtensionAPI, model: AnyModel): CapGuard {
@@ -186,7 +178,7 @@ function applyContextCap(
     changed,
     key,
     original: activeHold.original,
-    effective: activeHold.cap,
+    effective: model.contextWindow,
     holders: activeHold.holders.size,
   };
 }
@@ -273,7 +265,7 @@ export default function contextCapExtension(pi: ExtensionAPI) {
       unavailable
         ? "ctx cap unavailable"
         : result.original !== undefined && result.original > DEFAULT_MAX_CONTEXT_WINDOW
-          ? `ctx cap ${formatTokens(result.effective ?? result.original)}/${formatTokens(result.original)}`
+          ? `ctx cap ${formatWindow(result.effective)}/${formatTokens(result.original)}`
           : undefined,
     );
   });
@@ -296,7 +288,11 @@ export default function contextCapExtension(pi: ExtensionAPI) {
     const unavailable = unavailableReason(result);
     ctx.ui.setStatus(
       "context-cap",
-      unavailable ? "ctx cap unavailable" : `ctx cap ${formatTokens(DEFAULT_MAX_CONTEXT_WINDOW)}`,
+      unavailable
+        ? "ctx cap unavailable"
+        : result?.holders
+          ? `ctx cap ${formatWindow(result.effective)}`
+          : `ctx cap ceiling ${formatTokens(DEFAULT_MAX_CONTEXT_WINDOW)}`,
     );
     ctx.ui.notify(
       unavailable

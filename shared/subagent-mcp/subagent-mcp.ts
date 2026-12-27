@@ -7,22 +7,17 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import * as piCodingAgent from "@earendil-works/pi-coding-agent";
 
-export const SUBAGENT_MCP_TOOLS = [
-  "mcp__*",
+const NATIVE_PREFIX = "mcp__";
+const EXACT_NAMES = [
   "tool_search",
   "list_mcp_resources",
   "list_mcp_resource_templates",
   "read_mcp_resource",
 ] as const;
 
+export const SUBAGENT_MCP_TOOLS = [`${NATIVE_PREFIX}*`, ...EXACT_NAMES] as const;
 export function isSubagentMcpTool(toolName: string): boolean {
-  return (
-    toolName.startsWith("mcp__") ||
-    toolName === "tool_search" ||
-    toolName === "list_mcp_resources" ||
-    toolName === "list_mcp_resource_templates" ||
-    toolName === "read_mcp_resource"
-  );
+  return toolName.startsWith(NATIVE_PREFIX) || EXACT_NAMES.some((name) => name === toolName);
 }
 
 /** Returns true when v is a semver string >=1.0.4 (ignores prerelease; missing/garbage -> false). */
@@ -49,4 +44,9 @@ export function createMcpSubagentFactories(): ExtensionFactory[] {
   if (typeof mcp === "function") factories.push((mcp as () => ExtensionFactory)());
   if (typeof toolSearch === "function") factories.push((toolSearch as () => ExtensionFactory)());
   return factories;
+}
+
+/** Built-ins for CLI readers. Bash is opt-in. */
+export function cliReadTools(includeBash: boolean) {
+  return ["read", "grep", "find", "ls", ...(includeBash ? ["bash"] : []), ...SUBAGENT_MCP_TOOLS];
 }

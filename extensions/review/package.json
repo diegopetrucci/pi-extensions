@@ -17,7 +17,10 @@
     "directory": "extensions/review"
   },
   "files": [
+    "project-trust.ts",
     "index.ts",
+    "git-references.ts",
+    "assistant-message.ts",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
@@ -37,6 +40,6 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.19.0 <26 || >=26.15.1"
+    "node": "^24.24.0 || >=26.15.1"
   }
 }

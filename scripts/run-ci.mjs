@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import { isAbsolute, join } from "node:path";
 import { runValidation } from "./ci-queue.mjs";
 
-const checks =
-  "npm run preflight:install-state && npm run sync:shared:check && npm run format:check && npm run typecheck && npm test";
+const steps = ["preflight:install-state", "sync:shared:check", "format:check", "typecheck", "test"];
+const checks = steps.map((step) => (step === "test" ? "npm test" : "npm run " + step)).join(" && ");
 
 function localLockPath() {
   if (process.platform !== "darwin") return undefined;

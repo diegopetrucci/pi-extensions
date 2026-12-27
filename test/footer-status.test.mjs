@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -303,6 +304,36 @@ test("footer caches share the documented defaults and keep instances isolated", 
   }
 });
 
+test("footer caches cap the polling interval and command timeouts at Node's timer limit", async () => {
+  for (const { name, testing } of suites) {
+    const fakeClock = createFakeClock();
+    const timeouts = installFakeTimeouts();
+    const cache = new testing.GitFooterCache({
+      cwd: () => "/tmp/footer-status",
+      clock: fakeClock.clock,
+      refreshIntervalMs: 2_147_483_648,
+      gitTimeoutMs: 2_147_483_648,
+      ghTimeoutMs: Number.MAX_SAFE_INTEGER,
+      runner: createScriptedRunner([
+        { command: "git", result: { stdout: createStatusOutput(), stderr: "", exitCode: 0 } },
+        { command: "gh", result: { stdout: '{"number":4}', stderr: "", exitCode: 0 } },
+      ]).runner,
+    });
+    try {
+      await cache.refresh();
+      assert.equal(fakeClock.handles[0].ms, 2_147_483_647, name);
+      assert.deepEqual(
+        timeouts.handles.map(({ ms }) => ms),
+        [2_147_483_647, 2_147_483_647],
+        name,
+      );
+    } finally {
+      cache.dispose();
+      timeouts.restore();
+    }
+  }
+});
+
 test("footer status helpers parse porcelain v2 output for git-footer and minimal-footer", async (t) => {
   for (const { name, testing } of suites) {
     await t.test(name, () => {
@@ -330,6 +361,7 @@ test("footer status helpers parse porcelain v2 output for git-footer and minimal
 
       assert.deepEqual(testing.parseGitStatusPorcelainV2("# branch.head (detached)\n"), {
         branch: "detached",
+        detached: true,
         staged: 0,
         unstaged: 0,
         untracked: 0,
@@ -513,6 +545,7 @@ test("footer status caches use fake runners and clocks without invoking real git
 
       assert.deepEqual(cache.getStatusSnapshot(), {
         branch: "detached",
+        detached: true,
         staged: 0,
         unstaged: 0,
         untracked: 0,
@@ -529,6 +562,41 @@ test("footer status caches use fake runners and clocks without invoking real git
 
       cache.dispose();
       assert.equal(fakeClock.handles[0].cleared, true);
+    });
+  }
+});
+
+test("footer caches look up a branch named detached and skip Git's detached HEAD marker", async (t) => {
+  for (const { name, testing } of suites) {
+    await t.test(name, async (t) => {
+      const { calls, runner } = createScriptedRunner([
+        {
+          command: "git",
+          result: { stdout: createStatusOutput({ branch: "detached" }), stderr: "", exitCode: 0 },
+        },
+        { command: "gh", result: { stdout: '{"number":17}', stderr: "", exitCode: 0 } },
+        {
+          command: "git",
+          result: { stdout: createStatusOutput({ branch: "(detached)" }), stderr: "", exitCode: 0 },
+        },
+      ]);
+      const cache = new testing.GitFooterCache({
+        cwd: () => "/tmp/footer-status",
+        clock: createFakeClock().clock,
+        runner,
+      });
+      t.after(() => cache.dispose());
+
+      await cache.refresh();
+      assert.equal(cache.getStatusSnapshot().branch, "detached");
+      assert.deepEqual(cache.getPullRequestSnapshot(), { number: 17 });
+      await cache.refresh();
+      assert.equal(cache.getStatusSnapshot().branch, "detached");
+      assert.equal(cache.getPullRequestSnapshot(), undefined);
+      assert.deepEqual(
+        calls.map(({ command }) => command),
+        ["git", "gh", "git"],
+      );
     });
   }
 });
@@ -929,6 +997,64 @@ test("footer caches clear cached status and skip timed git and gh when project g
   }
 });
 
+test("footer caches discard pending commands when project trust is revoked", async (t) => {
+  for (const { name, testing } of suites) {
+    for (const suspended of ["git", "gh"]) {
+      for (const restore of [false, true]) {
+        const when = restore ? "after trust returns" : "while untrusted";
+        await t.test(`${name} discards ${suspended} results ${when}`, async (t) => {
+          const fakeClock = createFakeClock();
+          const entered = Promise.withResolvers();
+          const release = Promise.withResolvers();
+          const calls = [];
+          let trusted = true;
+          let branch = "old";
+          const cache = new testing.GitFooterCache({
+            cwd: () => "/tmp/footer-status",
+            clock: fakeClock.clock,
+            canRun: () => trusted,
+            runner: async (command, _args, { signal }) => {
+              const stdout =
+                command === "git"
+                  ? createStatusOutput({ branch })
+                  : JSON.stringify({ number: branch === "old" ? 1 : 2 });
+              calls.push(command);
+              if (branch === "old" && command === suspended) {
+                entered.resolve(signal);
+                await release.promise; // Simulate a runner returning success despite cancellation.
+              }
+              return { stdout, stderr: "", exitCode: 0 };
+            },
+          });
+          t.after(() => cache.dispose());
+
+          const pending = cache.refresh();
+          const signal = await entered.promise;
+          trusted = false;
+          if (restore) {
+            fakeClock.handles[0].callback();
+            assert.equal(signal.aborted, true);
+            assert.equal(cache.getStatusSnapshot(), undefined);
+            branch = "new";
+            trusted = true;
+            const renewed = cache.refresh();
+            assert.notEqual(renewed, pending);
+            await renewed;
+          }
+          release.resolve();
+          await pending;
+
+          const expected = suspended === "git" ? ["git"] : ["git", "gh"];
+          if (restore) expected.push("git", "gh");
+          assert.deepEqual(calls, expected);
+          assert.equal(cache.getStatusSnapshot()?.branch, restore ? "new" : undefined);
+          assert.equal(cache.getPullRequestSnapshot()?.number, restore ? 2 : undefined);
+        });
+      }
+    }
+  }
+});
+
 test("minimal-footer cache clears stale snapshots on non-repo git exits", async () => {
   const fakeClock = createFakeClock();
   let changes = 0;
@@ -1193,7 +1319,7 @@ function createExtensionUi() {
   };
 }
 
-function installSpawnSpy(t) {
+function installSpawnSpy(t, gitChunks = ["# branch.head main\n# branch.ab +1 -0\n"]) {
   const childProcess = require("node:child_process");
   const originalSpawn = childProcess.spawn;
   const calls = [];
@@ -1201,8 +1327,8 @@ function installSpawnSpy(t) {
   childProcess.spawn = (command, args = [], options = {}) => {
     calls.push({ command, args: [...args], cwd: options.cwd });
     const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
     let settled = false;
     child.kill = () => {
       if (settled) return;
@@ -1213,10 +1339,12 @@ function installSpawnSpy(t) {
       if (settled) return;
       settled = true;
       if (command === "git") {
-        child.stdout.emit("data", "# branch.head main\n# branch.ab +1 -0\n");
+        for (const chunk of gitChunks) child.stdout.write(chunk);
       } else if (command === "gh") {
-        child.stdout.emit("data", '{"number":4,"state":"OPEN"}');
+        child.stdout.write('{"number":4,"state":"OPEN"}');
       }
+      child.stdout.end();
+      child.stderr.end();
       child.emit("close", 0);
     });
     return child;
@@ -1230,6 +1358,23 @@ function installSpawnSpy(t) {
 
   return calls;
 }
+
+test("footer command output preserves UTF-8 branch names across split buffers", async (t) => {
+  const branch = "feature/雪";
+  const output = Buffer.from(createStatusOutput({ branch }));
+  const split = output.indexOf("雪") + 1;
+  installSpawnSpy(t, [output.subarray(0, split), output.subarray(split)]);
+  for (const { name, testing } of suites) {
+    const cache = new testing.GitFooterCache({
+      cwd: () => "/tmp/footer-status",
+      clock: createFakeClock().clock,
+    });
+    t.after(() => cache.dispose());
+    await cache.refresh();
+    assert.equal(cache.getStatusSnapshot().branch, branch, name);
+    assert.deepEqual(cache.getPullRequestSnapshot(), { number: 4 });
+  }
+});
 
 function installIntervalSpy(t) {
   const originalSetInterval = globalThis.setInterval;
@@ -1304,6 +1449,60 @@ for (const [name, extension] of [
     assert.deepEqual(timers, []);
   });
 }
+
+test("minimal-footer stays stopped after disposal without detaching a replacement", async (t) => {
+  const handlers = new Map();
+  minimalFooterModule.default({ on: (event, handler) => handlers.set(event, handler) });
+  const calls = installSpawnSpy(t);
+  const timers = installIntervalSpy(t);
+  const agentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = transpileRoot;
+  t.after(() => {
+    if (agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = agentDir;
+  });
+  let footer;
+  const ctx = {
+    cwd: transpileRoot,
+    sessionManager: {},
+    mode: "interactive",
+    hasUI: true,
+    isProjectTrusted: () => true,
+    ui: {
+      setFooter(factory) {
+        footer = factory({ requestRender() {} }, {}, { onBranchChange: () => () => {} });
+      },
+    },
+  };
+  await handlers.get("session_start")({}, ctx);
+  await settleExtensionWork();
+  const timerCount = timers.length;
+  assert.ok(timerCount > 0);
+  footer.dispose();
+  await handlers.get("turn_end")({}, ctx);
+  await settleExtensionWork();
+  assert.deepEqual(
+    calls.map(({ command }) => command),
+    ["git", "gh"],
+  );
+  assert.equal(timers.length, timerCount);
+  assert.ok(timers.every((timer) => timer.cleared));
+
+  await handlers.get("session_start")({}, ctx);
+  const previous = footer;
+  await handlers.get("session_start")({}, ctx);
+  previous.dispose();
+  await settleExtensionWork();
+  calls.length = 0;
+  await handlers.get("turn_end")({}, ctx);
+  await settleExtensionWork();
+  assert.deepEqual(
+    calls.map(({ command }) => command),
+    ["git", "gh"],
+  );
+  await handlers.get("session_shutdown")({}, ctx);
+  assert.ok(timers.every((timer) => timer.cleared));
+});
 
 test("git-footer keeps RPC status updates and stops polling on a headless restart", async (t) => {
   const handlers = new Map();

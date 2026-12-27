@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-const repo = "diegopetrucci/pi-extensions";
+import { REPOSITORY as repo } from "./release-targets.mjs";
 const exec = promisify(execFile);
 
 async function gh(...args) {

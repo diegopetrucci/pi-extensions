@@ -1,53 +1,16 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import test, { after } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import ts from "typescript";
+import test from "node:test";
+import {
+  fetchOpenAICodexUsage,
+  formatUsageStatus,
+  formatUsageSummary,
+  isOpenAICodexProvider,
+  isOpenAIProvider,
+} from "../extensions/minimal-footer/openai-usage.ts";
 
-const testDir = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(testDir, "..");
-const moduleCache = new Map();
-const transpileRoot = await mkdtemp(path.join(repoRoot, ".tmp-openai-usage-"));
-
-after(async () => {
-  await rm(transpileRoot, { recursive: true, force: true });
-});
-
-async function importTsModule(relativePath) {
-  const absolutePath = path.join(repoRoot, relativePath);
-  const cached = moduleCache.get(absolutePath);
-  if (cached) return cached;
-
-  const sourceText = await readFile(absolutePath, "utf8");
-  const transpiled = ts.transpileModule(sourceText, {
-    fileName: absolutePath,
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-    reportDiagnostics: true,
-  });
-
-  const diagnostics = transpiled.diagnostics ?? [];
-  assert.equal(
-    diagnostics.length,
-    0,
-    diagnostics
-      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))
-      .join("\n"),
-  );
-
-  const outputPath = path.join(transpileRoot, relativePath).replace(/\.ts$/, ".mjs");
-  await mkdir(path.dirname(outputPath), { recursive: true });
-  await writeFile(outputPath, transpiled.outputText);
-  assert.equal(existsSync(outputPath), true);
-
-  const loaded = await import(pathToFileURL(outputPath).href);
-  moduleCache.set(absolutePath, loaded);
-  return loaded;
-}
+const repoRoot = path.resolve(import.meta.dirname, "..");
 
 function fakeCodexToken(accountId, payload = {}) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -59,14 +22,6 @@ function fakeCodexToken(accountId, payload = {}) {
     },
   })}.fixture-signature`;
 }
-
-const {
-  fetchOpenAICodexUsage,
-  formatUsageStatus,
-  formatUsageSummary,
-  isOpenAICodexProvider,
-  isOpenAIProvider,
-} = await importTsModule("extensions/minimal-footer/openai-usage.ts");
 
 function withPatchedFetch(mockFetch, run) {
   const originalFetch = globalThis.fetch;
@@ -350,9 +305,36 @@ test("minimal-footer openai usage fails closed for a non-oauth token without a C
   assert.equal(fetchCalls, 0);
 });
 
+test("minimal-footer binds usage to UTF-8 accounts in base64url token payloads", async (t) => {
+  for (const [label, accountId, payload] of [
+    ["URL-safe alphabet", "acct-A", { note: "xy?" }],
+    ["UTF-8 account", "acct-é", {}],
+  ]) {
+    await t.test(label, async () => {
+      const token = fakeCodexToken(accountId, payload);
+      if (payload.note) assert.match(token.split(".")[1], /_/);
+      const auth = { getApiKey: async () => token };
+      await withPatchedFetch(
+        async (_url, init) => {
+          assert.equal(init.headers["ChatGPT-Account-Id"], accountId);
+          assert.equal(init.headers.Authorization, `Bearer ${token}`);
+          return { ok: true, json: async () => ({}) };
+        },
+        async () => assert.ok(await fetchOpenAICodexUsage(auth, { accountId })),
+      );
+    });
+  }
+});
+
 test("minimal-footer openai usage rejects malformed, missing, and mismatched token identities before fetch", async () => {
+  const [header, payload, signature] = fakeCodexToken("acct-a", { note: "X" }).split(".");
+  const malformed = Buffer.from(payload, "base64url");
+  malformed[malformed.indexOf("X")] = 0xff;
   const cases = [
     ["malformed token", "not-a-jwt"],
+    ["invalid payload character", `${header}.!${payload}.${signature}`],
+    ["whitespace in payload", `${header}. ${payload}.${signature}`],
+    ["invalid UTF-8", `${header}.${malformed.toString("base64url")}.${signature}`],
     ["missing account claim", fakeCodexToken(undefined, { "https://api.openai.com/auth": {} })],
     ["mismatched lifecycle account", fakeCodexToken("acct-b")],
   ];
@@ -413,6 +395,16 @@ test("minimal-footer openai usage throws on non-ok responses and clears its time
   }
 
   assert.equal(cleared.length, 1);
+});
+
+test("minimal-footer caps the usage request timeout at Node's timer limit", async (t) => {
+  const timer = t.mock.method(globalThis, "setTimeout", () => undefined);
+  const authStorage = { getApiKey: async () => fakeCodexToken("acct-timeout") };
+  await withPatchedFetch(
+    async () => ({ ok: true, json: async () => ({}) }),
+    () => fetchOpenAICodexUsage(authStorage, { timeoutMs: 2_147_483_648 }),
+  );
+  assert.equal(timer.mock.calls[0].arguments[1], 2_147_483_647);
 });
 
 test("minimal-footer openai usage aborts on timeout and clears the scheduled timer", async () => {

@@ -1,9 +1,11 @@
+import { MAX_NODE_TIMER_DELAY_MS } from "./timer-limits.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const PROVIDER_ID = "openai-codex";
 const JWT_CLAIM_PATH = "https://api.openai.com/auth";
+export { MAX_NODE_TIMER_DELAY_MS };
 
 /**
  * Usage status is deliberately separate from a snapshot. A direct OpenAI
@@ -36,16 +38,11 @@ export interface UsageSnapshot {
   fetchedAt: number;
 }
 
-export interface UsageSummaryWindowsConfig {
-  primary: {
-    enabled: boolean;
-    label: string;
-  };
-  secondary: {
-    enabled: boolean;
-    label: string;
-  };
-}
+export const USAGE_SLOTS = ["primary", "secondary"] as const;
+export type UsageSummaryWindowsConfig = Record<
+  (typeof USAGE_SLOTS)[number],
+  { enabled: boolean; label: string }
+>;
 
 function normalizeUsedPercent(value?: number): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
@@ -137,8 +134,13 @@ function getAccountIdFromAccessToken(accessToken: string): string | undefined {
     // the account identity is the exact JWT claim used when credentials are
     // created, not a separately loaded account option.
     const parts = accessToken.split(".");
-    if (parts.length !== 3) return undefined;
-    const payload = JSON.parse(atob(parts[1] ?? "")) as unknown;
+    const encoded = parts[1];
+    if (parts.length !== 3 || !encoded) return undefined;
+    const bytes = Buffer.from(encoded, "base64url");
+    // Buffer tolerates invalid characters and padding. Require canonical JWT encoding.
+    if (bytes.toString("base64url") !== encoded) return undefined;
+    const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const payload = JSON.parse(json) as unknown;
     if (!isRecord(payload)) return undefined;
     const auth = payload[JWT_CLAIM_PATH];
     if (!isRecord(auth)) return undefined;
@@ -212,23 +214,18 @@ export function formatUsageSummary(
 ): string | undefined {
   if (!snapshot) return undefined;
 
-  const primary = formatUsagePercent(snapshot.primary?.usedPercent);
-  const secondary = formatUsagePercent(snapshot.secondary?.usedPercent);
   const parts: string[] = [];
-
-  if (windows.primary.enabled && primary) {
-    const label = formatUsageWindowLabel(snapshot.primary, windows.primary.label, "usage");
-    parts.push(`${label} ${primary}`);
-  }
-  if (windows.secondary.enabled && secondary) {
+  for (const slot of USAGE_SLOTS) {
+    const window = snapshot[slot];
+    const percent = formatUsagePercent(window?.usedPercent);
+    if (!windows[slot].enabled || !percent) continue;
     const label = formatUsageWindowLabel(
-      snapshot.secondary,
-      windows.secondary.label,
-      "secondary usage",
+      window,
+      windows[slot].label,
+      slot === "primary" ? "usage" : "secondary usage",
     );
-    parts.push(`${label} ${secondary}`);
+    parts.push(`${label} ${percent}`);
   }
-
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
@@ -254,7 +251,7 @@ export async function fetchOpenAICodexUsage(
   }
 
   const controller = new AbortController();
-  const timeoutMs = options?.timeoutMs ?? 10_000;
+  const timeoutMs = Math.min(options?.timeoutMs ?? 10_000, MAX_NODE_TIMER_DELAY_MS);
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {

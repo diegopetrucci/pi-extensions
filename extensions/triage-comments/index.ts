@@ -1,6 +1,18 @@
+import { formatExpandHint } from "./expand-hint.ts";
+import {
+  classifyRunFailure,
+  createTurnGuard,
+  disposeSubagentSession,
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
 import * as path from "node:path";
-import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
+import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
+import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import { pullRequestNumber, currentBranchName } from "./git-references.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -9,6 +21,7 @@ import {
   isMcpCompatibleVersion,
   isSubagentMcpTool,
 } from "./subagent-mcp.ts";
+import { createEmptyUsage, addSessionEventUsage } from "./child-usage.ts";
 
 import type {
   AgentSession,
@@ -27,12 +40,12 @@ import {
   getMarkdownTheme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 const MAX_COMMENTS = 50;
-const MAX_TOOL_CALLS_TO_KEEP = 80;
 const MAX_TURNS = 8;
 const MAX_RUN_MS = 8 * 60 * 1000;
+const FINAL_USAGE_WAIT_MS = 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const COLLAPSED_PREVIEW_LINES = 18;
 const GH_COMMAND_TIMEOUT_MS = 30_000;
@@ -67,42 +80,11 @@ const TRIAGE_COMMAND_USAGE =
 const IMPLEMENTATION_NOTE =
   "Do not implement changes from this triage automatically; ask the parent/user which option to take before implementation.";
 
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = (
-      session as unknown as {
-        extensionRunner?: {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        };
-      }
-    ).extensionRunner;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
 const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
 const { getBlockedBashReason, guardBashCommand, buildSafeGitCommand } =
   createReadOnlyBash("Triage bash");
 
 type TriageStatus = "running" | "done" | "error" | "aborted";
-
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-
-function getModelRuntimeOption(ctx: {
-  modelRegistry?: unknown;
-}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
-  const modelRuntime = (
-    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
-  )?.runtime;
-  return modelRuntime ? { modelRuntime } : {};
-}
 
 type ToolCall = {
   id: string;
@@ -116,27 +98,14 @@ type TriageDetails = {
   cwd: string;
   commentCount: number;
   turns: number;
+  toolCallCount: number;
   toolCalls: ToolCall[];
   startedAt: number;
   endedAt?: number;
   error?: string;
 };
 
-type NormalizedComment = {
-  index: number;
-  id?: string;
-  body: string;
-  path?: string;
-  line?: number;
-  startLine?: number;
-  side?: string;
-  diffHunk?: string;
-  author?: string;
-  url?: string;
-  createdAt?: string;
-  context?: string;
-  metadata?: Record<string, unknown>;
-};
+type NormalizedComment = Static<typeof CommentSchema> & { index: number };
 
 type NormalizedInput = {
   comments: NormalizedComment[];
@@ -372,76 +341,18 @@ function ensureImplementationNote(text: string): string {
   return `${trimmed}\n\n---\n${IMPLEMENTATION_NOTE}`;
 }
 
-function createEmptyUsage(): Usage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
-
-// Tracks whether every usage record added to an accumulator was provider-billed.
-// Absent entry = empty accumulator (flag omitted).
-const providerBilledCostState = new WeakMap<Usage, boolean>();
-
-function addUsage(total: Usage, usage: Usage): void {
-  total.input += usage.input || 0;
-  total.output += usage.output || 0;
-  total.cacheRead += usage.cacheRead || 0;
-  total.cacheWrite += usage.cacheWrite || 0;
-  if (usage.cacheWrite1h !== undefined)
-    total.cacheWrite1h = (total.cacheWrite1h ?? 0) + usage.cacheWrite1h;
-  if (usage.reasoning !== undefined) total.reasoning = (total.reasoning ?? 0) + usage.reasoning;
-  total.totalTokens += usage.totalTokens || 0;
-  total.cost.input += usage.cost?.input || 0;
-  total.cost.output += usage.cost?.output || 0;
-  total.cost.cacheRead += usage.cost?.cacheRead || 0;
-  total.cost.cacheWrite += usage.cost?.cacheWrite || 0;
-  total.cost.total += usage.cost?.total || 0;
-  const allProviderBilled =
-    (providerBilledCostState.get(total) ?? true) && usage.cost?.totalFromProvider === true;
-  providerBilledCostState.set(total, allProviderBilled);
-  if (allProviderBilled) total.cost.totalFromProvider = true;
-  else delete total.cost.totalFromProvider;
-}
-
-function addAssistantMessageUsage(total: Usage, message: unknown): void {
-  const assistant = message as AssistantLikeMessage;
-  if (assistant?.role !== "assistant" || !assistant.usage || typeof assistant.usage !== "object")
-    return;
-  addUsage(total, assistant.usage as Usage);
-}
-
-function addSessionEventUsage(total: Usage, event: unknown): void {
-  const sessionEvent = event as { type?: string; message?: unknown; result?: { usage?: Usage } };
-  if (sessionEvent?.type === "message_end")
-    return void addAssistantMessageUsage(total, sessionEvent.message);
-  if (sessionEvent?.type === "compaction_end" && sessionEvent.result?.usage)
-    addUsage(total, sessionEvent.result.usage);
-}
-
 const inspectFinalAssistant = createFinalAssistantInspector("triage_comments");
-
-function classifyRunFailure(
-  error: unknown,
-  aborted: boolean,
-): { status: "aborted" | "error"; message: string; error?: string } {
-  const message = aborted ? "Aborted" : error instanceof Error ? error.message : String(error);
-  return { status: aborted ? "aborted" : "error", message, error: aborted ? undefined : message };
-}
 
 function createTriageRuntimeGuardExtension(options: {
   cwd: string;
+  turnsUsed?: () => number;
   maxTurns: number;
 }): ExtensionFactory {
   return (pi) => {
-    let currentTurn = 0;
+    const turn = createTurnGuard(options);
 
     pi.on("turn_start", async (event) => {
-      currentTurn = event.turnIndex;
+      turn.start(event.turnIndex);
     });
 
     pi.on("tool_call", async (event) => {
@@ -452,44 +363,15 @@ function createTriageRuntimeGuardExtension(options: {
         };
       }
 
-      if (currentTurn >= options.maxTurns - 1) {
+      if (turn.isFinal()) {
         return {
           block: true,
           reason: `Tool use is disabled on final triage_comments turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
         };
       }
 
-      if (event.toolName === "read") {
-        const reason = await assertToolPathInsideCwd(
-          options.cwd,
-          (event.input as { path?: unknown }).path,
-          "read",
-        );
-        if (reason) return { block: true, reason };
-      }
-
-      if (event.toolName === "grep" || event.toolName === "find" || event.toolName === "ls") {
-        const reason = await assertToolPathInsideCwd(
-          options.cwd,
-          (event.input as { path?: unknown }).path,
-          event.toolName,
-        );
-        if (reason) return { block: true, reason };
-        if (event.toolName === "grep") {
-          const globReason = getUnsafePathPatternReason(
-            (event.input as { glob?: unknown }).glob,
-            "grep glob",
-          );
-          if (globReason) return { block: true, reason: globReason };
-        }
-        if (event.toolName === "find") {
-          const patternReason = getUnsafePathPatternReason(
-            (event.input as { pattern?: unknown }).pattern,
-            "find pattern",
-          );
-          if (patternReason) return { block: true, reason: patternReason };
-        }
-      }
+      const pathReason = await checkInspectionPath(options.cwd, event.toolName, event.input);
+      if (pathReason) return { block: true, reason: pathReason };
 
       if (event.toolName === "bash") {
         const input = event.input as { command?: unknown; timeout?: unknown };
@@ -508,7 +390,7 @@ function createTriageRuntimeGuardExtension(options: {
         ...(event.content ?? []),
         {
           type: "text",
-          text: `\n\n[triage_comments turn budget] turn ${Math.min(currentTurn + 1, options.maxTurns)}/${options.maxTurns}`,
+          text: `\n\n[triage_comments turn budget] turn ${turn.label()}`,
         },
       ],
     }));
@@ -699,8 +581,8 @@ function parsePullRequestUrl(raw: string): PullRequestUrlParts | undefined {
       .filter(Boolean)
       .map((segment) => decodeURIComponent(segment));
     if (segments.length < 4 || segments[2] !== "pull") return undefined;
-    const number = Number(segments[3]);
-    if (!Number.isInteger(number) || number <= 0) return undefined;
+    const number = pullRequestNumber(segments[3]);
+    if (number === undefined) return undefined;
     return {
       host: url.hostname.replace(/^www\./i, ""),
       owner: segments[0],
@@ -712,15 +594,11 @@ function parsePullRequestUrl(raw: string): PullRequestUrlParts | undefined {
   }
 }
 
-function looksLikePrTarget(value: string): boolean {
-  const trimmed = value.trim();
-  return /^#?\d+$/.test(trimmed) || Boolean(parsePullRequestUrl(trimmed));
-}
-
 function normalizePrTarget(value: string): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) return undefined;
-  if (/^#?\d+$/.test(trimmed)) return trimmed.replace(/^#/, "");
+  const digits = trimmed.replace(/^#/, "");
+  if (pullRequestNumber(digits) !== undefined) return digits;
   if (parsePullRequestUrl(trimmed)) return trimmed;
   return undefined;
 }
@@ -737,7 +615,7 @@ function parseTriageCommandArgs(args: string): ParsedTriageCommandArgs {
     return { help: true };
   if (normalized === "paste") return { mode: "paste", pastePrefill: rest || undefined };
   if (normalized === "pr") return { mode: "pr", target: rest || undefined };
-  if (looksLikePrTarget(trimmed)) return { mode: "pr", target: trimmed };
+  if (normalizePrTarget(trimmed)) return { mode: "pr", target: trimmed };
 
   return { error: `Unknown /triage-comments option: ${first}\n${TRIAGE_COMMAND_USAGE}` };
 }
@@ -892,6 +770,19 @@ function createReviewThreadStateLookup(): ReviewThreadStateLookup {
   return { byDatabaseId: new Map(), byNodeId: new Map() };
 }
 
+// REST replies identify their root by numeric ID. Link roots known only by
+// GraphQL node ID before resolving any replies, regardless of REST page order.
+function indexReviewCommentIds(comments: unknown[], lookup: ReviewThreadStateLookup): void {
+  for (const raw of comments) {
+    const record = asRecord(raw);
+    const databaseId = asFiniteNumber(record?.id);
+    if (databaseId === undefined || lookup.byDatabaseId.has(databaseId)) continue;
+    const nodeId = asTrimmedString(record?.node_id ?? record?.nodeId);
+    const state = nodeId && lookup.byNodeId.get(nodeId);
+    if (state) lookup.byDatabaseId.set(databaseId, state);
+  }
+}
+
 function reviewThreadStateForComment(
   raw: unknown,
   lookup: ReviewThreadStateLookup,
@@ -899,9 +790,14 @@ function reviewThreadStateForComment(
   const record = asRecord(raw);
   const databaseId = asFiniteNumber(record?.id);
   const nodeId = asTrimmedString(record?.node_id ?? record?.nodeId);
+  const rootId = asFiniteNumber(record?.in_reply_to_id ?? record?.inReplyToId);
   return (
     (databaseId !== undefined ? lookup.byDatabaseId.get(databaseId) : undefined) ??
-    (nodeId ? lookup.byNodeId.get(nodeId) : undefined) ?? { metadataAvailable: false }
+    (nodeId ? lookup.byNodeId.get(nodeId) : undefined) ??
+    // Replies beyond GraphQL's first 100 comments share the root's thread state.
+    (rootId !== undefined ? lookup.byDatabaseId.get(rootId) : undefined) ?? {
+      metadataAvailable: false,
+    }
   );
 }
 
@@ -1032,12 +928,6 @@ function normalizeReviewComment(
       host: pr.host,
       databaseId,
       nodeId,
-      reviewThread: compactRecord({
-        threadId: reviewThread.threadId,
-        isResolved: reviewThread.isResolved,
-        isOutdated: reviewThread.isOutdated,
-        metadataAvailable: reviewThread.metadataAvailable,
-      }),
       pullRequestReviewId: asFiniteNumber(
         record.pull_request_review_id ?? record.pullRequestReviewId,
       ),
@@ -1150,7 +1040,6 @@ function assignDisplayNumbers(comments: CommandComment[]): CommandComment[] {
   return comments.map((comment, index) => ({
     ...comment,
     displayNumber: index + 1,
-    metadata: compactRecord({ ...comment.metadata, displayNumber: index + 1 }),
   }));
 }
 
@@ -1180,14 +1069,14 @@ async function detectCurrentBranchPullRequest(
   ctx: ExtensionCommandContext,
 ): Promise<PullRequestContext | undefined> {
   try {
-    const branch = await pi.exec("git", ["branch", "--show-current"], {
-      cwd: ctx.cwd,
-      signal: ctx.signal,
-      timeout: GH_COMMAND_TIMEOUT_MS,
+    const branchName = await currentBranchName(async (args) => {
+      const branch = await pi.exec("git", args, {
+        cwd: ctx.cwd,
+        signal: ctx.signal,
+        timeout: GH_COMMAND_TIMEOUT_MS,
+      });
+      return !branch.killed && branch.code === 0 ? branch.stdout : "";
     });
-    if (branch.killed || branch.code !== 0) return undefined;
-
-    const branchName = branch.stdout.trim();
     if (!branchName || branchName === "main") return undefined;
 
     return await fetchPullRequestMetadata(pi, ctx, "Detecting current branch PR with gh");
@@ -1229,6 +1118,7 @@ async function fetchCommentsForPullRequest(
 
   let sortIndex = 0;
   const comments: CommandComment[] = [];
+  indexReviewCommentIds(reviewComments, reviewThreadLookup);
   for (const raw of reviewComments) {
     const comment = normalizeReviewComment(
       raw,
@@ -1567,7 +1457,6 @@ function createPastedComment(body: string): CommandComment {
     body,
     metadata: {
       source: "pasted_feedback",
-      displayNumber: 1,
       capturedBy: "/triage-comments",
     },
     sourceLabel: "pasted feedback",
@@ -1588,7 +1477,11 @@ function toPayloadComment(comment: CommandComment): Record<string, unknown> {
     author: comment.author,
     url: comment.url,
     createdAt: comment.createdAt,
-    metadata: comment.metadata,
+    metadata: compactRecord({
+      ...comment.metadata,
+      displayNumber: comment.displayNumber,
+      reviewThread: comment.reviewThread && compactRecord({ ...comment.reviewThread }),
+    }),
   });
 }
 
@@ -1792,14 +1685,6 @@ export const __test__ = {
   classifyRunFailure,
 };
 
-function formatExpandHint(
-  theme: { fg(color: any, text: string): string },
-  context?: { keyHint?: (keybinding: any, description: string) => string },
-): string {
-  if (typeof context?.keyHint !== "function") return theme.fg("muted", "(Ctrl+O to expand)");
-  return `${theme.fg("muted", "(")}${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-}
-
 export default function triageCommentsExtension(pi: ExtensionAPI) {
   pi.on("tool_result", async (event) => {
     if (event.toolName !== "triage_comments") return undefined;
@@ -1873,6 +1758,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
     prepareArguments,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      const guard = createSubagentRun("triage_comments", MAX_RUN_MS);
       if (!ctx.model)
         throw new Error("triage_comments needs an active model, but ctx.model is unavailable.");
       const input = normalizeInput(params);
@@ -1882,33 +1768,31 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         cwd,
         commentCount: input.comments.length,
         turns: 0,
+        toolCallCount: 0,
         toolCalls: [],
-        startedAt: Date.now(),
+        startedAt: guard.startedAt,
       };
 
       let lastContent = "(triaging comments...)";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let runTimeout: NodeJS.Timeout | undefined;
       let abortListenerAdded = false;
       let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
+      let collectingUsage = true;
 
       const emit = () => {
         onUpdate?.({ content: [{ type: "text", text: lastContent }], details });
       };
 
-      const abortForCleanup = () => {
-        void session?.abort();
-      };
-
       const abortFromCaller = () => {
+        if (details.status !== "running" || guard.signal.aborted) return;
         callerAborted = true;
         details.status = "aborted";
         details.endedAt = Date.now();
         lastContent = "Aborted";
         emit();
-        abortForCleanup();
+        guard.stop(session);
       };
 
       if (signal?.aborted) abortFromCaller();
@@ -1919,6 +1803,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
 
       try {
         emit();
+        signal?.throwIfAborted();
 
         const systemPrompt = buildSystemPrompt({
           cwd,
@@ -1929,17 +1814,11 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         // Keep the guarded subagent from inheriting user/project shell prefix or shell path settings.
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
+        const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
-          cwd,
-          agentDir: getAgentDir(),
-          settingsManager: isolatedSettingsManager,
-          noExtensions: true,
-          noSkills: true,
-          noPromptTemplates: true,
-          noThemes: true,
-          noContextFiles: true,
+          ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
           extensionFactories: [
-            createTriageRuntimeGuardExtension({ cwd, maxTurns: MAX_TURNS }),
+            createTriageRuntimeGuardExtension({ cwd, turnsUsed: turns.used, maxTurns: MAX_TURNS }),
             ...createMcpSubagentFactories(),
           ],
           systemPromptOverride: () => systemPrompt,
@@ -1950,41 +1829,47 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
-        await resourceLoader.reload();
+        await guard.step(() => resourceLoader.reload());
+        signal?.throwIfAborted();
 
-        const created = await createAgentSession({
-          cwd,
-          ...getModelRuntimeOption(ctx),
-          resourceLoader,
-          settingsManager: isolatedSettingsManager,
-          sessionManager: SessionManager.inMemory(cwd),
-          model: ctx.model,
-          thinkingLevel: pi.getThinkingLevel(),
-          tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
-        });
+        const created = await guard.step(
+          () =>
+            createAgentSession({
+              cwd,
+              ...getModelRuntimeOption(ctx),
+              resourceLoader,
+              settingsManager: isolatedSettingsManager,
+              sessionManager: SessionManager.inMemory(cwd),
+              model: ctx.model,
+              thinkingLevel: pi.getThinkingLevel(),
+              tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
+            }),
+          (late) => disposeSubagentSession(late.session),
+        );
 
         // Assign session BEFORE bindExtensions so the finally block can dispose it
         // even if binding fails partway through (e.g. a server starts then an
         // extension's session_start throws).
         session = created.session;
-        // Connect extensions (MCP servers) before prompting. Feature-detected: Pi >=0.99.0.
-        await (created.session as any).bindExtensions?.({ mode: "json" });
+        signal?.throwIfAborted();
+        await guard.bind(created.session);
+        signal?.throwIfAborted();
+        turns.bind(created.session, guard.check);
         unsubscribe = session.subscribe((event) => {
-          addSessionEventUsage(usage, event);
+          guard.onEvent(created.session, event.type);
+          if (collectingUsage) addSessionEventUsage(usage, event);
+          if (details.status !== "running" || guard.signal.aborted) return;
           switch (event.type) {
             case "turn_end":
-              details.turns += 1;
+              details.turns = turns.used();
               emit();
               break;
             case "tool_execution_start":
-              details.toolCalls.push({
+              recordToolCall(details, {
                 id: event.toolCallId,
                 name: event.toolName,
                 args: event.args,
               });
-              if (details.toolCalls.length > MAX_TOOL_CALLS_TO_KEEP) {
-                details.toolCalls.splice(0, details.toolCalls.length - MAX_TOOL_CALLS_TO_KEEP);
-              }
               emit();
               break;
             case "tool_execution_end": {
@@ -1999,20 +1884,14 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         });
 
         if (!callerAborted) {
-          const promptPromise = session.prompt(buildUserPrompt(input, cwd), {
-            expandPromptTemplates: false,
-          });
-          const timeoutPromise = new Promise<never>((_resolve, reject) => {
-            runTimeout = setTimeout(() => {
-              abortForCleanup();
-              reject(
-                new Error(
-                  `triage_comments timed out after ${Math.round(MAX_RUN_MS / 1000)} seconds.`,
-                ),
-              );
-            }, MAX_RUN_MS);
-          });
-          await Promise.race([promptPromise, timeoutPromise]);
+          await guard.prompt(
+            created.session,
+            () =>
+              created.session.prompt(buildUserPrompt(input, cwd), {
+                expandPromptTemplates: false,
+              }),
+            FINAL_USAGE_WAIT_MS,
+          );
         }
 
         const outcome = session
@@ -2021,14 +1900,14 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
               ok: false as const,
               reason: "the isolated triage_comments session produced no assistant message",
             };
-        if (outcome.ok) {
-          lastContent = ensureImplementationNote(outcome.answer);
-          details.status = "done";
-        } else if (callerAborted) {
+        if (callerAborted) {
           lastContent = "Aborted";
           details.status = "aborted";
+        } else if (outcome.ok) {
+          lastContent = ensureImplementationNote(outcome.answer);
+          details.status = "done";
         } else {
-          throw new Error(outcome.reason);
+          throw new Error(turns.failure(outcome.reason));
         }
         details.endedAt = Date.now();
         emit();
@@ -2039,6 +1918,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           usage,
         };
       } catch (error) {
+        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
         const failure = classifyRunFailure(error, callerAborted);
         const { message } = failure;
         details.status = failure.status;
@@ -2053,10 +1933,14 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
-        if (runTimeout) clearTimeout(runTimeout);
+        // A still-pending prompt keeps its guard subscribed until deferred cleanup.
+        // Events after the bounded wait must not mutate the returned tool usage.
+        collectingUsage = false;
         if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
-        unsubscribe?.();
-        await disposeSubagentSession(session);
+        await guard.cleanup(async () => {
+          unsubscribe?.();
+          await disposeSubagentSession(session);
+        });
       }
     },
 
@@ -2092,9 +1976,10 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
             : status === "aborted"
               ? theme.fg("warning", "◼")
               : theme.fg("warning", "⏳");
+      const toolCount = totalToolCalls(details);
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("triage_comments "))}${theme.fg(
         "dim",
-        `${details.commentCount} comments • ${details.turns} turns • ${details.toolCalls.length} tools`,
+        `${details.commentCount} comments • ${details.turns} turns • ${toolCount} tools`,
       )}`;
       const cwdLine = `${theme.fg("muted", "checkout: ")}${theme.fg("toolOutput", details.cwd)}`;
       const answer =
@@ -2103,6 +1988,10 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           : renderAnswer(details)
         ).trim() || "(no output)";
 
+      const toolLabel = theme.fg(
+        "muted",
+        toolCount > details.toolCalls.length ? "Recent read-only checks:" : "Read-only checks:",
+      );
       const toolLines = details.toolCalls.slice(expanded ? 0 : -6).map((call) => {
         const callIcon = call.isError ? theme.fg("error", "✗") : theme.fg("dim", "→");
         return `${callIcon} ${theme.fg("toolOutput", formatToolCall(call))}`;
@@ -2111,7 +2000,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
 
       if (status === "running") {
         const parts = [header, cwdLine];
-        if (toolLines.length) parts.push("", theme.fg("muted", "Read-only checks:"), ...toolLines);
+        if (toolLines.length) parts.push("", toolLabel, ...toolLines);
         parts.push("", theme.fg("muted", "Triaging comments…"));
         return new Text(parts.join("\n"), 0, 0);
       }
@@ -2121,7 +2010,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         const previewLines = lines.slice(0, COLLAPSED_PREVIEW_LINES);
         const parts = [header, cwdLine, "", theme.fg("toolOutput", previewLines.join("\n"))];
         if (lines.length > previewLines.length) parts.push(formatExpandHint(theme, context));
-        if (toolLines.length) parts.push("", theme.fg("muted", "Read-only checks:"), ...toolLines);
+        if (toolLines.length) parts.push("", toolLabel, ...toolLines);
         return new Text(parts.join("\n"), 0, 0);
       }
 
@@ -2130,9 +2019,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
       container.addChild(new Text(cwdLine, 0, 0));
       if (toolLines.length) {
         container.addChild(new Spacer(1));
-        container.addChild(
-          new Text([theme.fg("muted", "Read-only checks:"), ...toolLines].join("\n"), 0, 0),
-        );
+        container.addChild(new Text([toolLabel, ...toolLines].join("\n"), 0, 0));
       }
       container.addChild(new Spacer(1));
       container.addChild(new Markdown(answer, 0, 0, getMarkdownTheme()));

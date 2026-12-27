@@ -30,7 +30,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24
+          node-version: 24.24.0
 
       - name: Generate badge JSON
         run: node scripts/npm-download-total.mjs --output "$RUNNER_TEMP/npm-downloads.json"

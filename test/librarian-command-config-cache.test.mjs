@@ -10,6 +10,8 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -239,6 +241,56 @@ test("librarian bash blocks command substitution and unsafe command spellings", 
     "command find . -name '*.ts'",
   ]) {
     assert.equal(await toolCall({ toolName: "bash", input: { command } }), undefined, command);
+  }
+});
+
+test("librarian distinguishes quoted clone searches from checkouts", async () => {
+  const { createLibrarianRuntimeGuardExtension } = (
+    await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
+  ).__test__;
+  for (const cacheEnabled of [false, true]) {
+    const { pi, handlers } = createExtensionHarness();
+    createLibrarianRuntimeGuardExtension({
+      maxTurns: 5,
+      workspace: "/tmp/librarian-workspace",
+      cacheRoot: "/tmp/librarian-cache",
+      cacheEnabled,
+    })(pi);
+    const bash = (command) => handlers.get("tool_call")({ toolName: "bash", input: { command } });
+    for (const command of [
+      "gh search code 'git status' --limit 5",
+      "gh search code 'git clone' --limit 5",
+      "gh search code 'git clone' --limit 5\n",
+      "gh search code 'git' 'clone'",
+      "gh search code git 'clone'",
+      'gh search code "gh repo clone"',
+      'gh issue list --search "how to git clone"',
+      "rg -F 'gh repo clone' repos",
+      'grep "git clone" repos/proof',
+    ]) {
+      assert.equal(await bash(command), undefined, command);
+    }
+    for (const command of [
+      "git clone owner/repo",
+      "gh repo clone owner/repo",
+      'command git "clone" owner/repo',
+      "X=1 'gh' repo clone owner/repo",
+      "gh search code 'git clone' && git clone owner/repo",
+      "gh search code 'x' | gh repo clone owner/repo",
+      "ls .\ngit cl\\\none owner/repo",
+    ]) {
+      const result = await bash(command);
+      if (cacheEnabled) assert.equal(result, undefined, command);
+      else assert.match(result?.reason, /cache is disabled/, command);
+    }
+    for (const command of [
+      'gh search code "$(git clone owner/repo)"',
+      "gh search code 'git clone' && rm file",
+      "sh -c 'git clone owner/repo'",
+      "gh search code 'git clone' /etc/passwd",
+    ]) {
+      assert.equal((await bash(command))?.block, true, command);
+    }
   }
 });
 
@@ -501,6 +553,129 @@ test("librarian rejects partial error text, lets caller abort win partial text, 
   });
 });
 
+test("librarian rejects a cache resolving to a filesystem root before locking", async (t) => {
+  const { cleanupExpiredCache } = (await import("../extensions/librarian/index.ts")).__test__;
+  const { cacheRoot } = setupLibrarianEnv(t);
+  const volume = path.parse(cacheRoot).root;
+  const resolve = t.mock.method(fsPromises, "realpath", async () => volume);
+  const open = t.mock.method(fsPromises, "open", () => assert.fail("unexpected cache lock"));
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(cleanupExpiredCache(cacheRoot), /filesystem root/);
+    assert.equal(open.mock.callCount(), 0);
+  } finally {
+    open.mock.restore();
+    resolve.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("librarian prepares a missing cache directory and releases its cleanup lock", async (t) => {
+  const { cleanupExpiredCache, CLEANUP_LOCK_FILE } = (
+    await import("../extensions/librarian/index.ts")
+  ).__test__;
+  const { cacheRoot } = setupLibrarianEnv(t);
+  assert.equal(existsSync(cacheRoot), false);
+  assert.deepEqual(await cleanupExpiredCache(cacheRoot), { deleted: 0, errors: [] });
+  assert.ok(statSync(cacheRoot).isDirectory());
+  assert.equal(existsSync(path.join(cacheRoot, CLEANUP_LOCK_FILE)), false);
+});
+
+test("librarian cleanup expires checkouts only after seven days since the newest usage evidence", async (t) => {
+  const { cleanupExpiredRepos, tryAcquireCleanupLock, releaseCleanupLock } = (
+    await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
+  ).__test__;
+  const root = mkdtempSync(path.join(os.tmpdir(), "librarian-cleanup-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const owner = path.join(root, "github.com", "acme");
+  const now = Date.UTC(2026, 0, 15);
+  const day = 24 * 60 * 60 * 1000;
+  const expired = now - 8 * day;
+  const recent = now - day;
+  const cases = [
+    { name: "fresh-marker", metadata: { lastUsedAt: expired }, marker: recent },
+    { name: "fresh-metadata", metadata: { lastUsedAt: recent }, marker: expired },
+    {
+      name: "fresh-update",
+      metadata: { lastUsedAt: expired, updatedAt: new Date(recent).toISOString() },
+    },
+    { name: "at-boundary", metadata: { createdAt: expired }, marker: now - 7 * day },
+    { name: "no-valid-time", metadata: { lastUsedAt: " " } },
+    { name: "unmanaged" },
+    { name: "both-expired", metadata: { lastUsedAt: expired }, marker: expired, remove: true },
+    { name: "metadata-only", metadata: { createdAt: String(expired) }, remove: true },
+    { name: "marker-only", marker: expired, remove: true },
+  ];
+  for (const { name, metadata, marker } of cases) {
+    const repo = path.join(owner, name);
+    mkdirSync(path.join(repo, ".git"), { recursive: true });
+    if (metadata)
+      writeFileSync(path.join(repo, ".pi-librarian-cache.json"), JSON.stringify(metadata));
+    if (marker !== undefined) {
+      const file = path.join(repo, ".pi-librarian-cache-used");
+      writeFileSync(file, "");
+      utimesSync(file, new Date(marker), new Date(marker));
+    }
+  }
+
+  const lock = await tryAcquireCleanupLock(root);
+  assert.ok(lock);
+  try {
+    const result = await cleanupExpiredRepos(root, now, lock);
+    for (const { name, remove } of cases) {
+      assert.equal(existsSync(path.join(owner, name)), !remove, name);
+    }
+    assert.deepEqual(result, { deleted: cases.filter((entry) => entry.remove).length, errors: [] });
+  } finally {
+    await releaseCleanupLock(lock);
+  }
+});
+
+test("librarian cleanup skips a checkout when metadata cannot be read alongside an expired marker", async (t) => {
+  const { cleanupExpiredCache } = (
+    await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
+  ).__test__;
+  const root = mkdtempSync(path.join(os.tmpdir(), "librarian-cleanup-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "github.com", "acme", "widgets");
+  mkdirSync(path.join(repo, ".git"), { recursive: true });
+  mkdirSync(path.join(repo, ".pi-librarian-cache.json"));
+  const marker = path.join(repo, ".pi-librarian-cache-used");
+  writeFileSync(marker, "");
+  utimesSync(marker, new Date(0), new Date(0));
+
+  const result = await cleanupExpiredCache(root);
+  assert.equal(result.deleted, 0);
+  assert.equal(result.errors.length, 1);
+  assert.equal(existsSync(repo), true);
+});
+
+test("Librarian refuses cache deletion after its own absolute lease expires", async (t) => {
+  const {
+    tryAcquireCleanupLock,
+    releaseCleanupLock,
+    cleanupExpiredRepos,
+    CLEANUP_LOCK_MAX_LEASE_MS,
+  } = (await import("../extensions/librarian/index.ts")).__test__;
+  const root = mkdtempSync(path.join(os.tmpdir(), "librarian-expired-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "github.com", "acme", "widget");
+  mkdirSync(path.join(repo, ".git"), { recursive: true });
+  writeFileSync(path.join(repo, ".pi-librarian-cache.json"), JSON.stringify({ lastUsedAt: 1 }));
+  const lock = await tryAcquireCleanupLock(root);
+  assert.ok(lock);
+  try {
+    const acquired = Date.parse(lock.owner.acquiredAt);
+    t.mock.method(Date, "now", () => acquired + CLEANUP_LOCK_MAX_LEASE_MS + 1);
+    const result = await cleanupExpiredRepos(root, Date.now(), lock);
+    assert.equal(result.deleted, 0);
+    assert.match(result.errors[0], /lease expired before cache scan/);
+    assert.ok(existsSync(repo));
+  } finally {
+    await releaseCleanupLock(lock);
+  }
+});
+
 test("librarian cleanup preserves recent live owners despite delayed heartbeats", async (t) => {
   const { cleanupExpiredCache, CLEANUP_LOCK_FILE, CLEANUP_LOCK_STALE_MS } = (
     await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
@@ -559,6 +734,69 @@ test("librarian cleanup reclaims live-pid locks once their absolute owner lease 
   assert.deepEqual(staleResult, { deleted: 1, errors: [] });
   assert.equal(existsSync(repoDir), false);
   assert.equal(existsSync(lockPath), false);
+});
+
+test("librarian serializes reclamation of the same abandoned lock", async (t) => {
+  const { tryAcquireCleanupLock, releaseCleanupLock, CLEANUP_LOCK_FILE } = (
+    await import("../extensions/librarian/index.ts")
+  ).__test__;
+  const { cacheRoot } = setupLibrarianEnv(t);
+  mkdirSync(cacheRoot, { recursive: true });
+  const file = path.join(cacheRoot, CLEANUP_LOCK_FILE);
+  writeFileSync(file, "");
+  utimesSync(file, new Date(0), new Date(0));
+
+  // Schedule a second reclaimer just before the first moves the stale lock.
+  const rename = fsPromises.rename;
+  let competing,
+    first,
+    contended = false;
+  const hook = t.mock.method(fsPromises, "rename", async (from, to) => {
+    if (from === file && !contended) {
+      contended = true;
+      competing = await tryAcquireCleanupLock(cacheRoot);
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    first = await tryAcquireCleanupLock(cacheRoot);
+    assert.ok(contended);
+    assert.equal(competing?.owner.token, undefined);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).token, first.owner.token);
+    assert.equal(await tryAcquireCleanupLock(cacheRoot), undefined);
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+    if (first) await releaseCleanupLock(first);
+    if (competing) await releaseCleanupLock(competing);
+  }
+});
+
+test("librarian retries transient cache release failures and reports persistent errors", async (t) => {
+  const { cleanupExpiredCache, CLEANUP_LOCK_FILE } = (
+    await import("../extensions/librarian/index.ts")
+  ).__test__;
+  const { cacheRoot } = setupLibrarianEnv(t);
+  const rename = fsPromises.rename;
+  let failures = 1;
+  const hook = t.mock.method(fsPromises, "rename", async (from, to) => {
+    if (from === path.join(cacheRoot, CLEANUP_LOCK_FILE) && failures-- > 0) {
+      throw Object.assign(new Error("locked by OS"), { code: "EBUSY" });
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await cleanupExpiredCache(cacheRoot), { deleted: 0, errors: [] });
+    assert.equal(existsSync(path.join(cacheRoot, CLEANUP_LOCK_FILE)), false);
+    failures = Infinity;
+    const result = await cleanupExpiredCache(cacheRoot);
+    assert.match(result.errors[0], /release.*locked by OS/);
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test("librarian cleanup reclaims abandoned locks", async (t) => {
@@ -708,12 +946,26 @@ test("librarian-config reports status, mutates defaults, offers completions, and
     "clear",
   ]);
   assert.deepEqual(completionValues(command.getArgumentCompletions("thi")), ["thinking"]);
+  const levels = command.getArgumentCompletions("thinking ");
+  assert.ok(levels.some(({ label, value }) => label === "medium" && value === "thinking medium"));
   assert.deepEqual(completionValues(command.getArgumentCompletions("thinking m")), [
-    "minimal",
-    "medium",
-    "max",
+    "thinking minimal",
+    "thinking medium",
+    "thinking max",
   ]);
-  assert.deepEqual(completionValues(command.getArgumentCompletions("thinking max")), ["max"]);
+  assert.deepEqual(completionValues(command.getArgumentCompletions("thinking max")), [
+    "thinking max",
+  ]);
+  assert.deepEqual(completionValues(command.getArgumentCompletions("clear ")), [
+    "clear all",
+    "clear model",
+    "clear thinking",
+  ]);
+  assert.deepEqual(completionValues(command.getArgumentCompletions("  CLEAR  t")), [
+    "clear thinking",
+  ]);
+  assert.deepEqual(completionValues(command.getArgumentCompletions("model ")), ["model auto"]);
+  assert.deepEqual(completionValues(command.getArgumentCompletions("thinking low ")), []);
 
   await command.handler("status", ctx);
   assert.match(
@@ -912,4 +1164,77 @@ test("librarian tool_result marks error results without flagging successful or u
     undefined,
   );
   assert.equal(await toolResult({ toolName: "bash", details: { status: "error" } }, {}), undefined);
+});
+
+test("librarian closes a failed lock setup and never removes an unidentified or replacement lock", async (t) => {
+  const { tryAcquireCleanupLock, CLEANUP_LOCK_FILE } = (
+    await import("../extensions/librarian/index.ts")
+  ).__test__;
+  const { cacheRoot } = setupLibrarianEnv(t);
+  const originalOpen = fsPromises.open;
+  for (const fault of ["stat", "persistent", "replacement", "writeFile", "sync"]) {
+    const root = path.join(cacheRoot, fault);
+    mkdirSync(root, { recursive: true });
+    const file = path.join(root, CLEANUP_LOCK_FILE);
+    const error = Object.assign(new Error(fault), { code: "EIO" });
+    let handle;
+    const open = t.mock.method(fsPromises, "open", async (target, flags, ...args) => {
+      const current = await originalOpen(target, flags, ...args);
+      if (target !== file || flags !== "wx") return current;
+      handle = current;
+      const method = fault === "writeFile" || fault === "sync" ? fault : "stat";
+      const original = current[method];
+      current[method] = async () => {
+        if (fault !== "persistent") current[method] = original;
+        if (fault === "replacement") {
+          renameSync(file, file + ".old");
+          writeFileSync(file, "new owner");
+        }
+        throw error;
+      };
+      return current;
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(tryAcquireCleanupLock(root), (err) => err === error);
+      assert.equal(handle.fd, -1, fault);
+      if (fault === "replacement") assert.equal(readFileSync(file, "utf8"), "new owner");
+      else if (fault === "persistent") assert.equal(statSync(file).size, 0);
+      else assert.equal(existsSync(file), false, fault);
+    } finally {
+      open.mock.restore();
+      syncBuiltinESMExports();
+      await handle?.close();
+    }
+  }
+});
+
+test("partial usage falls back to components without claiming a provider cost", async () => {
+  const { createEmptyUsage, addSessionEventUsage } = (
+    await import("../extensions/librarian/index.ts")
+  ).__test__;
+  const { normalizeUsage } = await import("../extensions/token-report/tokens-analyzer.ts");
+  const raw = {
+    input: 2,
+    output: 3,
+    cacheRead: 4,
+    cacheWrite: 1,
+    reasoning: 2,
+    cacheWrite1h: 1,
+    cost: { input: 1, output: 2, totalFromProvider: true },
+  };
+  const accumulate = (usage) =>
+    accumulateAssistantMessages(createEmptyUsage, addSessionEventUsage, [
+      { role: "assistant", usage },
+    ]);
+  const partial = accumulate(raw);
+  assert.equal(partial.totalTokens, 10);
+  assert.equal(partial.cost.total, 3);
+  assert.equal(partial.cost.totalFromProvider, undefined);
+  assert.equal(normalizeUsage(raw).costUsd, partial.cost.total);
+  const reported = { ...raw, totalTokens: 99, cost: { ...raw.cost, total: 0 } };
+  assert.equal(accumulate(reported).totalTokens, 99);
+  assert.equal(normalizeUsage(reported).totalTokens, 10);
+  assert.equal(accumulate(reported).cost.total, 0);
+  assert.equal(accumulate(reported).cost.totalFromProvider, true);
 });

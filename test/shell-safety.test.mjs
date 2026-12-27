@@ -103,8 +103,9 @@ function createNestedChainTool() {
   };
 }
 
-async function createPi99HostFixture({ responses, tools, customTools = [] }) {
+async function createPi99HostFixture(t, { responses, tools, customTools = [] }) {
   const cwd = mkdtempSync(path.join(os.tmpdir(), "pi-0-99-permission-fixture-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(path.join(cwd, "fixture.txt"), "nested-safe\\n");
   const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
   const settingsManager = SettingsManager.create(cwd, cwd);
@@ -138,31 +139,18 @@ async function createPi99HostFixture({ responses, tools, customTools = [] }) {
   });
   await resourceLoader.reload();
 
-  try {
-    const { session } = await createAgentSession({
-      cwd,
-      agentDir: cwd,
-      modelRuntime,
-      model: faux.getModel(),
-      resourceLoader,
-      sessionManager: SessionManager.inMemory(),
-      settingsManager,
-      tools,
-      customTools,
-    });
-    return {
-      cwd,
-      events,
-      session,
-      dispose() {
-        session.dispose();
-        rmSync(cwd, { recursive: true, force: true });
-      },
-    };
-  } catch (error) {
-    rmSync(cwd, { recursive: true, force: true });
-    throw error;
-  }
+  const { session } = await createAgentSession({
+    cwd,
+    agentDir: cwd,
+    modelRuntime,
+    model: faux.getModel(),
+    resourceLoader,
+    sessionManager: SessionManager.inMemory(),
+    settingsManager,
+    tools,
+    customTools,
+  });
+  return { cwd, events, session };
 }
 
 test("inline-bash skips extension-origin input before any shell expansion", async () => {
@@ -1265,6 +1253,41 @@ test("permission-gate preserves benign quoted display text while still catching 
   });
 });
 
+test("permission-gate preserves empty quoted arguments and following command boundaries", async () => {
+  const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
+  const { pi, handlers } = createPi();
+  permissionGate(pi);
+  const decide = handlers.get("tool_call");
+  const prompts = [];
+  const ui = {
+    async select(prompt) {
+      prompts.push(prompt);
+      return "No";
+    },
+  };
+
+  for (const command of [
+    "printf ''; rm -rf",
+    'printf "" && rm -rf',
+    "printf ''\nrm -rf",
+    "xargs -E '' rm -rf",
+  ]) {
+    const event = { toolName: "bash", input: { command } };
+    assert.equal((await decide(event, { hasUI: false }))?.block, true, command);
+    assert.deepEqual(await decide(event, { hasUI: true, ui }), {
+      block: true,
+      reason: "Blocked by user",
+    });
+    assert.ok(prompts.pop()?.includes(command));
+  }
+
+  for (const command of ["printf ''; printf ok", 'printf "" && echo "rm -rf"']) {
+    const event = { toolName: "bash", input: { command } };
+    assert.equal(await decide(event, { hasUI: true, ui }), undefined, command);
+  }
+  assert.equal(prompts.length, 0);
+});
+
 test("permission-gate distinguishes safe and dangerous command boundaries", async () => {
   const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
   let prompted = false;
@@ -1313,8 +1336,8 @@ test("permission-gate distinguishes safe and dangerous command boundaries", asyn
   });
 });
 
-test("Pi 0.99 host dispatch guards direct dangerous calls and preserves benign structured results", async () => {
-  const fixture = await createPi99HostFixture({
+test("Pi 0.99 host dispatch guards direct dangerous calls and preserves benign structured results", async (t) => {
+  const fixture = await createPi99HostFixture(t, {
     tools: ["bash"],
     responses: [
       fauxAssistantMessage([
@@ -1364,11 +1387,11 @@ test("Pi 0.99 host dispatch guards direct dangerous calls and preserves benign s
       directEnds.some((event) => event.toolCallId === "direct-danger" && event.isError === true),
     );
   } finally {
-    fixture.dispose();
+    fixture.session.dispose();
   }
 });
 
-test("Pi 0.99 codemode host dispatch guards nested shell/file calls, correlates parallel results, and preserves reentrant output", async () => {
+test("Pi 0.99 codemode host dispatch guards nested shell/file calls, correlates parallel results, and preserves reentrant output", async (t) => {
   const nestedCode = `
 const results = await Promise.allSettled([
   tools.bash({ command: "rm -rf ./pi-dzb7-nested-no-exec" }),
@@ -1381,7 +1404,7 @@ const results = await Promise.allSettled([
 ]);
 return results.map((entry) => entry.status === "fulfilled" ? entry.value : String(entry.reason));
 `;
-  const fixture = await createPi99HostFixture({
+  const fixture = await createPi99HostFixture(t, {
     tools: ["bash", "powershell", "read", "write", "edit", "codemode", "chain_fixture"],
     customTools: [createNestedChainTool()],
     responses: [
@@ -1464,6 +1487,6 @@ return results.map((entry) => entry.status === "fulfilled" ? entry.value : Strin
       ),
     );
   } finally {
-    fixture.dispose();
+    fixture.session.dispose();
   }
 });

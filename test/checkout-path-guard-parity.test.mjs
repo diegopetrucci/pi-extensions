@@ -42,6 +42,14 @@ test("checkout path-guard copies share one containment policy", async (t) => {
   }
 
   for (const { name, module } of modules) {
+    const volume = path.parse(fixture.checkout).root;
+    for (const tool of ["read", "grep", "find", "ls"]) {
+      assert.equal(
+        await module.assertToolPathInsideCwd(volume, fixture.checkout, tool),
+        undefined,
+        name + ": " + tool + " under an explicit filesystem root",
+      );
+    }
     assert.equal(
       await module.assertToolPathInsideCwd(fixture.checkout, "README.md", "read"),
       undefined,
@@ -74,10 +82,7 @@ test("checkout path-guard copies share one containment policy", async (t) => {
 
 test("extension entry points import checkout path guards instead of redefining them", () => {
   assertSharedHelperImports(consumers, "assertToolPathInsideCwd");
-  assertSharedHelperImports(
-    consumers.filter(({ name }) => name !== "agent-workflow-audit"),
-    "getUnsafePathPatternReason",
-  );
+  assertSharedHelperImports(consumers, "checkInspectionPath");
 });
 
 test("generated checkout path guards import isInside from the sibling helper", () => {

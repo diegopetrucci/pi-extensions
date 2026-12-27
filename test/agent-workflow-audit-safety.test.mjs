@@ -46,6 +46,16 @@ test("agent-workflow-audit parses flags, aliases, and focus text", async () => {
     yes: false,
     planOnly: false,
   });
+  assert.deepEqual(parseArgs("--plan-only check help output"), {
+    help: false,
+    yes: false,
+    planOnly: true,
+    focus: "check help output",
+  });
+  assert.equal(parseArgs("help text").focus, "help text");
+  assert.equal(parseArgs("--plan-only help").focus, "help");
+  assert.equal(parseArgs("check --help").help, true);
+  assert.equal(parseArgs("-h check").help, true);
   assert.match(parseArgs("--bogus").error, /Unknown \/agent-workflow-audit option: --bogus/);
 });
 
@@ -54,6 +64,7 @@ test("agent-workflow-audit bash guard keeps execution to documented read-only or
 
   for (const command of [
     "git status --short --branch",
+    "git status && npm test",
     "gh pr view 12",
     "gh api -i repos/o/r",
     "gh --jq .name api repos/o/r",
@@ -64,6 +75,10 @@ test("agent-workflow-audit bash guard keeps execution to documented read-only or
   }
 
   const blockedCases = [
+    ["&&", /non-empty command segments/],
+    ["&& git status", /non-empty command segments/],
+    ["git status &&", /non-empty command segments/],
+    ["git status &&  && npm test", /non-empty command segments/],
     ["git checkout main", /blocks git checkout/],
     ["gh pr review 12", /blocks gh pr review/],
     ["gh api -iXDELETE repos/o/r", /grouped gh api flags/],
@@ -197,6 +212,29 @@ test("agent-workflow-audit records child usage per provider/model once via appen
   assert.equal(calls.find((c) => c.provider === "p2").usage.input, 10);
 });
 
+test("agent-workflow-audit preserves provider billing only for fully billed model totals", async () => {
+  const { createUsageRecorder } = await loadAuditTestUtils();
+  const recorder = createUsageRecorder({ provider: "p", model: "billed" });
+  const billed = { ...usageA, cost: { ...usageA.cost, total: 1.75, totalFromProvider: true } };
+  const estimated = { ...usageA, cost: { ...usageA.cost, totalFromProvider: false } };
+  recorder.handleEvent(assistantEnd("p", "single", billed));
+  recorder.handleEvent(assistantEnd("p", "billed", billed));
+  recorder.handleEvent({ type: "compaction_end", result: { usage: billed } });
+  recorder.handleEvent(assistantEnd("p", "mixed", billed));
+  recorder.handleEvent(assistantEnd("p", "mixed", estimated));
+  recorder.handleEvent(assistantEnd("p", "unspecified", usageA));
+  recorder.handleEvent(assistantEnd("p", "unspecified", billed));
+
+  const costs = {};
+  recorder.flush({ appendUsage: ({ model, usage }) => (costs[model] = usage.cost) });
+  assert.equal(costs.single.total, 1.75);
+  assert.equal(costs.single.totalFromProvider, true);
+  assert.equal(costs.billed.total, 3.5);
+  assert.equal(costs.billed.totalFromProvider, true);
+  assert.equal("totalFromProvider" in costs.mixed, false);
+  assert.equal("totalFromProvider" in costs.unspecified, false);
+});
+
 test("agent-workflow-audit records partial usage on failure and skips zero usage", async () => {
   const { createUsageRecorder } = await loadAuditTestUtils();
   const calls = [];
@@ -237,4 +275,23 @@ test("agent-workflow-audit usage recording is a no-op without pi.appendUsage", a
       },
     }),
   );
+});
+
+test("audit and repository readers keep quoted arguments separate from shell control operators", async () => {
+  const audit = await loadAuditTestUtils();
+  const reader = (await import("../extensions/repo-scout/index.ts")).__test__;
+  for (const command of [
+    'git log --oneline -- "docs/with space.md"',
+    "git diff -- 'two words.txt'",
+    "git status | cat",
+    "git status ; git status",
+  ]) {
+    const allow = !/[|;]/.test(command);
+    assert.equal(
+      audit.getBlockedBashReason(command, { planOnly: false }) === undefined,
+      allow,
+      command,
+    );
+    assert.equal(reader.getBlockedBashReason(command) === undefined, allow, command);
+  }
 });

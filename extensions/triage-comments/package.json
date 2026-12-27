@@ -17,14 +17,21 @@
     "directory": "extensions/triage-comments"
   },
   "files": [
+    "expand-hint.ts",
     "index.ts",
+    "subagent-tool-calls.ts",
     "checkout-path-guard.ts",
     "subagent-mcp.ts",
     "pi-tool-paths.ts",
+    "git-references.ts",
     "is-inside.ts",
+    "assistant-message.ts",
     "subagent-answer.ts",
+    "subagent-runtime.ts",
     "subagent-project-trust.ts",
+    "git-read-policy.ts",
     "read-only-bash.ts",
+    "child-usage.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"
@@ -45,6 +52,6 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.19.0 <26 || >=26.15.1"
+    "node": "^24.24.0 || >=26.15.1"
   }
 }

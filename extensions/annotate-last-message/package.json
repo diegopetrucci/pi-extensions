@@ -18,10 +18,13 @@
   "files": [
     "index.ts",
     "prompt.ts",
+    "window-result.ts",
     "quiet-glimpse.ts",
+    "assistant-message.ts",
     "session.ts",
     "theme.ts",
     "types.ts",
+    "inline-script.ts",
     "ui.ts",
     "web",
     "glimpseui.d.ts",
@@ -45,6 +48,6 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.19.0 <26 || >=26.15.1"
+    "node": "^24.24.0 || >=26.15.1"
   }
 }

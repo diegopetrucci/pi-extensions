@@ -1,7 +1,8 @@
+import { createWindowResult } from "./window-result.js";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { openQuietGlimpse, type QuietGlimpseWindow } from "./quiet-glimpse.js";
-import { composeAnnotateLastMessagePrompt, hasAnnotateLastMessageFeedback } from "./prompt.js";
+import { composeAnnotateLastMessagePrompt } from "./prompt.js";
 import { findLastAssistantMessage } from "./session.js";
 import type {
   AnnotateLastMessageCancelPayload,
@@ -119,58 +120,33 @@ function registerAnnotateLastMessageCommand(pi: ExtensionAPI): void {
       const terminalMessagePromise = new Promise<
         AnnotateLastMessageSubmitPayload | AnnotateLastMessageCancelPayload | null
       >((resolve, reject) => {
-        let settled = false;
-        let closeTimer: ReturnType<typeof setTimeout> | null = null;
-
-        const requestWindowClose = (): void => {
-          try {
-            window.close();
-          } catch {
-            // Ignore races when the native process has already exited.
-          }
-        };
-
-        const cleanup = (): void => {
-          if (closeTimer != null) {
-            clearTimeout(closeTimer);
-            closeTimer = null;
-          }
-          window.removeListener("message", onMessage);
-          window.removeListener("closed", onClosed);
-          window.removeListener("error", onError);
-          if (activeWindow === window) {
-            activeWindow = null;
-          }
-        };
-
-        const settle = (value: AnnotateLastMessageWindowMessage | null): void => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve(value);
-        };
+        const { settle, onClosed, onError } = createWindowResult<AnnotateLastMessageWindowMessage>(
+          window,
+          resolve,
+          reject,
+          () => {
+            window.removeListener("message", onMessage);
+            window.removeListener("closed", onClosed);
+            window.removeListener("error", onError);
+            if (activeWindow === window) {
+              activeWindow = null;
+            }
+          },
+        );
 
         const onMessage = (data: unknown): void => {
-          if (isSubmitPayload(data) || isCancelPayload(data)) {
-            settle(data);
-            requestWindowClose();
-          }
-        };
-
-        const onClosed = (): void => {
-          if (settled || closeTimer != null) return;
-          closeTimer = setTimeout(() => {
-            closeTimer = null;
-            settle(null);
-          }, 250);
-        };
-
-        const onError = (error: Error): void => {
-          if (settled) return;
-          settled = true;
-          requestWindowClose();
-          cleanup();
-          reject(error);
+          if (isSubmitPayload(data)) {
+            if (attempt !== annotationAttempt) return;
+            const latest = findLastAssistantMessage(ctx.sessionManager.getBranch());
+            if (!latest.ok || latest.entryId !== messageResult.entryId) {
+              const warning =
+                "The selected reply changed. Return to the original reply to submit these notes, or copy them before closing.";
+              window.send(`setStatus(${JSON.stringify(warning)}, "error")`);
+              ctx.ui.notify(warning, "warning");
+              return;
+            }
+          } else if (!isCancelPayload(data)) return;
+          settle(data);
         };
 
         window.on("message", onMessage);
@@ -192,12 +168,12 @@ function registerAnnotateLastMessageCommand(pi: ExtensionAPI): void {
             ctx.ui.notify("Annotation cancelled.", "info");
             return;
           }
-          if (!hasAnnotateLastMessageFeedback(result)) {
+          const prompt = composeAnnotateLastMessagePrompt(sourceData, result);
+          if (!prompt) {
             ctx.ui.notify("No annotation feedback submitted.", "info");
             return;
           }
 
-          const prompt = composeAnnotateLastMessagePrompt(sourceData, result);
           pi.sendUserMessage(prompt, { deliverAs: "followUp" });
           ctx.ui.notify("Annotation feedback sent to the agent.", "info");
         } catch (error) {

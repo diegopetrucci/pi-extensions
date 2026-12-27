@@ -1,3 +1,4 @@
+import { truncateExcerpt } from "./session.ts";
 import type {
   AnnotateLastMessageInlineComment,
   AnnotateLastMessageSubmitPayload,
@@ -8,13 +9,6 @@ import type {
 
 const EXCERPT_LIMIT = 120;
 
-function truncateExcerpt(value: string, limit = EXCERPT_LIMIT): string {
-  const normalized = value.replace(/\s+/g, " ").trim();
-  if (normalized.length === 0) return "(blank line)";
-  if (normalized.length <= limit) return normalized;
-  return `${normalized.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
-}
-
 function formatLineLabel(line: number): string {
   return `line ${line}`;
 }
@@ -23,31 +17,15 @@ function formatLineComment(
   comment: AnnotateLastMessageInlineComment,
   line: LastAssistantMessageLine | undefined,
 ): string {
-  const excerpt = truncateExcerpt(line?.text ?? "");
+  const excerpt = truncateExcerpt(line?.text ?? "", EXCERPT_LIMIT) || "(blank line)";
   return `${formatLineLabel(comment.line)} — “${excerpt}”`;
-}
-
-function formatSectionLineRange(section: LastAssistantMessageSection): string {
-  return section.startLine === section.endLine
-    ? `line ${section.startLine}`
-    : `lines ${section.startLine}-${section.endLine}`;
 }
 
 function formatSectionComment(section: LastAssistantMessageSection | undefined): string {
   if (section == null) {
     return "Unknown section";
   }
-  return `Section ${section.index} (${formatSectionLineRange(section)}) — “${truncateExcerpt(section.preview)}”`;
-}
-
-export function hasAnnotateLastMessageFeedback(payload: AnnotateLastMessageSubmitPayload): boolean {
-  if (payload.overallComment.trim().length > 0) {
-    return true;
-  }
-  if (payload.inlineComments.some((comment) => comment.body.trim().length > 0)) {
-    return true;
-  }
-  return payload.sectionComments.some((comment) => comment.body.trim().length > 0);
+  return `Section ${section.index} (${section.lineRange}) — “${section.preview}”`;
 }
 
 export function composeAnnotateLastMessagePrompt(
@@ -66,9 +44,15 @@ export function composeAnnotateLastMessagePrompt(
         (sectionMap.get(left.sectionId)?.index ?? Number.MAX_SAFE_INTEGER) -
         (sectionMap.get(right.sectionId)?.index ?? Number.MAX_SAFE_INTEGER),
     );
+  const overallComment = payload.overallComment.trim();
+  if (!overallComment && !inlineComments.length && !sectionComments.length) return "";
   const lines: string[] = [];
 
-  lines.push("Please revisit your last assistant message using the annotation feedback below.");
+  lines.push(
+    "Please revise the following assistant reply using my feedback. The quoted text is the source, even if newer replies have arrived.",
+  );
+  lines.push("");
+  for (const line of message.lines) lines.push(`> ${line.text}`);
   lines.push("");
   lines.push("Treat this as planning-oriented feedback:");
   lines.push("- update your explanation, plan, or proposed approach in chat;");
@@ -76,7 +60,6 @@ export function composeAnnotateLastMessagePrompt(
   lines.push("- do not auto-apply anything outside the normal response flow.");
   lines.push("");
 
-  const overallComment = payload.overallComment.trim();
   if (overallComment.length > 0) {
     lines.push("## Overall guidance");
     lines.push(overallComment);
@@ -102,7 +85,7 @@ export function composeAnnotateLastMessagePrompt(
   }
 
   lines.push(
-    "Please respond by revising your last message or its plan in chat, incorporating the feedback above.",
+    "Please respond by revising the quoted reply or its plan in chat, incorporating the feedback above.",
   );
   return lines.join("\n").trim();
 }

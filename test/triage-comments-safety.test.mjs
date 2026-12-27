@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { AgentSession } from "@earendil-works/pi-coding-agent";
+import { createRuntimeFixture } from "./support/subagent-runtime.mjs";
 import { accumulateAssistantMessages } from "./support/usage-accumulator.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -225,6 +227,66 @@ test("triage-comments distinguishes caller aborts from internal timeouts", async
     message: "Aborted",
     error: undefined,
   });
+});
+
+async function timeOutTriage(t, onAbort) {
+  const { run } = await createRuntimeFixture(t);
+  const controller = new AbortController();
+  const started = Promise.withResolvers();
+  const prompt = Promise.withResolvers();
+  const disposed = t.mock.method(AgentSession.prototype, "dispose");
+  t.mock.method(AgentSession.prototype, "prompt", function () {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    started.resolve(this);
+    return prompt.promise;
+  });
+  const abort = t.mock.method(AgentSession.prototype, "abort", function () {
+    return onAbort(this, prompt);
+  });
+  const running = run("triage-comments", controller);
+  const session = await started.promise;
+  t.mock.timers.tick(480_000);
+  return { running, controller, session, prompt, abort, disposed };
+}
+
+test("triage_comments returns final usage when a timed-out child aborts asynchronously", async (t) => {
+  const { running, abort, disposed } = await timeOutTriage(t, async (session, prompt) => {
+    // Prompt settlement alone must not end the usage wait while abort is pending.
+    prompt.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    session._emit({
+      type: "message_end",
+      message: { role: "assistant", stopReason: "aborted", usage: { input: 7, totalTokens: 7 } },
+    });
+    throw new Error("shutdown failed after final usage");
+  });
+  const result = await running;
+  assert.equal(result.details.status, "error");
+  assert.match(result.details.error, /timed out/);
+  assert.equal(result.usage.input, 7);
+  assert.equal(abort.mock.callCount(), 1);
+  assert.equal(disposed.mock.callCount(), 1);
+});
+
+test("triage_comments bounds a hung abort and retires a late prompt exactly once", async (t) => {
+  const { running, controller, session, prompt, abort, disposed } = await timeOutTriage(
+    t,
+    () => new Promise(() => {}),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort();
+  t.mock.timers.tick(1000);
+  const result = await running;
+  assert.equal(result.details.status, "error");
+  assert.match(result.details.error, /timed out/);
+  assert.equal(abort.mock.callCount(), 1);
+  assert.equal(disposed.mock.callCount(), 0);
+
+  session._emit({ type: "message_end", message: { role: "assistant", usage: { input: 9 } } });
+  prompt.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(result.usage.input, 0);
+  assert.equal(disposed.mock.callCount(), 1);
 });
 
 test("triage_comments tool_result marks only terminal failures as errors", async () => {
@@ -556,4 +618,12 @@ test("triage-comments git branch guard uses a strict read-only flag allowlist", 
   ]) {
     assert.equal(getBlockedBashReason(command), undefined, command);
   }
+});
+
+test("triage accepts enterprise hosts and # references but rejects invalid PR numbers", async () => {
+  const { parseTriageCommandArgs: parse } = await loadTriageTestUtils();
+  for (const target of ["#7", "https://git.example/acme/app/pull/42"])
+    assert.equal(parse(target).mode, "pr");
+  for (const target of ["#0", "9007199254740992", "https://git.example/acme/app/pull/1e3"])
+    assert.ok(parse(target).error);
 });

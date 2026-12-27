@@ -71,13 +71,14 @@ function createResponseQueue(values, fallback = undefined) {
   };
 }
 
-function createReviewHarness({ execImpl } = {}) {
+function createReviewHarness({ execImpl, branchEntries } = {}) {
   const harness = createExtensionHarness({ execImpl });
   const appendEntries = [];
   const sentUserMessages = [];
 
   harness.pi.appendEntry = (customType, data) => {
     appendEntries.push({ customType, data });
+    branchEntries?.push({ type: "custom", customType, data });
   };
   harness.pi.sendUserMessage = (message, options) => {
     sentUserMessages.push({ message, options });
@@ -405,6 +406,17 @@ test(
   },
 );
 
+test("review preserves quoted Windows paths in folder arguments and the folder picker", () => {
+  const paths = [String.raw`C:\My Project\src`, String.raw`\\server\team docs\notes`];
+  const input = `"${paths[0]}" '${paths[1]}'`;
+  assert.deepEqual(reviewTestApi.parseReviewPaths(input), paths);
+  assert.deepEqual(reviewTestApi.parseArgs(`folder ${input} --extra "check \\"x\\""`), {
+    target: { type: "folder", paths },
+    extraInstruction: 'check "x"',
+  });
+  assert.deepEqual(reviewTestApi.parseReviewPaths(String.raw`"C:\\My Project\\src"`), [paths[0]]);
+});
+
 test(
   "review state and settings helpers keep the latest entries and normalize stored values",
   { concurrency: false },
@@ -660,6 +672,57 @@ test(
   },
 );
 
+test("review prompts preserve literal replacement tokens and placeholder-like input", async () => {
+  const { buildReviewPrompt } = reviewTestApi;
+  const path = "a$&b/$$/src";
+  const title = "Keep {baseBranch} {mergeBaseSha} $& $$";
+  const sha = "$&{title}";
+  const branch = "release/$&-{mergeBaseSha}";
+  const fallback = createGitPi(async () => ({ code: 1, stdout: "" }));
+  const merged = createGitPi(async () => ({ code: 0, stdout: "abc123" }));
+
+  const folder = await buildReviewPrompt(fallback, { type: "folder", paths: [path] });
+  assert.ok(folder.includes(path));
+  const commit = await buildReviewPrompt(fallback, { type: "commit", sha, title });
+  assert.ok(commit.includes(`commit ${sha} ("${title}")`));
+  const untitled = await buildReviewPrompt(fallback, { type: "commit", sha });
+  assert.ok(untitled.includes(`commit ${sha}.`));
+
+  for (const pi of [merged, fallback]) {
+    const base = await buildReviewPrompt(pi, { type: "baseBranch", branch });
+    assert.ok(base.includes(`base branch '${branch}'`));
+    if (pi === fallback) assert.ok(base.includes(`${branch}@{upstream}`));
+    const pr = await buildReviewPrompt(pi, {
+      type: "pullRequest",
+      prNumber: 12,
+      baseBranch: branch,
+      title,
+    });
+    assert.ok(pr.includes(`#12 ("${title}") against the base branch '${branch}'`));
+  }
+});
+
+test("review scopes the diff requirements to changes and allows existing defects in snapshots", async () => {
+  reviewTestApi.resetReviewRuntimeState();
+  const harness = createReviewHarness({ execImpl: createCleanGitExec() });
+  const { ctx } = createReviewCommandContext({
+    entries: ORIGIN_BRANCH,
+    selectResponses: ["Current session", "Current session"],
+  });
+  await harness.reviewHandler("folder src docs", ctx);
+  await harness.reviewHandler("uncommitted", ctx);
+
+  const [snapshot, changes] = harness.sentUserMessages.map(({ message }) => message);
+  assert.match(snapshot, /snapshot review/);
+  assert.match(snapshot, /existing defects in the selected paths/i);
+  assert.match(snapshot, /reference locations in the selected paths/i);
+  assert.ok(snapshot.includes(reviewTestApi.HUMAN_REVIEWER_CALLOUTS));
+  for (const rule of [/introduced in the changes being reviewed/, /overlap with the actual diff/]) {
+    assert.doesNotMatch(snapshot, rule);
+    assert.match(changes, rule);
+  }
+});
+
 test(
   "review command guards non-TUI, active-review, and missing-git-repo paths before starting work",
   { concurrency: false },
@@ -755,6 +818,27 @@ for (const [name, busy] of [
   );
 }
 
+const TRUNCATED_RESULT = {
+  stdout: "partial",
+  stderr: "",
+  code: 143,
+  killed: true,
+  truncated: true,
+};
+
+test("review reports a truncated repository check and stops before PR lookup", async () => {
+  reviewTestApi.resetReviewRuntimeState();
+  const harness = createReviewHarness({ execImpl: async () => TRUNCATED_RESULT });
+  const context = createReviewCommandContext();
+  await harness.reviewHandler("pr 123", context.ctx);
+
+  assert.deepEqual(context.notifications, [
+    { message: "git rev-parse exceeded its output limit", level: "error" },
+  ]);
+  assert.equal(harness.execCalls.length, 1);
+  assert.deepEqual(harness.sentUserMessages, []);
+});
+
 test("review reports a timed-out repository check", { concurrency: false }, async () => {
   reviewTestApi.resetReviewRuntimeState();
   const harness = createReviewHarness({
@@ -775,6 +859,28 @@ test("review reports a timed-out repository check", { concurrency: false }, asyn
 });
 
 for (const { name, command, args, result, message } of [
+  {
+    name: "truncated status check",
+    command: "git",
+    args: ["status", "--porcelain"],
+    result: { ...TRUNCATED_RESULT, stdout: "?? file" },
+    message:
+      "Cannot checkout PR: uncommitted-changes check failed (git status exceeded its output limit).",
+  },
+  {
+    name: "truncated PR lookup",
+    command: "gh",
+    args: ["pr", "view", "123", "--json", "baseRefName,title,headRefName"],
+    result: TRUNCATED_RESULT,
+    message: "gh pr view exceeded its output limit while fetching PR #123.",
+  },
+  {
+    name: "truncated PR checkout",
+    command: "gh",
+    args: ["pr", "checkout", "123"],
+    result: TRUNCATED_RESULT,
+    message: "gh pr checkout exceeded its output limit. Check the working tree before retrying.",
+  },
   {
     name: "timed-out status check",
     command: "git",
@@ -928,6 +1034,11 @@ for (const [name, result, error] of [
   ["another host", { code: 0, stdout: "https://git.example.com/acme/tools" }, /git\.example\.com/],
   ["an empty lookup", { code: 0, stdout: "\n" }, /could not verify/i],
   ["a failed lookup", { code: 1, stdout: "https://github.com/acme/tools" }, /could not verify/i],
+  [
+    "a truncated lookup",
+    { ...TRUNCATED_RESULT, stdout: "https://github.com/acme/tools" },
+    /gh repo view exceeded its output limit/i,
+  ],
   [
     "a timed-out lookup",
     { code: 0, killed: true, stdout: "https://github.com/acme/tools" },
@@ -1351,15 +1462,12 @@ test(
     ]);
 
     reviewTestApi.resetReviewRuntimeState();
-    const staleHarness = createReviewHarness();
+    const branchEntries = [
+      { type: "custom", customType: "review-session", data: { active: true } },
+    ];
+    const staleHarness = createReviewHarness({ branchEntries });
     const staleContext = createReviewCommandContext({
-      branchEntries: [
-        {
-          type: "custom",
-          customType: "review-session",
-          data: { active: true },
-        },
-      ],
+      branchEntries,
     });
     await staleHarness.endReviewHandler("", staleContext.ctx);
     assert.equal(staleContext.selectCalls.length, 0);
@@ -1397,6 +1505,37 @@ test(
     assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, "origin-cancelled-return");
   },
 );
+
+test("end-review clears a missing origin once if state changes during selection", async () => {
+  reviewTestApi.resetReviewRuntimeState();
+  const branchEntries = [
+    { type: "custom", customType: "review-session", data: { active: true, originId: "origin" } },
+  ];
+  const harness = createReviewHarness({ branchEntries });
+  const context = createReviewCommandContext({
+    branchEntries,
+    selectResponses: [
+      async () => {
+        branchEntries.push({
+          type: "custom",
+          customType: "review-session",
+          data: { active: true },
+        });
+        await harness.handlers.get("session_tree")({}, context.ctx);
+        return "Return only";
+      },
+    ],
+  });
+  await harness.endReviewHandler("", context.ctx);
+
+  assert.deepEqual(context.navigateCalls, []);
+  assert.deepEqual(context.notifications, [
+    { message: "Review state was missing origin info; cleared review status.", level: "warning" },
+  ]);
+  assert.deepEqual(harness.appendEntries, [
+    { customType: "review-session", data: { active: false } },
+  ]);
+});
 
 const pageKeybindings = {
   matches(data, id) {
@@ -1520,10 +1659,9 @@ function createLoopSession({ initialBranch, replies, mode = "tui", lateSuccess =
   };
   let reviewOrigin;
   context.ctx.ui.custom = async () => {
-    if (lateSuccess) return { status: "late-success" };
     try {
       await context.ctx.navigateTree(reviewOrigin);
-      return { status: "success" };
+      return { status: lateSuccess ? "late-success" : "success" };
     } catch (error) {
       return { status: "error", error: error.message };
     }
@@ -1659,6 +1797,43 @@ for (const [name, initialBranch] of [
   });
 }
 
+for (const [name, content] of [
+  ["empty", []],
+  ["whitespace-only", [{ type: "text", text: " \n\t " }]],
+  ["thinking-only", [{ type: "thinking", thinking: "pending" }]],
+]) {
+  test(`loop fixing leaves ${name} reviews open as inconclusive`, async () => {
+    const session = await runLoopScenario({
+      initialBranch: ORIGIN_BRANCH,
+      replies: [{ content, stopReason: "stop" }],
+    });
+
+    assert.equal(session.sent.length, 1);
+    assert.deepEqual(session.navigations, ["u1"]);
+    assert.ok(!session.notifications.some(({ message }) => /Loop fixing complete/.test(message)));
+    assert.equal(session.notifications.at(-1).level, "warning");
+    assert.match(session.notifications.at(-1).message, /inconclusive/i);
+    assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, "a-origin");
+    assert.equal(reviewTestApi.getReviewRuntimeState().reviewLoopInProgress, false);
+  });
+}
+
+test("loop fixing reports completed navigation once after late cancellation of a clean pass", async () => {
+  const session = await runLoopScenario({
+    initialBranch: ORIGIN_BRANCH,
+    lateSuccess: true,
+    replies: [{ text: CLEAN_REVIEW_TEXT }],
+  });
+
+  assert.deepEqual(session.navigations, ["u1", "a-origin"]);
+  assert.equal(session.sent.length, 1);
+  assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, undefined);
+  const warnings = session.notifications.filter(({ level }) => level === "warning");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /review already completed/);
+  assert.equal(session.notifications.at(-1), warnings[0]);
+});
+
 test(
   "loop fixing stops with a warning when end-review cancellation arrives too late",
   { concurrency: false },
@@ -1708,6 +1883,7 @@ const isBranchList = (args) => args[0] === "branch" && args[1] === "--format=%(r
 const isLog = (args) => args[0] === "log";
 
 for (const [label, result, phrase] of [
+  ["was truncated", TRUNCATED_RESULT, "exceeded its output limit"],
   ["timed out", { stdout: "", stderr: "", code: 0, killed: true }, "timed out"],
   ["failed", { stdout: "", stderr: "boom", code: 128 }, "failed"],
 ]) {
