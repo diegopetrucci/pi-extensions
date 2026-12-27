@@ -1,3 +1,4 @@
+import { isNonArrayRecord as isObject } from "./object-guards.ts";
 /**
  * Pure tool-call pairing logic.
  *
@@ -80,10 +81,6 @@ export function computeMedian(values: number[]): number | null {
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /**
  * Return the best available timestamp from a message entry.

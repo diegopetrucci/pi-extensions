@@ -16,6 +16,7 @@
   },
   "files": [
     "index.ts",
+    "object-guards.ts",
     "config.ts",
     "README.md",
     "CHANGELOG.md",

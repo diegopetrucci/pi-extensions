@@ -166,12 +166,20 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/inline-script.ts`,
     }),
   ),
-  ...["annotate-git-diff", "context-cap", "context-inspector", "dynamic-context-pruning"].map(
-    (role) =>
-      Object.freeze({
-        source: "shared/object-guards/object-guards.ts",
-        destination: `extensions/${role}/object-guards.ts`,
-      }),
+  ...[
+    "annotate-git-diff",
+    "context-cap",
+    "context-inspector",
+    "dynamic-context-pruning",
+    "fast",
+    "project-mcp-json",
+    "token-report",
+    "web-scout",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/object-guards/object-guards.ts",
+      destination: `extensions/${role}/object-guards.ts`,
+    }),
   ),
   Object.freeze({
     source: "shared/pi-tool-paths/pi-tool-paths.ts",

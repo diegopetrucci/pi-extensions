@@ -1,3 +1,4 @@
+import { isNonArrayRecord as isRecord } from "./object-guards.ts";
 import {
   classifyRunFailure,
   createTurnGuard,
@@ -98,10 +99,6 @@ function buildExaUrl(apiKey: string | undefined): string {
 }
 
 const EXA_REQUEST_ID = 1;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Parses either a plain JSON-RPC body or an SSE stream with `data:` lines. */
 function parseExaResponseBody(body: string): unknown {

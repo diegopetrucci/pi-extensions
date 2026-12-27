@@ -18,6 +18,7 @@
   },
   "files": [
     "index.ts",
+    "object-guards.ts",
     "subagent-thinking.ts",
     "subagent-tool-calls.ts",
     "checkout-path-guard.ts",
