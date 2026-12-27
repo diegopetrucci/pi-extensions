@@ -17,9 +17,17 @@
   },
   "files": [
     "index.ts",
+    "subagent-thinking.ts",
+    "subagent-tool-calls.ts",
+    "builtin-tools.ts",
+    "subagent-mcp.ts",
     "pi-tool-paths.ts",
     "is-inside.ts",
+    "assistant-message.ts",
+    "subagent-answer.ts",
+    "subagent-runtime.ts",
     "subagent-project-trust.ts",
+    "child-usage.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"
@@ -39,6 +47,6 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.19.0 <26 || >=26.15.1"
+    "node": "^24.24.0 || >=26.15.1"
   }
 }

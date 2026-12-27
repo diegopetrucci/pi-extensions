@@ -364,19 +364,10 @@ test("librarian: absolute existing and missing paths inside a Bob's repo workspa
 
 test("librarian BUG-006: relative in-workspace read allowed when workspace is a symlink", async (t) => {
   const createGuard = await loadLibrarianGuard();
-  const realWorkspace = mkdtempSync(path.join(os.tmpdir(), "lib-real-ws-"));
-  const symlinkWorkspace = path.join(os.tmpdir(), `lib-sym-ws-${Date.now()}`);
-  const cacheRoot = mkdtempSync(path.join(os.tmpdir(), "lib-guard-cache-"));
-  t.after(() => {
-    rmSync(realWorkspace, { recursive: true, force: true });
-    try {
-      rmSync(symlinkWorkspace, { force: true });
-    } catch {}
-    rmSync(cacheRoot, { recursive: true, force: true });
-  });
-
+  const realWorkspace = makeTemp(t, "lib-real-ws-");
+  const symlinkWorkspace = makeDirectoryAlias(t, realWorkspace);
+  const cacheRoot = makeTemp(t, "lib-guard-cache-");
   writeFileSync(path.join(realWorkspace, "evidence.md"), "inside");
-  symlinkSync(realWorkspace, symlinkWorkspace);
 
   // Guard is created with the symlinked path as workspace
   const handlers = createGuardHandlerMap(
@@ -420,20 +411,46 @@ test("librarian BUG-006: symlink escaping workspace is still blocked", async (t)
   assert.equal(result?.block, true, "symlink escaping workspace must be blocked");
 });
 
+test("librarian: a disabled root cache leaves GitHub lookups available", async (t) => {
+  const createGuard = await loadLibrarianGuard();
+  const workspace = makeTemp(t, "lib-no-cache-");
+  const cacheRoot = path.parse(workspace).root;
+  const guard = createGuard({ workspace, cacheRoot, cacheEnabled: false, maxTurns: 5 });
+  const call = createGuardHandlerMap(guard).get("tool_call");
+  const bash = (command) => call({ toolName: "bash", input: { command } });
+  assert.equal(await bash("gh repo view owner/repo"), undefined);
+  assert.equal((await bash("gh repo clone owner/repo"))?.block, true);
+});
+
+test("librarian: a root cache or alias grants no reads beyond the workspace", async (t) => {
+  const createGuard = await loadLibrarianGuard();
+  const dir = makeTemp(t, "lib-volume-");
+  const volume = path.parse(dir).root;
+  const alias = path.join(dir, "alias");
+  symlinkSync(volume, alias, "dir");
+  const workspace = path.join(dir, "workspace");
+  mkdirSync(workspace);
+  for (const cacheRoot of [volume, alias]) {
+    const guard = createGuard({ workspace, cacheRoot, cacheEnabled: true, maxTurns: 5 });
+    assert.equal((await callGuardHook(guard, "read", volume))?.block, true);
+    assert.equal((await callGuardHook(guard, "read", path.join(dir, "other")))?.block, true);
+    assert.equal(await callGuardHook(guard, "read", path.join(workspace, "note")), undefined);
+    const swapped = createGuard({
+      workspace: cacheRoot,
+      cacheRoot: workspace,
+      cacheEnabled: false,
+      maxTurns: 5,
+    });
+    assert.equal((await callGuardHook(swapped, "read", path.join(workspace, "note")))?.block, true);
+  }
+});
+
 test("librarian BUG-006: read allowed from cache root when cache is enabled", async (t) => {
   const createGuard = await loadLibrarianGuard();
-  const workspace = mkdtempSync(path.join(os.tmpdir(), "lib-guard-ws-"));
-  const realCacheRoot = mkdtempSync(path.join(os.tmpdir(), "lib-real-cache-"));
-  const symlinkCache = path.join(os.tmpdir(), `lib-sym-cache-${Date.now()}`);
-  t.after(() => {
-    rmSync(workspace, { recursive: true, force: true });
-    rmSync(realCacheRoot, { recursive: true, force: true });
-    try {
-      rmSync(symlinkCache, { force: true });
-    } catch {}
-  });
+  const workspace = makeTemp(t, "lib-guard-ws-");
+  const realCacheRoot = makeTemp(t, "lib-real-cache-");
+  const symlinkCache = makeDirectoryAlias(t, realCacheRoot);
   writeFileSync(path.join(realCacheRoot, "cached.md"), "cached content");
-  symlinkSync(realCacheRoot, symlinkCache);
 
   // Guard created with symlinked cache root
   const handlers = createGuardHandlerMap(
@@ -721,16 +738,9 @@ test("NFD variant: escape symlink blocked when path resolves via NFD fallback", 
 
 for (const [extName, makeFactory] of Object.entries(guardFactories)) {
   test(`${extName}: relative in-root read through symlinked-alias workspace is allowed`, async (t) => {
-    const realRoot = mkdtempSync(path.join(os.tmpdir(), `${extName}-real-root-`));
-    const symlinkRoot = path.join(os.tmpdir(), `${extName}-sym-root-${Date.now()}`);
-    t.after(() => {
-      rmSync(realRoot, { recursive: true, force: true });
-      try {
-        rmSync(symlinkRoot, { force: true });
-      } catch {}
-    });
+    const realRoot = makeTemp(t, `${extName}-real-root-`);
+    const symlinkRoot = makeDirectoryAlias(t, realRoot);
     writeFileSync(path.join(realRoot, "readme.txt"), "INSIDE_CONTENT");
-    symlinkSync(realRoot, symlinkRoot);
 
     // Guard uses the symlinked alias as its cwd
     const result = await callGuardHook(makeFactory(symlinkRoot), "read", "readme.txt");
@@ -742,15 +752,8 @@ for (const [extName, makeFactory] of Object.entries(guardFactories)) {
   });
 
   test(`${extName}: missing relative target through alias workspace is allowed`, async (t) => {
-    const realRoot = mkdtempSync(path.join(os.tmpdir(), `${extName}-real-root-`));
-    const symlinkRoot = path.join(os.tmpdir(), `${extName}-sym-root-${Date.now()}`);
-    t.after(() => {
-      rmSync(realRoot, { recursive: true, force: true });
-      try {
-        rmSync(symlinkRoot, { force: true });
-      } catch {}
-    });
-    symlinkSync(realRoot, symlinkRoot);
+    const realRoot = makeTemp(t, `${extName}-real-root-`);
+    const symlinkRoot = makeDirectoryAlias(t, realRoot);
 
     // Missing file resolves lexically inside the alias root; must be allowed
     const result = await callGuardHook(makeFactory(symlinkRoot), "read", "nonexistent.txt");
@@ -825,17 +828,9 @@ for (const [extName, assertFn] of Object.entries(assertFns)) {
 
 test("librarian BUG-006: missing relative target through alias workspace is allowed", async (t) => {
   const createGuard = await loadLibrarianGuard();
-  const realWorkspace = mkdtempSync(path.join(os.tmpdir(), "lib-missing-ws-"));
-  const symlinkWorkspace = path.join(os.tmpdir(), `lib-missing-sym-${Date.now()}`);
-  const cacheRoot = mkdtempSync(path.join(os.tmpdir(), "lib-missing-cache-"));
-  t.after(() => {
-    rmSync(realWorkspace, { recursive: true, force: true });
-    rmSync(cacheRoot, { recursive: true, force: true });
-    try {
-      rmSync(symlinkWorkspace, { force: true });
-    } catch {}
-  });
-  symlinkSync(realWorkspace, symlinkWorkspace);
+  const realWorkspace = makeTemp(t, "lib-missing-ws-");
+  const symlinkWorkspace = makeDirectoryAlias(t, realWorkspace);
+  const cacheRoot = makeTemp(t, "lib-missing-cache-");
 
   const handlers = createGuardHandlerMap(
     createGuard({ maxTurns: 5, workspace: symlinkWorkspace, cacheRoot, cacheEnabled: false }),
@@ -877,6 +872,12 @@ function makeTemp(t, prefix) {
   const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+function makeDirectoryAlias(t, target) {
+  const alias = path.join(makeTemp(t, "guard-alias-"), "alias");
+  symlinkSync(target, alias, "dir");
+  return alias;
 }
 
 for (const [extName, assertFn] of Object.entries(checkoutGuards)) {
@@ -1025,6 +1026,23 @@ for (const [extName, utils] of Object.entries({
 const devUtils = await loadTestUtils("extensions/developer/index.ts");
 const trUtils = await loadTestUtils("extensions/test-runner/index.ts");
 const MUTATION_TOOLS = ["write", "edit"];
+
+test("developer: filesystem roots and aliases cannot authorize write or edit", async (t) => {
+  const dir = makeTemp(t, "developer-volume-");
+  const volume = path.parse(dir).root;
+  const alias = path.join(dir, "alias");
+  symlinkSync(volume, alias, "dir");
+  const target = path.join(dir, "note.txt");
+  for (const cwd of [volume, alias]) {
+    const guard = devUtils.createDeveloperRuntimeGuardExtension({ cwd, maxTurns: 5 });
+    for (const tool of MUTATION_TOOLS) {
+      const result = await callGuardHook(guard, tool, target);
+      assert.equal(result?.block, true);
+      assert.match(result.reason, /filesystem root/);
+    }
+    assert.equal(await callGuardHook(guard, "read", target), undefined);
+  }
+});
 
 for (const name of ["Bob's repo", "caf\u00e9", "x AM.y"]) {
   test(`developer: write/edit inside checkout "${name}" are allowed (relative and absolute)`, async (t) => {

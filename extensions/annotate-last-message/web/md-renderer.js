@@ -31,7 +31,8 @@
     // indentation. A line with 4+ leading spaces is an indented code block
     // and must not be treated as a fence delimiter.
     const m = /^ {0,3}(```+|~~~+)/.exec(text);
-    return m ? { char: m[1][0], len: m[1].length } : null;
+    if (!m || (m[1][0] === "`" && text.includes("`", m[0].length))) return null;
+    return { char: m[1][0], len: m[1].length };
   }
 
   /**
@@ -93,8 +94,8 @@
    *   { type: 'heading', level: 1-6, text: string }
    *   { type: 'hr' }
    *   { type: 'blockquote', text: string }
-   *   { type: 'ul', indent: string, bullet: string, text: string }
-   *   { type: 'ol', indent: string, bullet: string, text: string }
+   *   { type: 'ul', indent: string, bullet: string, separator: string, text: string }
+   *   { type: 'ol', indent: string, bullet: string, separator: string, text: string }
    *   { type: 'plain', text: string }
    */
   function classifyLine(text) {
@@ -112,7 +113,7 @@
     // must render literally. List markers are exempt: they preserve every
     // source character and only restyle the bullet, so nested-list
     // indentation stays lenient.
-    const blockSafe = indentLen <= 3;
+    const blockSafe = /^ {0,3}$/.test(text.slice(0, indentLen));
 
     // ATX heading: # … through ###### …
     // The heading content may optionally end with a closing # sequence.
@@ -138,16 +139,10 @@
       }
     }
 
-    // Unordered list item: optional indent + (- * +) + one or more spaces + text
-    const ulMatch = /^(\s*)([-*+])[ \t]+(.*)/.exec(text);
-    if (ulMatch) {
-      return { type: "ul", indent: ulMatch[1], bullet: ulMatch[2], text: ulMatch[3] };
-    }
-
-    // Ordered list item: optional indent + number. + one or more spaces + text
-    const olMatch = /^(\s*)(\d+\.)[ \t]+(.*)/.exec(text);
-    if (olMatch) {
-      return { type: "ol", indent: olMatch[1], bullet: olMatch[2], text: olMatch[3] };
+    const list = /^([ \t]*)([-*+]|\d+\.)([ \t]+)(.*)/.exec(text);
+    if (list) {
+      const [, indent, bullet, separator, content] = list;
+      return { type: bullet.endsWith(".") ? "ol" : "ul", indent, bullet, separator, text: content };
     }
 
     return { type: "plain", text };
@@ -158,14 +153,22 @@
   // -------------------------------------------------------------------------
 
   function isMarkdownSpecial(ch) {
-    return ch === "*" || ch === "_" || ch === "~" || ch === "`" || ch === "[" || ch === "\\";
+    return (
+      ch === "*" ||
+      ch === "_" ||
+      ch === "~" ||
+      ch === "`" ||
+      ch === "[" ||
+      ch === "]" ||
+      ch === "\\"
+    );
   }
 
   /**
-   * Try to parse an inline code span starting at position i.
-   * Returns { codeText, end } on success, null on failure.
+   * An unmatched run is literal in its entirety. Retrying each suffix can
+   * invent a shorter opener and repeatedly rescan the same characters.
    */
-  function tryParseCodeSpan(text, i) {
+  function readCodeSpan(text, i) {
     // Count opening backtick run.
     let tickCount = 0;
     while (i + tickCount < text.length && text[i + tickCount] === "`") tickCount++;
@@ -185,21 +188,14 @@
       }
       j += runLen;
     }
-    return null;
+    return { codeText: null, end: contentStart };
   }
 
-  /**
-   * Find the closing position of an emphasis/strikethrough marker.
-   * Skips over backslash escapes and inline code spans.
-   * For single-char markers (star or underscore) the closer must be an
-   * isolated run of exactly 1; for 2- or 3-char markers the run must be
-   * exactly that length. Returns -1 if not found.
-   *
-   * When checkIntraword is true (used for underscore-based delimiters),
-   * a candidate closing run that is flanked by alphanumerics on both sides
-   * is skipped — CommonMark's intraword-underscore rule.
-   */
-  function findEmphasisCloser(text, marker, from, checkIntraword = false) {
+  function isIntraword(text, start, end) {
+    return /[a-zA-Z0-9]/.test(text[start - 1] ?? "") && /[a-zA-Z0-9]/.test(text[end] ?? "");
+  }
+
+  function findEmphasisCloser(text, marker, from) {
     const mLen = marker.length;
     const mChar = marker[0];
     let j = from;
@@ -213,32 +209,19 @@
 
       // Inline code span: skip its entire content.
       if (text[j] === "`") {
-        let tickCount = 0;
-        while (j + tickCount < text.length && text[j + tickCount] === "`") tickCount++;
-        const closeAt = text.indexOf("`".repeat(tickCount), j + tickCount);
-        j = closeAt === -1 ? text.length : closeAt + tickCount;
+        j = readCodeSpan(text, j).end;
         continue;
       }
 
       if (text[j] === mChar) {
+        if (marker === "~~" && text[j + 1] === "~") return j;
         // Measure the run length at this position.
         let runLen = 0;
         while (j + runLen < text.length && text[j + runLen] === mChar) runLen++;
 
-        if (runLen === mLen) {
-          if (checkIntraword) {
-            // Underscore-based closing delimiter flanked by alphanumerics
-            // on both sides is intraword and cannot close emphasis.
-            const charBefore = j > 0 ? text[j - 1] : "";
-            const charAfter = j + mLen < text.length ? text[j + mLen] : "";
-            if (/[a-zA-Z0-9]/.test(charBefore) && /[a-zA-Z0-9]/.test(charAfter)) {
-              j += runLen;
-              continue;
-            }
-          }
+        if (runLen === mLen && !(mChar === "_" && isIntraword(text, j, j + runLen))) {
           return j;
         }
-        // Wrong run length — skip the whole run and keep scanning.
         j += runLen;
         continue;
       }
@@ -272,26 +255,41 @@
     }
   }
 
+  // Index each delimiter pair once, including nested destinations. Only
+  // labels interpret inline code. The URL itself stays literal.
+  function matchPairs(text, open, close) {
+    const matches = new Map();
+    const stack = [];
+    for (let k = 0; k < text.length; k++) {
+      if (text[k] === "\\") {
+        k++;
+      } else if (open === "[" && text[k] === "`") {
+        k = readCodeSpan(text, k).end - 1;
+      } else if (text[k] === open) {
+        stack.push(k);
+      } else if (text[k] === close && stack.length > 0) {
+        matches.set(stack.pop(), k);
+      }
+    }
+    return matches;
+  }
+
   function parseInlineSpans(text) {
     const tokens = [];
     let i = 0;
     let buf = "";
-    let bracketMatches = null;
+    let bracketMatches, parenthesisMatches;
+    const closers = new Map();
 
-    // Match raw brackets once per parse call; suffix rescans make runs quadratic.
-    function getBracketMatches() {
-      if (bracketMatches !== null) return bracketMatches;
-
-      bracketMatches = new Map();
-      const stack = [];
-      for (let k = 0; k < text.length; k++) {
-        if (text[k] === "[") {
-          stack.push(k);
-        } else if (text[k] === "]" && stack.length > 0) {
-          bracketMatches.set(stack.pop(), k);
-        }
+    // Openers advance monotonically. Reuse each search until we pass its
+    // result, including when a marker has no possible closer left.
+    function nextCloser(marker, from) {
+      let close = closers.get(marker);
+      if (close === undefined || (close !== -1 && close < from)) {
+        close = findEmphasisCloser(text, marker, from);
+        closers.set(marker, close);
       }
-      return bracketMatches;
+      return close;
     }
 
     function flush() {
@@ -313,25 +311,26 @@
 
       // Inline code span.
       if (ch === "`") {
-        const result = tryParseCodeSpan(text, i);
-        if (result) {
+        const { codeText, end } = readCodeSpan(text, i);
+        if (codeText === null) {
+          buf += text.slice(i, end);
+        } else {
           flush();
-          tokens.push({ type: "code", text: result.codeText });
-          i = result.end;
-          continue;
+          tokens.push({ type: "code", text: codeText });
         }
-        buf += ch;
-        i++;
+        i = end;
         continue;
       }
 
       // Link: [label](url)
       if (ch === "[") {
-        const closeLabel = getBracketMatches().get(i) ?? -1;
+        bracketMatches ??= matchPairs(text, "[", "]");
+        const closeLabel = bracketMatches.get(i) ?? -1;
         if (closeLabel !== -1 && text[closeLabel + 1] === "(") {
           const urlStart = closeLabel + 2;
-          const closeUrl = text.indexOf(")", urlStart);
-          if (closeUrl !== -1) {
+          parenthesisMatches ??= matchPairs(text, "(", ")");
+          const closeUrl = parenthesisMatches.get(closeLabel + 1);
+          if (closeUrl !== undefined) {
             flush();
             const labelText = text.slice(i + 1, closeLabel);
             const url = text.slice(urlStart, closeUrl);
@@ -345,98 +344,40 @@
         continue;
       }
 
-      // Bold+italic: ***text*** or ___text___
-      if (
-        (ch === "*" && text[i + 1] === "*" && text[i + 2] === "*") ||
-        (ch === "_" && text[i + 1] === "_" && text[i + 2] === "_")
-      ) {
-        // Underscore-based opening: skip if flanked by alphanumerics
-        // on both sides (CommonMark intraword-underscore rule).
-        if (ch === "_") {
-          const charBefore = i > 0 ? text[i - 1] : "";
-          const charAfter = i + 3 < text.length ? text[i + 3] : "";
-          if (/[a-zA-Z0-9]/.test(charBefore) && /[a-zA-Z0-9]/.test(charAfter)) {
-            buf += ch.repeat(3);
-            i += 3;
-            continue;
-          }
-        }
-        const marker = ch.repeat(3);
-        const closeIdx = findEmphasisCloser(text, marker, i + 3, ch === "_");
-        if (closeIdx !== -1) {
-          const inner = text.slice(i + 3, closeIdx);
-          if (inner.length > 0 && inner[0] !== " " && inner[inner.length - 1] !== " ") {
-            flush();
-            tokens.push({ type: "boldItalic", children: parseInlineSpans(inner) });
-            i = closeIdx + 3;
-            continue;
-          }
-        }
-      }
+      if (ch === "*" || ch === "_") {
+        let end = i + 1;
+        while (text[end] === ch) end++;
+        // Only a suffix of up to three markers can open emphasis.
+        for (let width = Math.min(3, end - i); width > 0; width--) {
+          const start = end - width;
+          if (ch === "_" && isIntraword(text, start, end)) break;
+          const marker = ch.repeat(width);
+          const close = nextCloser(marker, end);
+          if (close <= end || text[end] === " " || text[close - 1] === " ") continue;
 
-      // Bold: **text** or __text__
-      if (
-        (ch === "*" && text[i + 1] === "*" && text[i + 2] !== "*") ||
-        (ch === "_" && text[i + 1] === "_" && text[i + 2] !== "_")
-      ) {
-        // Underscore-based opening: skip if flanked by alphanumerics
-        // on both sides (CommonMark intraword-underscore rule).
-        if (ch === "_") {
-          const charBefore = i > 0 ? text[i - 1] : "";
-          const charAfter = i + 2 < text.length ? text[i + 2] : "";
-          if (/[a-zA-Z0-9]/.test(charBefore) && /[a-zA-Z0-9]/.test(charAfter)) {
-            buf += ch.repeat(2);
-            i += 2;
-            continue;
-          }
+          buf += text.slice(i, start);
+          flush();
+          const type = width === 3 ? "boldItalic" : width === 2 ? "bold" : "italic";
+          tokens.push({ type, children: parseInlineSpans(text.slice(end, close)) });
+          i = close + width;
+          break;
         }
-        const marker = ch.repeat(2);
-        const closeIdx = findEmphasisCloser(text, marker, i + 2, ch === "_");
-        if (closeIdx !== -1) {
-          const inner = text.slice(i + 2, closeIdx);
-          if (inner.length > 0 && inner[0] !== " " && inner[inner.length - 1] !== " ") {
-            flush();
-            tokens.push({ type: "bold", children: parseInlineSpans(inner) });
-            i = closeIdx + 2;
-            continue;
-          }
+        if (i < end) {
+          buf += text.slice(i, end);
+          i = end;
         }
+        continue;
       }
 
       // Strikethrough: ~~text~~
       if (ch === "~" && text[i + 1] === "~") {
-        const closeIdx = text.indexOf("~~", i + 2);
+        const closeIdx = nextCloser("~~", i + 2);
         if (closeIdx !== -1) {
           const inner = text.slice(i + 2, closeIdx);
           if (inner.length > 0) {
             flush();
             tokens.push({ type: "strikethrough", children: parseInlineSpans(inner) });
             i = closeIdx + 2;
-            continue;
-          }
-        }
-      }
-
-      // Italic: *text* or _text_  (single marker, not start of ** or ***)
-      if ((ch === "*" && text[i + 1] !== "*") || (ch === "_" && text[i + 1] !== "_")) {
-        // Underscore-based opening: skip if flanked by alphanumerics
-        // on both sides (CommonMark intraword-underscore rule).
-        if (ch === "_") {
-          const charBefore = i > 0 ? text[i - 1] : "";
-          const charAfter = i + 1 < text.length ? text[i + 1] : "";
-          if (/[a-zA-Z0-9]/.test(charBefore) && /[a-zA-Z0-9]/.test(charAfter)) {
-            buf += ch;
-            i += 1;
-            continue;
-          }
-        }
-        const closeIdx = findEmphasisCloser(text, ch, i + 1, ch === "_");
-        if (closeIdx !== -1) {
-          const inner = text.slice(i + 1, closeIdx);
-          if (inner.length > 0 && inner[0] !== " " && inner[inner.length - 1] !== " ") {
-            flush();
-            tokens.push({ type: "italic", children: parseInlineSpans(inner) });
-            i = closeIdx + 1;
             continue;
           }
         }

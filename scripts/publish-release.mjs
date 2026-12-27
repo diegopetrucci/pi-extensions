@@ -5,26 +5,36 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import {
+  PUBLIC_REGISTRY,
+  REGISTRY_READ_TIMEOUT_MS,
+  REPOSITORY as TRUSTED_REPOSITORY,
+} from "./release-targets.mjs";
+import { packArgs, singlePackResult } from "./release-pack.mjs";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
-import { discoverPackages, findRoot, isExactNotFound, releaseOrder } from "./release-workspace.mjs";
+import {
+  assertStablePackageVersion,
+  isReleaseVersion,
+  discoverPackages,
+  findRoot,
+  isExactNotFound,
+  releaseOrder,
+} from "./release-workspace.mjs";
 
+import { parseEvidence } from "./release-evidence.mjs";
+export { parseEvidence };
 export { gzipPayloadEqual } from "./gzip-payload.mjs";
 
 const execFileAsync = promisify(execFile);
-export const PUBLIC_REGISTRY = "https://registry.npmjs.org";
-const REGISTRY_READ_TIMEOUT_MS = 60_000;
-const TRUSTED_REPOSITORY = "diegopetrucci/pi-extensions";
+export { PUBLIC_REGISTRY };
 const TRUSTED_WORKFLOW = "publish.yml";
 const TRUSTED_ENVIRONMENT = "npm-release";
 const PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS = 5_000;
 // npm accepted pi-context-cap@0.1.11 during v0.1.66 and pi-inline-bash@0.1.16
 // during v0.1.86 but kept returning 404 for longer than the earlier windows
 // (the latter became visible about 14 minutes after npm accepted the publish).
-// 301 attempts means 300 sleeps of 5s, a 25-minute bound that stays within the
-// 45-minute publish job timeout before an idempotent rerun.
-const PUBLISHED_VISIBILITY_RETRY_ATTEMPTS = 301;
-const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
-const RELEASE_VERSION_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+// Each accepted package has one deadline for all registry reads and retry waits.
+const PUBLISHED_VISIBILITY_TIMEOUT_MS = 25 * 60_000;
 
 async function defaultRun(file, args, options = {}) {
   try {
@@ -119,40 +129,11 @@ function isolatedNpmEnvironment(env, userConfig, globalConfig) {
   return clean;
 }
 
-export function parseEvidence(content, filePath) {
-  const match = content.match(/<!-- prepare-release:packages (\[[^\n]*\]) -->/);
-  if (!match) throw new Error(`Release document lacks managed package evidence: ${filePath}`);
-  let parsed;
-  try {
-    parsed = JSON.parse(match[1]);
-  } catch {
-    throw new Error(`Release document has malformed managed package evidence: ${filePath}`);
-  }
-  if (!Array.isArray(parsed) || parsed.length === 0)
-    throw new Error(`Release document has empty managed package evidence: ${filePath}`);
-  const seen = new Set();
-  return parsed.map((entry, index) => {
-    if (!Array.isArray(entry) || entry.length !== 2)
-      throw new Error(`Release document evidence entry ${index + 1} is invalid: ${filePath}`);
-    const [name, version] = entry;
-    if (
-      typeof name !== "string" ||
-      name.length === 0 ||
-      typeof version !== "string" ||
-      !EXACT_VERSION_RE.test(version)
-    ) {
-      throw new Error(`Release document evidence entry ${index + 1} is invalid: ${filePath}`);
-    }
-    if (seen.has(name)) throw new Error(`Release document evidence repeats ${name}: ${filePath}`);
-    seen.add(name);
-    return { name, version };
-  });
-}
-
 function evidenceOrder(packagesByName, evidence) {
-  return evidence.map(({ name }) => {
+  return evidence.map(({ name, version }) => {
     const pkg = packagesByName.get(name);
     if (!pkg) throw new Error(`Release evidence references an unknown package: ${name}`);
+    assertStablePackageVersion(name, version);
     return pkg;
   });
 }
@@ -171,15 +152,7 @@ function assertEvidenceOrder(selected, evidence) {
 }
 
 function parsePack(stdout, label) {
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    throw new Error(`Invalid npm pack JSON for ${label}`);
-  }
-  if (!Array.isArray(parsed) || parsed.length !== 1)
-    throw new Error(`Expected one npm pack result for ${label}`);
-  const pack = parsed[0];
+  const pack = singlePackResult(stdout, label);
   const files = Array.isArray(pack.files)
     ? pack.files
         .map((file) => ({ path: file.path, size: file.size ?? null, mode: file.mode ?? null }))
@@ -214,14 +187,7 @@ async function packArtifact(pkg, run, destination) {
   const result = await checked(
     run,
     "npm",
-    [
-      "pack",
-      "--json",
-      "--ignore-scripts",
-      "--pack-destination",
-      destination,
-      `--registry=${PUBLIC_REGISTRY}`,
-    ],
+    packArgs(destination, PUBLIC_REGISTRY),
     { cwd: pkg.root },
     `local pack for ${pkg.name}`,
   );
@@ -274,16 +240,8 @@ async function publishedPayloadMatches(spec, expectedPack, run, root) {
     const result = await checked(
       run,
       "npm",
-      [
-        "pack",
-        spec,
-        "--json",
-        "--ignore-scripts",
-        "--pack-destination",
-        tempRoot,
-        `--registry=${PUBLIC_REGISTRY}`,
-      ],
-      { cwd: root },
+      packArgs(tempRoot, PUBLIC_REGISTRY, spec),
+      { cwd: root, timeout: REGISTRY_READ_TIMEOUT_MS },
       `download published tarball for ${spec}`,
     );
     const publishedPack = parsePack(result.stdout, spec);
@@ -452,24 +410,23 @@ function defaultSleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function verifyPublishedWithRetry(
-  pkg,
-  version,
-  expectedPack,
-  run,
-  root,
-  sleep,
-  attempts = PUBLISHED_VISIBILITY_RETRY_ATTEMPTS,
-) {
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    // Only an exact not-found is propagation delay. Integrity mismatches and other registry errors throw from checkPublishedVersion.
-    if (await checkPublishedVersion(pkg, version, expectedPack, run, root)) {
-      await checkLatestTag(pkg, version, run, root);
-      return;
-    }
-    if (attempt < attempts) await sleep(PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS);
+async function verifyPublishedWithRetry(pkg, version, expectedPack, run, root, sleep, now) {
+  const deadline = now() + PUBLISHED_VISIBILITY_TIMEOUT_MS;
+  function remainingTime() {
+    const remaining = Math.floor(deadline - now());
+    if (remaining <= 0)
+      throw new Error(`Published package did not become visible: ${pkg.name}@${version}`);
+    return remaining;
   }
-  throw new Error(`Published package did not become visible: ${pkg.name}@${version}`);
+  const readBeforeDeadline = (file, args, options) =>
+    run(file, args, { ...options, timeout: Math.min(REGISTRY_READ_TIMEOUT_MS, remainingTime()) });
+
+  // Only an exact not-found is propagation delay. Other registry errors throw immediately.
+  while (!(await checkPublishedVersion(pkg, version, expectedPack, readBeforeDeadline, root))) {
+    await sleep(Math.min(PUBLISHED_VISIBILITY_RETRY_INTERVAL_MS, remainingTime()));
+  }
+  await checkLatestTag(pkg, version, readBeforeDeadline, root);
+  remainingTime();
 }
 
 export async function defaultCreateTagSnapshot(root, tag, run = defaultRun) {
@@ -505,10 +462,11 @@ export async function publishRelease({
   run = defaultRun,
   createTagSnapshot = defaultCreateTagSnapshot,
   sleep = defaultSleep,
+  now = () => performance.now(),
   env = process.env,
   log = (line) => console.error(line),
 } = {}) {
-  if (!RELEASE_VERSION_RE.test(version ?? ""))
+  if (!isReleaseVersion(version, { tag: true }))
     throw new Error("Expected a v-prefixed release version such as v0.1.60");
   if (releaseVersion(version).includes("-"))
     throw new Error(
@@ -671,6 +629,7 @@ export async function publishRelease({
           npmRun,
           root,
           sleep,
+          now,
         );
         log(`publish-release: published ${label}`);
       }

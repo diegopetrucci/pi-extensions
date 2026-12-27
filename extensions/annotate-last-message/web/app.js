@@ -31,15 +31,12 @@ const fullMessageFenceState = globalThis.__tlhMdRenderer.applyFenceState(
   messageData.lines.map((line) => line.text),
 );
 
-function feedbackCount() {
-  let count = state.overallComment.trim().length > 0 ? 1 : 0;
-  for (const value of state.inlineComments.values()) {
-    if (value.trim().length > 0) count += 1;
-  }
-  for (const value of state.sectionComments.values()) {
-    if (value.trim().length > 0) count += 1;
-  }
-  return count;
+function feedbackCount(payload = collectPayload()) {
+  return (
+    Number(Boolean(payload.overallComment.trim())) +
+    payload.inlineComments.length +
+    payload.sectionComments.length
+  );
 }
 
 function setStatus(message, status = "idle") {
@@ -188,7 +185,7 @@ function renderClassifiedLine(container, classification) {
       bullet.style.cssText = "color: var(--mdListBullet)";
       bullet.textContent = classification.bullet;
       container.append(bullet);
-      container.append(document.createTextNode(" "));
+      container.append(document.createTextNode(classification.separator));
       renderInlineTokens(container, globalThis.__tlhMdRenderer.tokenizeLine(classification.text));
       break;
     }
@@ -293,16 +290,12 @@ function createSectionCard(section) {
   card.className = "section-card";
 
   const title = document.createElement("h3");
-  const lineRange =
-    section.startLine === section.endLine
-      ? `line ${section.startLine}`
-      : `lines ${section.startLine}-${section.endLine}`;
   title.textContent = `Section ${section.index}`;
   card.append(title);
 
   const meta = document.createElement("p");
   meta.className = "section-meta";
-  meta.textContent = lineRange;
+  meta.textContent = section.lineRange;
   card.append(meta);
 
   const preview = document.createElement("div");
@@ -361,28 +354,32 @@ function collectPayload() {
   return {
     type: "submit",
     overallComment: state.overallComment,
-    inlineComments: Array.from(state.inlineComments.entries()).map(([line, body]) => ({
-      line,
-      body,
-    })),
-    sectionComments: Array.from(state.sectionComments.entries()).map(([sectionId, body]) => ({
-      sectionId,
-      body,
-    })),
+    inlineComments: Array.from(state.inlineComments.entries())
+      .filter(([, body]) => body.trim())
+      .map(([line, body]) => ({
+        line,
+        body,
+      })),
+    sectionComments: Array.from(state.sectionComments.entries())
+      .filter(([, body]) => body.trim())
+      .map(([sectionId, body]) => ({
+        sectionId,
+        body,
+      })),
   };
 }
 
 function sendPayload(payload) {
   window.glimpse?.send?.(payload);
-  window.glimpse?.close?.();
 }
 
 function submit() {
-  if (feedbackCount() === 0) {
+  const payload = collectPayload();
+  if (feedbackCount(payload) === 0) {
     setStatus("Add at least one comment before submitting.", "error");
     return;
   }
-  sendPayload(collectPayload());
+  sendPayload(payload);
 }
 
 function cancel() {

@@ -137,8 +137,17 @@ async function importTsEntryWithStubs(relativePath, stubs, state) {
 
   await mkdir(moduleDir, { recursive: true });
   await writeFile(entryPath, transpiled.outputText);
+  const replacements = stubs(stateKey);
+  for (const { fileName } of ts.preProcessFile(transpiled.outputText).importedFiles) {
+    if (!fileName.startsWith("./") || Object.hasOwn(replacements, fileName)) continue;
+    const sourcePath = path.join(path.dirname(absolutePath), fileName.replace(/\.js$/, ".ts"));
+    const helper = ts.transpileModule(await readFile(sourcePath, "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+    });
+    await writeFile(path.join(moduleDir, fileName), helper.outputText);
+  }
 
-  for (const [specifier, content] of Object.entries(stubs(stateKey))) {
+  for (const [specifier, content] of Object.entries(replacements)) {
     const stubPath = path.join(moduleDir, specifier);
     await mkdir(path.dirname(stubPath), { recursive: true });
     await writeFile(stubPath, content);
@@ -166,6 +175,7 @@ function createAnnotateLastMessageState(overrides = {}) {
     },
     findResult: {
       ok: true,
+      entryId: "reply-a",
       data: {
         lines: [{ number: 1, text: "Latest assistant message" }],
         sections: [
@@ -174,6 +184,7 @@ function createAnnotateLastMessageState(overrides = {}) {
             index: 1,
             startLine: 1,
             endLine: 1,
+            lineRange: "line 1",
             preview: "Latest assistant message",
           },
         ],
@@ -189,14 +200,11 @@ function createAnnotateGitDiffState(overrides = {}) {
     path: "src/app.ts",
     worktreeStatus: "modified",
     hasWorkingTreeFile: true,
-    inGitDiff: true,
     gitDiff: {
       status: "modified",
       oldPath: "src/app.ts",
       newPath: "src/app.ts",
       displayPath: "src/app.ts",
-      hasOriginal: true,
-      hasModified: true,
     },
     kind: "text",
     mimeType: null,
@@ -252,11 +260,9 @@ function annotateLastMessageStubs(stateKey) {
     "./prompt.js": `
       const state = globalThis[${JSON.stringify(stateKey)}];
       export function composeAnnotateLastMessagePrompt(sourceData, payload) {
+        if (!state.hasFeedback(payload)) return "";
         state.composeCalls.push({ sourceData, payload });
         return state.composePromptResult;
-      }
-      export function hasAnnotateLastMessageFeedback(payload) {
-        return state.hasFeedback(payload);
       }
     `,
     "./session.js": `
@@ -321,6 +327,7 @@ function annotateGitDiffStubs(stateKey) {
     "./prompt.js": `
       const state = globalThis[${JSON.stringify(stateKey)}];
       export function composeReviewPrompt(files, payload) {
+        if (!payload.overallComment.trim() && !payload.comments.some(c=>c.body.trim())) return "";
         state.composeCalls.push({ files, payload });
         return state.composePromptResult;
       }
@@ -406,10 +413,18 @@ async function loadAnnotateGitDiffExtension(state) {
 
 function createReviewUiElement(id) {
   const listeners = new Map();
+  const controls = new Map();
   return {
     id,
     textContent: "",
-    innerHTML: "",
+    set innerHTML(html) {
+      this.markup = html;
+      this.children = [];
+      controls.clear();
+    },
+    get innerHTML() {
+      return this.markup ?? "";
+    },
     value: "",
     style: {},
     dataset: {},
@@ -428,15 +443,33 @@ function createReviewUiElement(id) {
     click() {
       this.dispatchEvent({ type: "click" });
     },
+    remove() {
+      this.parent.children = this.parent.children.filter((child) => child !== this);
+    },
     appendChild(child) {
+      child.parent = this;
       this.children.push(child);
       return child;
     },
     setAttribute(name, value) {
       this[name] = value;
     },
-    querySelector() {
-      return null;
+    focus() {},
+    contains(target) {
+      return target === this || [...controls.values()].includes(target);
+    },
+    removeEventListener(type, listener) {
+      listeners.set(
+        type,
+        (listeners.get(type) ?? []).filter((fn) => fn !== listener),
+      );
+    },
+    querySelector(selector) {
+      if (selector.startsWith("#")) {
+        if (!this.innerHTML.includes('id="' + selector.slice(1) + '"')) return null;
+      } else if (selector !== "textarea" && selector !== "[data-action='delete']") return null;
+      if (!controls.has(selector)) controls.set(selector, createReviewUiElement(selector));
+      return controls.get(selector);
     },
     getBoundingClientRect() {
       return { top: 0, left: 0, width: 0, height: 0 };
@@ -444,7 +477,7 @@ function createReviewUiElement(id) {
   };
 }
 
-async function loadAnnotateGitDiffUiFixture(initialReviewData) {
+async function loadAnnotateGitDiffUiFixture(initialReviewData, windowOverrides = {}) {
   const appSource = await readFile(
     path.join(repoRoot, "extensions/annotate-git-diff/web/app.js"),
     "utf8",
@@ -466,6 +499,8 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData) {
     "summary",
     "current-file-label",
     "mode-hint",
+    "previous-notes",
+    "previous-notes-list",
     "file-comments-container",
     "editor-container",
     "diff-editor-host",
@@ -475,6 +510,7 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData) {
     "cancel-button",
     "overall-comment-button",
     "file-comment-button",
+    "file-collapse-button",
     "toggle-reviewed-button",
     "toggle-unchanged-button",
     "toggle-wrap-button",
@@ -486,6 +522,7 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData) {
     "asset-failure-title",
     "asset-failure-message",
     "asset-failure-detail",
+    "paste-error",
   ];
   const elements = new Map(elementIds.map((id) => [id, createReviewUiElement(id)]));
   elements.get("annotate-git-diff-data").textContent = JSON.stringify(initialReviewData);
@@ -494,6 +531,7 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData) {
   const windowListeners = new Map();
   const window = {
     __reviewAssetConfig: {},
+    ...windowOverrides,
     glimpse: {
       send(payload) {
         sentPayloads.push(payload);
@@ -507,6 +545,8 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData) {
     },
   };
   const document = {
+    ...createReviewUiElement("document"),
+    documentElement: { clientWidth: 1024 },
     body: createReviewUiElement("body"),
     getElementById(id) {
       return elements.get(id) ?? null;
@@ -516,7 +556,6 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData) {
       createdElements.push(element);
       return element;
     },
-    addEventListener() {},
     querySelectorAll() {
       return [];
     },
@@ -538,10 +577,864 @@ async function loadAnnotateGitDiffUiFixture(initialReviewData) {
     window,
     document,
     elements,
+    unload() {
+      for (const type of ["beforeunload", "pagehide"]) {
+        for (const listener of windowListeners.get(type) ?? []) listener();
+      }
+    },
     sentPayloads,
     state: vm.runInContext("state", context),
   };
 }
+
+async function loadMonacoReview(
+  t,
+  data = createAnnotateGitDiffState().getReviewWindowDataResults[0],
+) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let ready;
+  let fail;
+  function loader(_modules, onReady, onError) {
+    ready = onReady;
+    fail = onError;
+  }
+  loader.config = () => {};
+  const ui = await loadAnnotateGitDiffUiFixture(data, {
+    __reviewAssetConfig: { monacoVsBaseUrl: "/vs" },
+    require: loader,
+  });
+  const pane = {
+    onMouseMove() {},
+    onMouseLeave() {},
+    onMouseDown() {},
+    updateOptions() {},
+    deltaDecorations: () => [],
+    layout() {},
+  };
+  const diff = {
+    getOriginalEditor: () => pane,
+    getModifiedEditor: () => pane,
+    updateOptions() {},
+    layout() {},
+    setModel: t.mock.fn(),
+    dispose: t.mock.fn(),
+  };
+  const single = { ...pane, dispose: t.mock.fn() };
+  const editor = {
+    defineTheme() {},
+    setTheme() {},
+    createDiffEditor: () => diff,
+    create: () => single,
+    createModel: () => ({ dispose() {} }),
+  };
+  ui.window.monaco = { editor };
+  return { ...ui, ready, fail, editor, diff, single };
+}
+
+for (const stage of ["createDiffEditor", "create", "createModel", "setModel"]) {
+  test(`Monaco startup reports a ${stage} failure and keeps the review disabled`, async (t) => {
+    const { editor, ready, fail, elements, sentPayloads, window, context, diff, single } =
+      await loadMonacoReview(t);
+    const target = stage === "setModel" ? diff : editor;
+    target[stage] = vm.runInContext('() => { throw new Error("editor startup failed") }', context);
+    ready();
+    assert.equal(elements.get("editor-container").dataset.assetFailure, "true");
+    assert.equal(elements.get("asset-failure-panel")["aria-hidden"], "false");
+    assert.match(elements.get("asset-failure-detail").textContent, /editor startup failed/);
+    assert.equal(elements.get("submit-button").disabled, true);
+    assert.equal(elements.get("file-comment-button").disabled, true);
+    if (stage !== "createDiffEditor") assert.equal(diff.dispose.mock.callCount(), 1);
+    if (stage === "createModel" || stage === "setModel") {
+      assert.equal(single.dispose.mock.callCount(), 1);
+      const request = sentPayloads.find((payload) => payload.type === "request-file");
+      assert.ok(request);
+      window.__reviewReceive({ ...request, type: "file-error", message: "late reply" });
+    }
+    fail("late loader error");
+    t.mock.timers.tick(10000);
+    assert.match(elements.get("asset-failure-detail").textContent, /editor startup failed/);
+    assert.equal(elements.get("submit-button").disabled, true);
+  });
+}
+
+test("Monaco reports a missing editor API after the loader signals success", async (t) => {
+  const { ready, window, elements } = await loadMonacoReview(t);
+  delete window.monaco;
+  ready();
+  assert.match(elements.get("asset-failure-detail").textContent, /editor API/);
+  assert.equal(elements.get("submit-button").disabled, true);
+});
+
+test("Monaco ignores a late load after the startup timeout", async (t) => {
+  const { ready, elements, diff } = await loadMonacoReview(t);
+  t.mock.timers.tick(10000);
+  ready();
+  assert.match(elements.get("asset-failure-message").textContent, /timed out/);
+  assert.equal(diff.setModel.mock.callCount(), 0);
+  assert.equal(elements.get("submit-button").disabled, true);
+});
+
+test("Monaco mounts the review once and ignores late loader callbacks", async (t) => {
+  const { ready, fail, diff, elements } = await loadMonacoReview(t);
+  ready();
+  fail("late loader error");
+  ready();
+  t.mock.timers.tick(10000);
+  assert.equal(diff.setModel.mock.callCount(), 1);
+  assert.equal(elements.get("submit-button").disabled, false);
+  assert.match(elements.get("current-file-label").innerHTML, /app\.ts/);
+});
+
+for (const removed of [false, true]) {
+  test(`working-tree feedback survives refresh when changes ${removed ? "vanish" : "remain"}`, async (t) => {
+    const { composeReviewPrompt } = await import("../extensions/annotate-git-diff/prompt.ts");
+    const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+    const [file] = data.files;
+    const working = {
+      sha: "__tlh_working_tree__",
+      shortSha: "WT",
+      kind: "working-tree",
+      subject: "Uncommitted changes",
+    };
+    const snapshot = { ...data, files: [], commits: [working] };
+    const ui = await loadMonacoReview(t, snapshot);
+    ui.ready();
+    const { state, elements, window, sentPayloads } = ui;
+    assert.equal(elements.get("submit-button").disabled, false);
+    window.__reviewReceive({
+      type: "commit-data",
+      sha: working.sha,
+      requestId: state.commitRequestIds[working.sha],
+      files: [file],
+    });
+    assert.equal(state.activeFileId, file.id);
+    const note = {
+      scope: "commits",
+      fileId: file.id,
+      commitSha: working.sha,
+      commitKind: working.kind,
+      commitShort: "WT",
+    };
+    state.comments = [
+      { ...note, id: "file", side: "file", startLine: null, endLine: null, body: "Keep file" },
+      { ...note, id: "line", side: "modified", startLine: 2, endLine: 2, body: "Keep line" },
+    ];
+    elements.get("refresh-review-button").click();
+    const response = {
+      ...snapshot,
+      type: "review-data",
+      requestId: state.reviewDataRequestId,
+      commits: removed ? [] : [working],
+    };
+    window.__reviewReceive({ ...response, requestId: "stale" });
+    assert.equal(state.comments.length, 2);
+    window.__reviewReceive(response);
+    if (!removed) {
+      window.__reviewReceive({
+        type: "commit-data",
+        sha: working.sha,
+        requestId: state.commitRequestIds[working.sha],
+        files: [file],
+      });
+      assert.equal(elements.get("file-comments-container").children.length, 0);
+    }
+    const list = elements.get("previous-notes-list");
+    assert.equal(list.children.length, 2);
+    assert.match(list.children[1].innerHTML, /src\/app\.ts/);
+    const field = list.children[1].querySelector("textarea");
+    field.value = "Revised line";
+    field.dispatchEvent({ type: "input" });
+    if (removed) list.children[0].querySelector("[data-action='delete']").click();
+    else elements.get("submit-button").click();
+    ui.unload();
+    const submissions = sentPayloads.filter((p) => p.type === "submit");
+    assert.equal(submissions.length, 1);
+    const [payload] = submissions;
+    assert.equal(payload.draft, removed);
+    assert.deepEqual(
+      Array.from(payload.comments, (c) => c.body),
+      removed ? ["Revised line"] : ["Keep file", "Revised line"],
+    );
+    const prompt = composeReviewPrompt([file], payload);
+    assert.match(prompt, /working tree changes.*before refresh.*src\/app\.ts:2 \(new\)/i);
+  });
+}
+
+function openReviewNote(ui, kind, value) {
+  ui.elements.get(kind + "-comment-button").click();
+  const popover = ui.document.body.children.at(-1);
+  const field = popover.querySelector("#review-popover-text");
+  field.value = value;
+  field.dispatchEvent({ type: "input" });
+  return popover;
+}
+
+for (const kind of ["overall", "file"]) {
+  test(`Submit keeps an unsaved ${kind} note open and close recovers it as a draft`, async (t) => {
+    const ui = await loadMonacoReview(t);
+    ui.ready();
+    assert.equal(ui.elements.get(kind + "-comment-button").disabled, false);
+    assert.equal(ui.elements.get("submit-button").disabled, false);
+    ui.sentPayloads.length = 0;
+    ui.state.overallComment = "saved";
+    const popover = openReviewNote(ui, kind, "pending");
+    const submit = ui.elements.get("submit-button");
+    ui.document.dispatchEvent({ type: "mousedown", target: submit });
+    submit.click();
+    assert.equal(ui.sentPayloads.length, 0);
+    assert.equal(ui.document.body.children[0], popover);
+    assert.match(popover.querySelector("#review-popover-warning").textContent, /Save or cancel/);
+    ui.unload();
+    assert.equal(ui.sentPayloads.length, 1);
+    const [draft] = ui.sentPayloads;
+    assert.equal(draft.draft, true);
+    assert.equal(draft.overallComment, kind === "overall" ? "pending" : "saved");
+    if (kind === "file") assert.equal(draft.comments[0].body, "pending");
+  });
+}
+
+for (const action of ["cancel", "save"]) {
+  test(`explicit popover ${action} settles edits before Submit`, async (t) => {
+    const ui = await loadMonacoReview(t);
+    ui.ready();
+    assert.equal(ui.elements.get("submit-button").disabled, false);
+    ui.sentPayloads.length = 0;
+    ui.state.overallComment = "old";
+    openReviewNote(ui, "overall", "new")
+      .querySelector("#review-popover-" + action)
+      .click();
+    ui.elements.get("submit-button").click();
+    ui.unload();
+    assert.equal(ui.sentPayloads.length, 1);
+    assert.equal(ui.sentPayloads[0].draft, false);
+    assert.equal(ui.sentPayloads[0].overallComment, action === "save" ? "new" : "old");
+  });
+}
+
+test("close shortcut recovers an unfinished note even without an unload event", async (t) => {
+  const ui = await loadClipboardReview(t);
+  openReviewNote(ui, "overall", "unfinished");
+  const draft = ui.press("w");
+  assert.equal(draft?.draft, true);
+  assert.equal(draft.overallComment, "unfinished");
+  ui.unload();
+  assert.equal(ui.sentPayloads.filter((p) => p.type === "submit").length, 1);
+});
+
+test("recovery keeps the original file target when refresh changes the selected commit", async (t) => {
+  const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+  const wt = {
+    sha: "__tlh_working_tree__",
+    shortSha: "WT",
+    kind: "working-tree",
+    subject: "Uncommitted changes",
+  };
+  const ui = await loadMonacoReview(t, { ...data, files: [], commits: [wt] });
+  ui.ready();
+  ui.window.__reviewReceive({
+    type: "commit-data",
+    sha: wt.sha,
+    requestId: ui.state.commitRequestIds[wt.sha],
+    files: data.files,
+  });
+  ui.elements.get("refresh-review-button").click();
+  assert.equal(ui.elements.get("file-comment-button").disabled, false);
+  openReviewNote(ui, "file", "check target");
+  ui.window.__reviewReceive({
+    ...data,
+    type: "review-data",
+    requestId: ui.state.reviewDataRequestId,
+    commits: [{ sha: "abc", kind: "commit", subject: "other" }],
+  });
+  ui.unload();
+  const draft = ui.sentPayloads.find((p) => p.type === "submit");
+  assert.equal(draft?.comments[0].commitSha, wt.sha);
+  assert.equal(draft.comments[0].beforeRefresh, true);
+});
+
+test("the unfiltered tree opens both sides of file/directory replacements", async () => {
+  const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+  for (const [first, second] of [
+    ["deleted", "added"],
+    ["added", "deleted"],
+  ]) {
+    const files = ["x", "x/y"].map((path, i) => ({
+      ...data.files[0],
+      id: "id-" + path,
+      path,
+      gitDiff: { displayPath: path, status: i ? second : first },
+    }));
+    for (const order of [files, files.toReversed()]) {
+      const ui = await loadAnnotateGitDiffUiFixture({ ...data, files: order });
+      const rows = () => ui.elements.get("file-tree").children;
+      const leaves = () => rows().filter((row) => row.dataset.selected != null);
+      assert.equal(leaves().length, 2);
+      for (const path of ["x/y", "x"]) {
+        const label = path.split("/").at(-1);
+        leaves()
+          .find((row) => row.innerHTML.includes(">" + label + "</span>"))
+          .click();
+        assert.equal(ui.state.activeFileId, "id-" + path);
+        assert.equal(leaves().filter((row) => row.dataset.selected === "true").length, 1);
+      }
+      assert.deepEqual(
+        ui.sentPayloads.filter((p) => p.type === "request-file").map((p) => p.fileId),
+        ["id-x/y", "id-x"],
+      );
+      rows()[0].click();
+      assert.equal(leaves().length, 1);
+      assert.match(leaves()[0].innerHTML, />x<\/span>/);
+    }
+  }
+});
+
+for (const modifier of ["ctrlKey", "metaKey"]) {
+  test(`the note hint matches ${modifier}+Enter and plain Enter stays multiline`, async (t) => {
+    const ui = await loadMonacoReview(t);
+    ui.ready();
+    assert.equal(ui.elements.get("overall-comment-button").disabled, false);
+    const popover = openReviewNote(ui, "overall", "line one\nline two");
+    const enter = (keys) => {
+      const event = new Event("keydown", { cancelable: true });
+      ui.document.dispatchEvent(Object.assign(event, { key: "Enter", ...keys }));
+      return event.defaultPrevented;
+    };
+    assert.equal(enter({}), false);
+    assert.equal(enter({ shiftKey: true }), false);
+    assert.equal(ui.state.overallComment, "");
+    assert.equal(enter({ [modifier]: true }), true);
+    assert.equal(ui.state.overallComment, "line one\nline two");
+    assert.match(popover.innerHTML, /Ctrl\/⌘ \+ Enter to save/);
+  });
+}
+
+test("diff badges count terminated lines without discarding real blank lines", async (t) => {
+  const { ready, state, window, elements, sentPayloads } = await loadMonacoReview(t);
+  ready();
+  const request = sentPayloads.find((p) => p.type === "request-file");
+  const stats = elements.get("file-diff-stats");
+  for (const [originalContent, modifiedContent, expected] of [
+    ["a", "", "−1"],
+    ["a\n", "", "−1"],
+    ["a\r\n", "", "−1"],
+    ["\n", "", "−1"],
+    ["a\n\n", "", "−2"],
+    ["", "", null],
+    ["a", "a\n", null],
+    ["a\n", "a\n\n", "+1"],
+  ]) {
+    state.pendingRequestIds["branch:" + request.fileId] = request.requestId;
+    window.__reviewReceive({
+      ...request,
+      type: "file-data",
+      kind: "text",
+      originalContent,
+      modifiedContent,
+    });
+    assert.equal(stats.style.display === "none", expected === null);
+    if (expected !== null) {
+      const sign = expected.startsWith("+") ? "plus" : "minus";
+      assert.equal(stats.innerHTML, `<span class="gh-diff-stats-${sign}">${expected}</span>`);
+    }
+  }
+});
+
+for (const stage of ["frame", "timer"]) {
+  test(`late diff ${stage} cannot reveal a replacement model or dispose its listener`, async (t) => {
+    const { diff, ready, sentPayloads, window, context, elements } = await loadMonacoReview(t);
+    const frames = [];
+    context.requestAnimationFrame = (callback) => frames.push(callback);
+    const flushFrames = () => {
+      while (frames.length) frames.shift()();
+    };
+    const listeners = [];
+    diff.onDidUpdateDiff = (notify) => {
+      const listener = { notify, dispose: t.mock.fn() };
+      listeners.push(listener);
+      return listener;
+    };
+    ready();
+    const [placeholder] = listeners;
+    placeholder.notify();
+    if (stage === "timer") flushFrames();
+    const request = sentPayloads.find((p) => p.type === "request-file");
+    window.__reviewReceive({
+      ...request,
+      type: "file-data",
+      kind: "text",
+      originalContent: "old",
+      modifiedContent: "new",
+    });
+    const current = listeners[1];
+    assert.equal(placeholder.dispose.mock.callCount(), 1);
+    flushFrames();
+    t.mock.timers.tick(100);
+    if (stage === "frame") {
+      current.notify();
+      flushFrames();
+      t.mock.timers.tick(39);
+    } else {
+      t.mock.timers.tick(499);
+    }
+    const cover = elements.get("editor-cover");
+    assert.equal(cover.dataset.active, "true");
+    assert.equal(current.dispose.mock.callCount(), 0);
+    t.mock.timers.tick(1);
+    assert.equal(cover.dataset.active, "false");
+    assert.equal(current.dispose.mock.callCount(), 1);
+  });
+}
+
+test("added files restore both scroll axes independently of the diff and All Files panes", async (t) => {
+  const { diff, single, ready, elements, context, state } = await loadMonacoReview(t);
+  const files = vm.runInContext("reviewData.files", context);
+  const [base] = files;
+  const added = {
+    ...base,
+    id: "added",
+    path: "new.txt",
+    gitDiff: { status: "added", displayPath: "new.txt" },
+  };
+  files.push(added);
+  for (const scope of ["branch", "all"]) {
+    for (const file of files)
+      state.fileContents[scope + ":" + file.id] = {
+        kind: "text",
+        originalContent: "old",
+        modifiedContent: "new",
+      };
+  }
+  function scrollable(pane) {
+    return Object.assign(pane, {
+      top: 0,
+      left: 0,
+      getScrollTop() {
+        return this.top;
+      },
+      getScrollLeft() {
+        return this.left;
+      },
+      setScrollTop(value) {
+        this.top = value;
+      },
+      setScrollLeft(value) {
+        this.left = value;
+      },
+      setModel() {
+        this.top = 0;
+        this.left = 0;
+      },
+    });
+  }
+  const modified = scrollable(diff.getModifiedEditor());
+  scrollable(single);
+  let onSizeChange;
+  single.onDidContentSizeChange = (listener) => {
+    onSizeChange = listener;
+    return {
+      dispose() {
+        onSizeChange = undefined;
+      },
+    };
+  };
+  single.setScrollLeft = (value) => {
+    single.left = single.measured ? value : 0;
+  };
+  state.wrapLines = false;
+  diff.setModel = () => modified.setModel();
+  const pick = (index) =>
+    elements
+      .get("file-tree")
+      .children.filter((row) => row.dataset.selected != null)
+      [index].click();
+  vm.runInContext("renderTree()", context);
+  ready();
+  modified.top = 406;
+  modified.left = 81;
+  pick(1);
+  assert.equal(state.activeFileId, "added");
+  single.top = 712;
+  single.left = 104;
+  pick(0);
+  assert.deepEqual([modified.top, modified.left], [406, 81]);
+  pick(1);
+  t.mock.timers.tick(100);
+  single.measured = true;
+  onSizeChange?.({ contentWidthChanged: true });
+  assert.deepEqual([single.top, single.left], [712, 104]);
+  assert.equal(onSizeChange, undefined);
+  elements.get("scope-all-button").click();
+  pick(1);
+  assert.deepEqual([modified.top, modified.left], [0, 0]);
+});
+
+test("file collapse announces the action available after each toggle", async (t) => {
+  const { ready, elements } = await loadMonacoReview(t);
+  ready();
+  const button = elements.get("file-collapse-button");
+  for (const expanded of [false, true, false, true]) {
+    button.click();
+    const action = expanded ? "Collapse file" : "Expand file";
+    assert.equal(elements.get("editor-container").style.display !== "none", expanded);
+    assert.equal(button.title, action);
+    assert.equal(button["aria-label"], action);
+    assert.equal(button["aria-expanded"], String(expanded));
+  }
+});
+
+test("packaged Tailwind generates the selected scope and popover colors", async (t) => {
+  const ui = await loadMonacoReview(t);
+  ui.ready();
+  const popover = openReviewNote(ui, "overall", "note");
+  const classes = [
+    ui.elements.get("scope-branch-button").className,
+    ui.elements.get("scope-all-button").className,
+    ...Array.from(popover.innerHTML.matchAll(/class="([^"]+)"/g), (m) => m[1]),
+  ];
+  const html = await readFile(
+    path.join(repoRoot, "extensions/annotate-git-diff/web/index.html"),
+    "utf8",
+  );
+  const styles = Array.from(
+    html.matchAll(/<style type="text\/tailwindcss">([\s\S]*?)<\/style>/g),
+    (m) => ({ textContent: m[1] }),
+  );
+  const output = {};
+  const document = {
+    head: { append() {} },
+    documentElement: {},
+    createElement: () => output,
+    querySelectorAll(selector) {
+      if (selector === 'style[type="text/tailwindcss"]') return styles;
+      if (selector === "[class]")
+        return classes.map((value) => ({ classList: value.split(/\s+/) }));
+      return [];
+    },
+  };
+  const runtime = await readFile(
+    path.join(repoRoot, "node_modules/@tailwindcss/browser/dist/index.global.js"),
+    "utf8",
+  );
+  vm.runInNewContext(runtime, {
+    document,
+    MutationObserver: class {
+      observe() {}
+    },
+    performance,
+    console,
+    URL,
+    TextEncoder,
+    TextDecoder,
+    Node: { ELEMENT_NODE: 1 },
+  });
+  await flushAsyncWork();
+  const css = output.textContent;
+  assert.ok(css.includes(".text-white"));
+  for (const rule of [
+    ".text-review-success ",
+    ".bg-review-success-emphasis ",
+    ".bg-review-success-emphasis\\/15",
+    ".border-review-success-emphasis\\/40",
+    ".hover\\:bg-review-success ",
+    ".hover\\:bg-review-panel-hover",
+    ".text-review-subtle ",
+  ])
+    assert.ok(css.includes(rule), rule);
+});
+
+async function loadClipboardReview(t) {
+  const ui = await loadMonacoReview(t);
+  ui.ready();
+  const html = await readFile(
+    path.join(repoRoot, "extensions/annotate-git-diff/web/index.html"),
+    "utf8",
+  );
+  const bridge = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)].find(
+    ([, source]) => source.includes("clipboard-write"),
+  );
+  assert.ok(bridge, "Missing clipboard script in the review template");
+  class Textarea extends EventTarget {
+    value = "keep this review";
+    selectionStart = 5;
+    selectionEnd = 10;
+    isConnected = true;
+  }
+  const field = new Textarea();
+  const input = t.mock.fn();
+  field.addEventListener("input", input);
+  ui.document.activeElement = field;
+  Object.assign(ui.context, {
+    HTMLTextAreaElement: Textarea,
+    HTMLInputElement: class {},
+    Event,
+    navigator: {},
+  });
+  vm.runInContext(bridge[1], ui.context);
+  function press(key = "x") {
+    const index = ui.sentPayloads.length;
+    const event = new Event("keydown", { cancelable: true });
+    ui.document.dispatchEvent(Object.assign(event, { key, metaKey: true }));
+    assert.ok(event.defaultPrevented);
+    return ui.sentPayloads[index];
+  }
+  function reply(request, result) {
+    if (request.type === "clipboard-read") {
+      ui.window.__reviewReceive({
+        type: "clipboard-data",
+        requestId: request.requestId,
+        text: result,
+      });
+      return;
+    }
+    ui.window.__reviewReceive({
+      type: "clipboard-write-result",
+      requestId: request.requestId,
+      success: result,
+    });
+  }
+  return { ...ui, Textarea, field, input, press, reply };
+}
+
+test("Cut waits for the host write and preserves a comment on failure", async (t) => {
+  const win = createMockWindow();
+  const state = createAnnotateGitDiffState({
+    windows: [win],
+    clipboardWriteError: new Error("denied"),
+  });
+  const { pi, commands } = createExtensionHarness();
+  const extension = await loadAnnotateGitDiffExtension(state);
+  extension(pi);
+  const { ctx } = createCommandContext();
+  await commands.get("annotate-git-diff").handler({}, ctx);
+  t.after(() => win.emit("message", { type: "cancel" }));
+  const { field, input, press, window } = await loadClipboardReview(t);
+  for (const success of [false, true]) {
+    if (success) state.clipboardWriteError = null;
+    const request = press();
+    assert.equal(field.value, "keep this review");
+    win.emit("message", request);
+    assert.equal(state.clipboardWrites.at(-1), "this ");
+    const response = parseReviewWindowMessage(win.sendCalls.at(-1));
+    assert.equal(response.requestId, request.requestId);
+    assert.equal(response.success, success);
+    window.__reviewReceive(response);
+    await flushAsyncWork();
+    assert.equal(field.value, success ? "keep review" : "keep this review");
+    assert.equal(input.mock.callCount(), success ? 1 : 0);
+  }
+  assert.equal(field.selectionStart, 5);
+  assert.equal(field.selectionEnd, 5);
+});
+
+test("Cut ignores superseded, malformed and expired write confirmations", async (t) => {
+  const { field, input, press, reply } = await loadClipboardReview(t);
+  const first = press();
+  const second = press();
+  assert.notEqual(first.requestId, second.requestId);
+  reply(first, true);
+  reply(second, "true");
+  await flushAsyncWork();
+  const beforeCopy = press();
+  const copy = press("c");
+  assert.equal(copy.text, "this ");
+  assert.equal(copy.requestId, undefined);
+  reply(beforeCopy, true);
+  const expired = press();
+  t.mock.timers.tick(30000);
+  reply(expired, true);
+  await flushAsyncWork();
+  assert.equal(field.value, "keep this review");
+  assert.equal(input.mock.callCount(), 0);
+});
+
+for (const [action, key, result] of [
+  ["Cut", "x", true],
+  ["Paste", "v", "new text"],
+]) {
+  test(`${action} leaves both comments alone if focus moves before the reply`, async (t) => {
+    const { Textarea, field, document, press, reply, input } = await loadClipboardReview(t);
+    const request = press(key);
+    const other = new Textarea();
+    other.addEventListener("input", input);
+    document.activeElement = other;
+    reply(request, result);
+    await flushAsyncWork();
+    assert.equal(field.value, "keep this review");
+    assert.equal(other.value, "keep this review");
+    assert.equal(input.mock.callCount(), 0);
+  });
+
+  test(`${action} ignores a reply if the field or selection changed`, async (t) => {
+    const { Textarea, document, press, reply } = await loadClipboardReview(t);
+    for (const change of [
+      { value: "keep this change" },
+      { selectionStart: 0 },
+      { selectionEnd: 12 },
+      { readOnly: true },
+      { disabled: true },
+      { isConnected: false },
+    ]) {
+      const target = new Textarea();
+      document.activeElement = target;
+      const request = press(key);
+      Object.assign(target, change);
+      reply(request, result);
+      await flushAsyncWork();
+      assert.equal(target.value, change.value ?? "keep this review");
+    }
+  });
+}
+
+test("Paste accepts a delayed host reply within the clipboard command time limit", async (t) => {
+  const { field, input, press, reply, elements } = await loadClipboardReview(t);
+  const request = press("v");
+  assert.equal(request.type, "clipboard-read");
+  t.mock.timers.tick(14_900);
+  assert.equal(field.value, "keep this review");
+  reply(request, "my ");
+  await flushAsyncWork();
+  t.mock.timers.tick(2_000);
+  await flushAsyncWork();
+  assert.equal(elements.get("paste-error").textContent, "");
+  assert.equal(field.value, "keep my review");
+  assert.equal(field.selectionStart, 8);
+  assert.equal(field.selectionEnd, 8);
+  assert.equal(input.mock.callCount(), 1);
+});
+
+test("Paste reports a timeout and ignores a reply that arrives after it", async (t) => {
+  const { field, input, press, reply, elements } = await loadClipboardReview(t);
+  const request = press("v");
+  t.mock.timers.tick(16_000);
+  await flushAsyncWork();
+  assert.match(elements.get("paste-error").textContent, /timed out/i);
+  reply(request, "too late");
+  await flushAsyncWork();
+  assert.equal(field.value, "keep this review");
+  assert.equal(input.mock.callCount(), 0);
+  t.mock.timers.tick(8_000);
+  assert.equal(elements.get("paste-error").textContent, "");
+});
+
+test("Paste shows the host error and stays silent on an empty clipboard", async (t) => {
+  const { field, input, press, reply, window, elements } = await loadClipboardReview(t);
+  const { requestId } = press("v");
+  window.__reviewReceive({
+    type: "clipboard-data",
+    requestId,
+    text: "",
+    message: "Permission denied",
+  });
+  await flushAsyncWork();
+  const error = elements.get("paste-error");
+  assert.match(error.textContent, /Permission denied/);
+  reply(press("v"), "");
+  await flushAsyncWork();
+  assert.equal(error.textContent, "");
+  assert.equal(field.value, "keep this review");
+  assert.equal(input.mock.callCount(), 0);
+});
+
+test("Paste reports a browser permission rejection without changing the selection", async (t) => {
+  const { context, field, input, press, window, elements } = await loadClipboardReview(t);
+  delete window.glimpse;
+  context.navigator.clipboard = {
+    readText: async () => {
+      throw new Error("Permission denied");
+    },
+  };
+  press("v");
+  await flushAsyncWork();
+  assert.match(elements.get("paste-error").textContent, /Permission denied/);
+  assert.equal(field.value, "keep this review");
+  assert.equal(field.selectionStart, 5);
+  assert.equal(field.selectionEnd, 10);
+  assert.equal(input.mock.callCount(), 0);
+});
+
+test("Paste reports unavailable browser access and times out a stalled browser read", async (t) => {
+  const { context, field, input, press, window, elements } = await loadClipboardReview(t);
+  delete window.glimpse;
+  const error = elements.get("paste-error");
+  press("v");
+  await flushAsyncWork();
+  assert.match(error.textContent, /unavailable/i);
+  const read = createDeferred();
+  context.navigator.clipboard = { readText: () => read.promise };
+  press("v");
+  t.mock.timers.tick(16_000);
+  await flushAsyncWork();
+  assert.match(error.textContent, /timed out/i);
+  read.resolve("too late");
+  await flushAsyncWork();
+  assert.equal(field.value, "keep this review");
+  assert.equal(input.mock.callCount(), 0);
+});
+
+test("Paste from the browser clipboard only inserts at an unchanged caret", async (t) => {
+  const { context, field, input, press, window } = await loadClipboardReview(t);
+  delete window.glimpse;
+  field.selectionEnd = field.selectionStart;
+  const read = createDeferred();
+  context.navigator.clipboard = { readText: () => read.promise };
+  press("v");
+  field.selectionStart = field.selectionEnd = 0;
+  read.resolve("please ");
+  await flushAsyncWork();
+  assert.equal(field.value, "keep this review");
+  assert.equal(input.mock.callCount(), 0);
+  press("v");
+  await flushAsyncWork();
+  assert.equal(field.value, "please keep this review");
+  assert.equal(input.mock.callCount(), 1);
+});
+
+test("Paste into editable content checks the original caret before inserting", async (t) => {
+  const { document, window, press, reply } = await loadClipboardReview(t);
+  const node = { textContent: "review" };
+  document.activeElement = {
+    isContentEditable: true,
+    isConnected: true,
+    textContent: node.textContent,
+    contains: (child) => child === node,
+  };
+  const selection = {
+    rangeCount: 1,
+    anchorNode: node,
+    focusNode: node,
+    anchorOffset: 0,
+    focusOffset: 0,
+    toString: () => "",
+  };
+  window.getSelection = () => selection;
+  const commands = [];
+  document.execCommand = (...args) => commands.push(args);
+  const request = press("v");
+  selection.anchorOffset = selection.focusOffset = 2;
+  reply(request, "stale");
+  await flushAsyncWork();
+  assert.deepEqual(commands, []);
+  reply(press("v"), "new");
+  await flushAsyncWork();
+  assert.deepEqual(commands, [["insertText", false, "new"]]);
+});
+
+test("Cut only removes text after the browser clipboard write resolves", async (t) => {
+  const { context, field, press, window } = await loadClipboardReview(t);
+  delete window.glimpse;
+  press();
+  assert.equal(field.value, "keep this review");
+  for (const success of [false, true]) {
+    const write = createDeferred();
+    context.navigator.clipboard = { writeText: () => write.promise };
+    press();
+    assert.equal(field.value, "keep this review");
+    if (success) write.resolve();
+    else write.reject(new Error("denied"));
+    await flushAsyncWork();
+    assert.equal(field.value, success ? "keep review" : "keep this review");
+  }
+});
 
 test(
   "annotate-last-message command orchestration covers UI guards, shutdown cleanup, and prompt flows",
@@ -698,6 +1591,39 @@ test(
         );
       },
     );
+
+    await t.test("keeps stale drafts open until the original reply is current again", async () => {
+      const window = createMockWindow();
+      const state = createAnnotateLastMessageState({ windows: [window] });
+      const { pi, commands, sentUserMessages } = createExtensionHarness();
+      (await loadAnnotateLastMessageExtension(state))(pi);
+      const { ctx } = createCommandContext();
+      await commands.get("annotate-last-message").handler({}, ctx);
+      const source = state.findResult;
+      const submit = {
+        type: "submit",
+        overallComment: "Shorten it",
+        inlineComments: [],
+        sectionComments: [],
+      };
+      for (const other of [
+        { ...source, entryId: "reply-b" },
+        { ok: false, code: "missing" },
+      ]) {
+        state.findResult = other;
+        window.emit("message", submit);
+        await flushAsyncWork();
+        assert.equal(window.closeCalls, 0);
+        assert.equal(sentUserMessages.length, 0);
+        assert.match(window.sendCalls.at(-1), /original reply/);
+      }
+      state.findResult = source;
+      window.emit("message", submit);
+      await flushAsyncWork();
+      assert.equal(window.closeCalls, 1);
+      assert.equal(sentUserMessages.length, 1);
+      assert.equal(state.composeCalls[0].payload.overallComment, "Shorten it");
+    });
 
     await t.test(
       "sends composed prompts once via follow-up and reports blank submits without editing",
@@ -902,14 +1828,11 @@ test(
                   path: "src/app.ts",
                   worktreeStatus: "modified",
                   hasWorkingTreeFile: true,
-                  inGitDiff: true,
                   gitDiff: {
                     status: "modified",
                     oldPath: "src/app.ts",
                     newPath: "src/app.ts",
                     displayPath: "src/app.ts",
-                    hasOriginal: true,
-                    hasModified: true,
                   },
                   kind: "text",
                   mimeType: null,
@@ -928,14 +1851,11 @@ test(
                   path: "src/feature.ts",
                   worktreeStatus: "modified",
                   hasWorkingTreeFile: true,
-                  inGitDiff: true,
                   gitDiff: {
                     status: "modified",
                     oldPath: "src/feature.ts",
                     newPath: "src/feature.ts",
                     displayPath: "src/feature.ts",
-                    hasOriginal: true,
-                    hasModified: true,
                   },
                   kind: "text",
                   mimeType: null,
@@ -1104,14 +2024,11 @@ test(
               path: "src/app.ts",
               worktreeStatus: "modified",
               hasWorkingTreeFile: true,
-              inGitDiff: true,
               gitDiff: {
                 status: "modified",
                 oldPath: "src/app.ts",
                 newPath: "src/app.ts",
                 displayPath: "src/app.ts",
-                hasOriginal: true,
-                hasModified: true,
               },
               kind: "text",
               mimeType: null,
@@ -1130,14 +2047,11 @@ test(
               path: "src/refreshed.ts",
               worktreeStatus: "modified",
               hasWorkingTreeFile: true,
-              inGitDiff: true,
               gitDiff: {
                 status: "modified",
                 oldPath: "src/refreshed.ts",
                 newPath: "src/refreshed.ts",
                 displayPath: "src/refreshed.ts",
-                hasOriginal: true,
-                hasModified: true,
               },
               kind: "text",
               mimeType: null,
@@ -1165,14 +2079,11 @@ test(
               path: "src/blank.ts",
               worktreeStatus: "modified",
               hasWorkingTreeFile: true,
-              inGitDiff: true,
               gitDiff: {
                 status: "modified",
                 oldPath: "src/blank.ts",
                 newPath: "src/blank.ts",
                 displayPath: "src/blank.ts",
-                hasOriginal: true,
-                hasModified: true,
               },
               kind: "text",
               mimeType: null,
@@ -1607,6 +2518,7 @@ test(
           { type: "request-commit", requestId: "commit-array", sha: [] },
           { type: "request-review-data", requestId: [] },
           { type: "clipboard-read", requestId: [] },
+          { type: "clipboard-write", requestId: [], text: "invalid request" },
           { type: "clipboard-write", text: [] },
         ]) {
           window.emit("message", message);
@@ -1867,15 +2779,12 @@ test(
           path: filePath,
           worktreeStatus: inGitDiff ? "modified" : null,
           hasWorkingTreeFile: true,
-          inGitDiff,
           gitDiff: inGitDiff
             ? {
                 status: "modified",
                 oldPath: filePath,
                 newPath: filePath,
                 displayPath: filePath,
-                hasOriginal: true,
-                hasModified: true,
               }
             : null,
           kind: "text",
@@ -2195,14 +3104,11 @@ test(
           path: filePath,
           worktreeStatus: "modified",
           hasWorkingTreeFile: true,
-          inGitDiff: true,
           gitDiff: {
             status: "modified",
             oldPath: filePath,
             newPath: filePath,
             displayPath: filePath,
-            hasOriginal: true,
-            hasModified: true,
           },
           kind: "text",
           mimeType: null,
@@ -2404,7 +3310,6 @@ test(
           path: "src/late.ts",
           worktreeStatus: null,
           hasWorkingTreeFile: false,
-          inGitDiff: false,
           gitDiff: null,
           kind: "text",
           mimeType: null,
@@ -2444,6 +3349,10 @@ test(
         const sendsBeforeClose = closedWindow.sendCalls.length;
         const commitCallsBeforeClose = closedState.commitFilesCalls.length;
         const reviewCallsBeforeClose = closedState.getReviewWindowDataCalls.length;
+
+        closedWindow.exited = true;
+        closedWindow.emit("message", { type: "clipboard-write", text: "late write during drain" });
+        assert.deepEqual(closedState.clipboardWrites, []);
 
         closedWindow.closed = true;
         closedWindow.emit("closed");
@@ -2561,6 +3470,106 @@ test(
       },
     );
 
+    await t.test("shows a failed snapshot until a successful refresh retries it", async () => {
+      const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+      const sha = "__tlh_working_tree__";
+      data.commits = [
+        { sha, shortSha: "WT", subject: "Uncommitted changes", kind: "working-tree" },
+      ];
+      const { elements, sentPayloads, window } = await loadAnnotateGitDiffUiFixture(data);
+      const tree = elements.get("file-tree");
+      elements.get("scope-commits-button").click();
+      const filter = elements.get("sidebar-search-input");
+      filter.value = "app.ts";
+      filter.dispatchEvent({ type: "input" });
+      const request = sentPayloads.find((payload) => payload.type === "request-commit");
+      window.__reviewReceive({
+        type: "commit-error",
+        sha,
+        requestId: request.requestId,
+        message: "Failed to add <nested>",
+      });
+      assert.match(tree.innerHTML, /Failed to add &lt;nested&gt;/);
+      assert.doesNotMatch(elements.get("summary").textContent, /0 file|0 shown/);
+
+      elements.get("refresh-review-button").click();
+      const refresh = sentPayloads.find((payload) => payload.type === "request-review-data");
+      window.__reviewReceive({ type: "review-data", requestId: refresh.requestId, ...data });
+      const retry = sentPayloads.findLast((payload) => payload.type === "request-commit");
+      assert.notEqual(retry.requestId, request.requestId);
+      window.__reviewReceive({
+        type: "commit-data",
+        sha,
+        requestId: retry.requestId,
+        files: data.files,
+      });
+      assert.match(elements.get("summary").textContent, /1 file.*1 shown/);
+      assert.doesNotMatch(tree.innerHTML, /Failed to add/);
+    });
+
+    await t.test(
+      "All Files labels a missing HEAD snapshot and leaves an empty blob blank",
+      async () => {
+        for (const exists of [false, true]) {
+          const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+          const [file] = data.files;
+          file.hasWorkingTreeFile = false;
+          file.worktreeStatus = "deleted";
+          const { elements, sentPayloads, window, context } =
+            await loadAnnotateGitDiffUiFixture(data);
+          elements.get("scope-all-button").click();
+          const request = sentPayloads.find(
+            (payload) => payload.type === "request-file" && payload.scope === "all",
+          );
+          window.__reviewReceive({
+            ...request,
+            type: "file-data",
+            kind: "text",
+            originalContent: "",
+            modifiedContent: "",
+            originalExists: exists,
+            modifiedExists: exists,
+          });
+          const displayed = vm.runInContext(
+            "getMountedContents(activeFile()).modifiedContent",
+            context,
+          );
+          if (exists) assert.equal(displayed, "");
+          else assert.match(displayed, /absent from HEAD/);
+        }
+      },
+    );
+
+    await t.test("distinguishes an image without a preview from a missing image", async () => {
+      const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+      const [file] = data.files;
+      file.kind = "image";
+      file.mimeType = "image/png";
+      const { context, elements } = await loadAnnotateGitDiffUiFixture(data);
+      context.contents = {
+        originalExists: true,
+        originalPreviewUrl: null,
+        modifiedExists: false,
+        modifiedPreviewUrl: null,
+      };
+      vm.runInContext("renderBinaryPreview(activeFile(), contents)", context);
+      const html = elements.get("binary-preview").innerHTML;
+      assert.match(html, /present<\/span>[\s\S]*No image preview available/);
+      assert.match(html, /absent<\/span>[\s\S]*Not present/);
+      assert.doesNotMatch(html, /<img/);
+    });
+
+    await t.test("shows a T badge for a file type change", async () => {
+      const [data] = createAnnotateGitDiffState().getReviewWindowDataResults;
+      data.files[0].gitDiff.status = "type-changed";
+      data.files[0].worktreeStatus = "type-changed";
+      const { elements } = await loadAnnotateGitDiffUiFixture(data);
+      const badge = elements.get("file-status-badge");
+      assert.equal(badge.textContent, "T");
+      assert.equal(badge.title, "Type changed");
+      assert.match(elements.get("file-tree").children.at(-1).innerHTML, />T<\/span>/);
+    });
+
     await t.test(
       "reconciles removed commit UI state through the live review-data handler while preserving comments",
       async () => {
@@ -2584,13 +3593,11 @@ test(
           id: "ui-removed-file",
           path: "src/removed-ui.ts",
           kind: "text",
-          inGitDiff: true,
         };
         const retainedFile = {
           id: "ui-retained-file",
           path: "src/retained-ui.ts",
           kind: "text",
-          inGitDiff: true,
         };
         const initialReviewData = {
           repoRoot: "/repo",
@@ -2690,14 +3697,11 @@ test(
               path: "src/app.ts",
               worktreeStatus: "modified",
               hasWorkingTreeFile: true,
-              inGitDiff: true,
               gitDiff: {
                 status: "modified",
                 oldPath: "src/app.ts",
                 newPath: "src/app.ts",
                 displayPath: "src/app.ts",
-                hasOriginal: true,
-                hasModified: true,
               },
               kind: "text",
               mimeType: null,

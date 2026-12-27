@@ -18,7 +18,7 @@ A collection of [pi](https://pi.dev) agent extensions I made. (Btw, [I am also b
 
 ### Providers
 
-- [`fast`](./extensions/fast): Adds `/fast` plus the session-only `/ultrafast` toggle for supported direct OpenAI API, OpenAI Codex, and Anthropic Claude models; Ultrafast is limited to API-key `gpt-6-astra` or `gpt-6.1-sol` on OpenAI's canonical Responses endpoint.
+- [`fast`](./extensions/fast): Adds `/fast` for supported OpenAI, OpenAI Codex and Anthropic models. The session-only [`/ultrafast` toggle](./extensions/fast/README.md#ultrafast-support-initial-fail-closed) requires a supported model and an API key on OpenAI’s canonical Responses endpoint.
 
 ### UI
 
@@ -66,7 +66,8 @@ Packages except `illustrations-to-explain-things`, `claude-fast`, and `openai-fa
 
 ## Install
 
-If you use Node 26, upgrade to 26.15.1 or later and restart Pi before installing.
+Use [Node.js 24.24.0](https://nodejs.org/en/blog/vulnerability/december-2026-security-releases) or later in the 24.x line, or [Node.js 26.15.1](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability) or later.
+If you're on Node 22 or 25, upgrade to a supported version. After upgrading Node, fully restart Pi before installing.
 `/reload` refreshes extensions inside the existing process and keeps its Node version.
 
 Full collection:
@@ -88,6 +89,10 @@ Then reload pi:
 ```
 
 ## Development
+
+Run `npm run ci` for full validation. On macOS, worktrees and clones using this script share one slot per user account on the Mac. A waiting run checks its own files when it starts. Keep that checkout unchanged until it finishes. Admission order can vary.
+
+Ctrl-C cancels a waiting or active run. After ten minutes waiting for a slot, the command exits with status 75 without running checks. The OS releases the lock when its last holder exits. Leave the lock file in place. Direct `npm test`, targeted checks and validation on other platforms run independently.
 
 Run `npm run format` for the supported source and test files; CI runs `npm run format:check`.
 

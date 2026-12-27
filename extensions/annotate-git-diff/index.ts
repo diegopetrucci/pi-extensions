@@ -1,3 +1,6 @@
+import { isNonArrayRecord as isRecord } from "./object-guards.js";
+import { scriptJson } from "./inline-script.js";
+import { createWindowResult } from "./window-result.js";
 // Standalone /annotate-git-diff extension.
 // Adapted from @ryan_nookpi/pi-extension-diff-review (MIT), itself inspired by
 // badlogic/pi-diff-review. See ./README.md for attribution details.
@@ -30,10 +33,6 @@ import type {
   ReviewWindowMessage,
 } from "./types.js";
 import { createRepoChangeWatcher, type RepoChangeWatcher } from "./watch.js";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isString(value: unknown): value is string {
   return typeof value === "string";
@@ -70,6 +69,7 @@ function isDiffReviewComment(value: unknown): value is DiffReviewComment {
     isNullableString(value.commitSha) &&
     isNullableString(value.commitShort) &&
     isReviewCommitKind(value.commitKind) &&
+    (value.beforeRefresh === undefined || typeof value.beforeRefresh === "boolean") &&
     isCommentSide(value.side) &&
     hasNullableInteger(value, "startLine") &&
     hasNullableInteger(value, "endLine") &&
@@ -97,55 +97,35 @@ function parseSubmitPayload(value: unknown): ReviewSubmitPayload | null {
   };
 }
 
-function isCancelPayload(value: unknown): value is ReviewCancelPayload {
-  return isRecord(value) && value.type === "cancel";
+// Every request field, including optional ones, must have a runtime check.
+type Request = Exclude<ReviewWindowMessage, ReviewSubmitPayload>;
+type Fields<T> = { [K in Exclude<keyof T, "type">]-?: (value: unknown) => value is T[K] };
+function requestGuard<K extends Request["type"]>(
+  type: K,
+  fields: Fields<Extract<Request, { type: K }>>,
+) {
+  const checks = Object.entries(fields) as [string, (value: unknown) => boolean][];
+  return (value: unknown): value is Extract<Request, { type: K }> =>
+    isRecord(value) && value.type === type && checks.every(([key, check]) => check(value[key]));
 }
 
-function hasMessageType(
-  value: unknown,
-  type: ReviewWindowMessage["type"],
-): value is Record<string, unknown> {
-  return isRecord(value) && value.type === type;
-}
-
-function isRequestFilePayload(value: unknown): value is ReviewRequestFilePayload {
-  return (
-    hasMessageType(value, "request-file") &&
-    isString(value.requestId) &&
-    isString(value.fileId) &&
-    isReviewScope(value.scope) &&
-    isNullableString(value.commitSha)
-  );
-}
-
-function isRequestCommitPayload(value: unknown): value is ReviewRequestCommitPayload {
-  return (
-    hasMessageType(value, "request-commit") && isString(value.requestId) && isString(value.sha)
-  );
-}
-
-function isRequestReviewDataPayload(value: unknown): value is ReviewRequestReviewDataPayload {
-  return hasMessageType(value, "request-review-data") && isString(value.requestId);
-}
-
-function isClipboardReadPayload(value: unknown): value is ReviewClipboardReadPayload {
-  return hasMessageType(value, "clipboard-read") && isString(value.requestId);
-}
-
-function isClipboardWritePayload(value: unknown): value is ReviewClipboardWritePayload {
-  return hasMessageType(value, "clipboard-write") && isString(value.text);
-}
-
-function escapeForInlineScript(value: string): string {
-  return value.replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
-}
-
-function hasReviewFeedback(payload: ReviewSubmitPayload): boolean {
-  return (
-    payload.overallComment.trim().length > 0 ||
-    payload.comments.some((comment) => comment.body.trim().length > 0)
-  );
-}
+const isCancelPayload = requestGuard("cancel", {});
+const isRequestFilePayload = requestGuard("request-file", {
+  requestId: isString,
+  fileId: isString,
+  scope: isReviewScope,
+  commitSha: isNullableString,
+});
+const isRequestCommitPayload = requestGuard("request-commit", {
+  requestId: isString,
+  sha: isString,
+});
+const isRequestReviewDataPayload = requestGuard("request-review-data", { requestId: isString });
+const isClipboardReadPayload = requestGuard("clipboard-read", { requestId: isString });
+const isClipboardWritePayload = requestGuard("clipboard-write", {
+  text: isString,
+  requestId: (value): value is string | undefined => value === undefined || isString(value),
+});
 
 function appendReviewPrompt(ctx: ExtensionCommandContext, prompt: string): void {
   const prefix = ctx.ui.getEditorText().trim().length > 0 ? "\n\n" : "";
@@ -256,7 +236,7 @@ export default function (pi: ExtensionAPI) {
         const allFiles = new Map<string, ReviewFile>();
         for (const file of data.files) {
           allFiles.set(file.id, file);
-          if (file.inGitDiff) branchFiles.set(file.id, file);
+          if (file.gitDiff != null) branchFiles.set(file.id, file);
         }
 
         const commitFiles = new Map<string, Map<string, ReviewFile>>();
@@ -273,7 +253,7 @@ export default function (pi: ExtensionAPI) {
       const contentCache = new Map<string, Promise<ReviewFileContents>>();
       let currentSnapshot = createReviewReadSnapshot(reviewData, 0, null);
       const isLiveWindow = (): boolean =>
-        activeWindow === window && attempt === reviewAttempt && !window.closed;
+        activeWindow === window && attempt === reviewAttempt && !window.closed && !window.exited;
 
       const cacheCommitSha = (cacheKey: string): string | null => {
         if (!cacheKey.startsWith("commits:")) return null;
@@ -314,7 +294,7 @@ export default function (pi: ExtensionAPI) {
       const sendWindowMessage = (message: ReviewHostMessage, guard?: () => boolean): void => {
         if (!isLiveWindow()) return;
         if (guard != null && !guard()) return;
-        const payload = escapeForInlineScript(JSON.stringify(message));
+        const payload = scriptJson(message);
         window.send(`window.__reviewReceive(${payload});`);
       };
 
@@ -362,7 +342,8 @@ export default function (pi: ExtensionAPI) {
         commitSha: string | null,
         snapshot: ReviewReadSnapshot,
       ): Promise<ReviewFileContents> => {
-        const cacheKey = `${scope}:${commitSha ?? ""}:${file.id}`;
+        const cacheKey =
+          scope === "commits" ? `commits:${commitSha ?? ""}:${file.id}` : `${scope}:${file.id}`;
         const cached = contentCache.get(cacheKey);
         if (cached != null) return cached;
 
@@ -417,23 +398,10 @@ export default function (pi: ExtensionAPI) {
 
       const terminalMessagePromise = new Promise<ReviewSubmitPayload | ReviewCancelPayload | null>(
         (resolve, reject) => {
-          let settled = false;
-          let closeTimer: ReturnType<typeof setTimeout> | null = null;
           let removeUiServerErrorListener = (): void => {};
-
-          const requestWindowClose = (): void => {
-            try {
-              window.close();
-            } catch {
-              // Ignore races when the native process has already exited.
-            }
-          };
-
-          const cleanup = (): void => {
-            if (closeTimer != null) {
-              clearTimeout(closeTimer);
-              closeTimer = null;
-            }
+          const { settle, onClosed, onError } = createWindowResult<
+            ReviewSubmitPayload | ReviewCancelPayload
+          >(window, resolve, reject, () => {
             window.removeListener("message", onMessage);
             window.removeListener("closed", onClosed);
             window.removeListener("error", onError);
@@ -445,14 +413,7 @@ export default function (pi: ExtensionAPI) {
             }
             if (activeUiServer === uiServer) activeUiServer = null;
             uiServer.dispose();
-          };
-
-          const settle = (value: ReviewSubmitPayload | ReviewCancelPayload | null): void => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            resolve(value);
-          };
+          });
 
           const handleRequestFile = async (message: ReviewRequestFilePayload): Promise<void> => {
             const snapshot = currentSnapshot;
@@ -662,11 +623,20 @@ export default function (pi: ExtensionAPI) {
           };
 
           const handleClipboardWrite = (message: ReviewClipboardWritePayload): void => {
+            let success = false;
             try {
               writeSystemClipboard(message.text);
+              success = true;
             } catch (error) {
               const messageText = error instanceof Error ? error.message : String(error);
               ctx.ui.notify(`Failed to copy from review window: ${messageText}`, "warning");
+            }
+            if (message.requestId !== undefined) {
+              sendWindowMessage({
+                type: "clipboard-write-result",
+                requestId: message.requestId,
+                success,
+              });
             }
           };
 
@@ -676,12 +646,10 @@ export default function (pi: ExtensionAPI) {
             const submit = parseSubmitPayload(message);
             if (submit != null) {
               settle(submit);
-              requestWindowClose();
               return;
             }
             if (isCancelPayload(message)) {
               settle(message);
-              requestWindowClose();
               return;
             }
             if (!isLiveWindow()) return;
@@ -706,22 +674,6 @@ export default function (pi: ExtensionAPI) {
             }
           };
 
-          const onClosed = (): void => {
-            if (settled || closeTimer != null) return;
-            closeTimer = setTimeout(() => {
-              closeTimer = null;
-              settle(null);
-            }, 250);
-          };
-
-          const onError = (error: Error): void => {
-            if (settled) return;
-            settled = true;
-            requestWindowClose();
-            cleanup();
-            reject(error);
-          };
-
           window.on("message", onMessage);
           window.on("closed", onClosed);
           window.on("error", onError);
@@ -741,9 +693,8 @@ export default function (pi: ExtensionAPI) {
             ctx.ui.notify("Review cancelled.", "info");
             return;
           }
-          if (!hasReviewFeedback(message)) return;
-
           const prompt = composeReviewPrompt([...historicalFiles.values()], message);
+          if (!prompt) return;
           if (message.draft === true) {
             appendReviewPrompt(ctx, prompt);
             ctx.ui.notify("Appended review feedback to the editor.", "info");

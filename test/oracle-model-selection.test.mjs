@@ -115,6 +115,25 @@ test("oracle auto-selection prefers Claude Sonnet 5 over Claude Sonnet 4 when Fa
   assert.match(result.selection.selectionReason, /hardcoded preference list for anthropic/i);
 });
 
+test("oracle explains when the active provider has no eligible scoped candidates", async () => {
+  const { selectOracleModel } = await loadOracleTestUtils();
+  const model = { provider: "openai", id: "gpt-6-sol", reasoning: true };
+  const alternative = { provider: "anthropic", id: "claude-opus-5", reasoning: true };
+  const scoped = await selectOracleModel(
+    createModelSelectionContext({
+      model,
+      available: [model, alternative],
+      scopedModels: [{ model: alternative }],
+    }),
+  );
+  assert.equal(scoped.selection.modelRef, "anthropic/claude-opus-5");
+  assert.match(scoped.selection.selectionReason, /openai.*no eligible models.*scope/i);
+  const inactive = await selectOracleModel(
+    createModelSelectionContext({ available: [alternative] }),
+  );
+  assert.match(inactive.selection.selectionReason, /no current model\/provider was active/i);
+});
+
 test("oracle auto-selection stays on the current provider when it has no reasoning models", async () => {
   const { selectOracleModel } = await loadOracleTestUtils();
   const result = await selectOracleModel(
@@ -272,7 +291,6 @@ const WEAKER_SIBLING_CASES = [
   ["kimi-coding", "kimi-for-coding", "kimi-for-coding-highspeed"],
   ["moonshotai", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"],
   ["moonshotai-cn", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"],
-  ["vercel-ai-gateway", "moonshotai/kimi-k2.7-code", "moonshotai/kimi-k2.7-code-highspeed"],
   ["openai", "gpt-5.4", "gpt-5.4-mini"],
   ["azure", "gpt-5.4", "gpt-5.4-mini"],
   ["kimi-coding", "k3.1-pro", "k3.1-pro-highspeed"],

@@ -1,71 +1,19 @@
 // Generated copy of shared/read-only-bash/read-only-bash.ts.
 // Edit the canonical source, then run `npm run sync:shared`.
 // Do not edit this package-local copy directly.
+import {
+  SAFE_GIT_GLOBAL_FLAGS,
+  GH_GLOBAL_OPTIONS_WITH_VALUE,
+  MUTATING_GH_API_METHODS,
+  READ_ONLY_GIT_SUBCOMMANDS,
+  isSafeGitBranchCommand,
+  isSafeGitRemoteCommand,
+} from "./git-read-policy.ts";
 import * as path from "node:path";
 
 export function createReadOnlyBash(roleLabel: string) {
   const READ_ONLY_BASH_COMMANDS = new Set(["gh", "git", "pwd"]);
-  const READ_ONLY_GIT_SUBCOMMANDS = new Set([
-    "blame",
-    "cat-file",
-    "describe",
-    "diff",
-    "for-each-ref",
-    "log",
-    "ls-files",
-    "ls-tree",
-    "merge-base",
-    "name-rev",
-    "remote",
-    "rev-parse",
-    "shortlog",
-    "show",
-    "show-ref",
-    "status",
-    "whatchanged",
-  ]);
-  const SAFE_GIT_BRANCH_FLAGS = new Set([
-    "-a",
-    "--all",
-    "-r",
-    "--remotes",
-    "-v",
-    "-vv",
-    "--verbose",
-    "-l",
-    "--list",
-    "--show-current",
-    "--column",
-    "--no-column",
-    "--color",
-    "--no-color",
-    "-i",
-    "--ignore-case",
-  ]);
-  const SAFE_GIT_BRANCH_VALUE_FLAGS = new Set([
-    "--contains",
-    "--no-contains",
-    "--merged",
-    "--no-merged",
-    "--points-at",
-    "--sort",
-    "--format",
-  ]);
-  // Flags that make `git branch` list instead of create a branch from positional args.
-  const GIT_BRANCH_LISTING_FLAGS = new Set([
-    "-a",
-    "--all",
-    "-r",
-    "--remotes",
-    "-l",
-    "--list",
-    "--contains",
-    "--no-contains",
-    "--merged",
-    "--no-merged",
-    "--points-at",
-  ]);
-  const SAFE_GIT_GLOBAL_FLAGS = new Set(["--no-pager", "--no-optional-locks"]);
+
   const SAFE_GIT_CONFIG_OVERRIDES = [
     "core.pager=cat",
     "core.fsmonitor=false",
@@ -123,15 +71,34 @@ export function createReadOnlyBash(roleLabel: string) {
       },
     ],
   };
-  const GH_GLOBAL_OPTIONS_WITH_VALUE = new Set([
-    "--repo",
-    "-R",
-    "--hostname",
-    "--jq",
-    "-q",
-    "--template",
+
+  const MUTATING_GH_SUBCOMMANDS = new Map([
+    ["repo", ["archive", "clone", "create", "delete", "edit", "fork", "rename", "sync"]],
+    [
+      "pr",
+      [
+        "checkout",
+        "close",
+        "comment",
+        "create",
+        "edit",
+        "lock",
+        "merge",
+        "ready",
+        "reopen",
+        "review",
+        "unlock",
+      ],
+    ],
+    [
+      "issue",
+      ["close", "comment", "create", "delete", "edit", "lock", "reopen", "transfer", "unlock"],
+    ],
+    ["release", ["create", "delete", "edit", "upload"]],
+    ["workflow", ["run"]],
+    ["run", ["cancel", "delete", "rerun"]],
+    ["gist", ["create", "delete", "edit"]],
   ]);
-  const MUTATING_GH_API_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
   function stripTokenQuotes(token: string): string {
     if (
@@ -365,41 +332,6 @@ export function createReadOnlyBash(roleLabel: string) {
     return { subcommand: tokens[index]?.toLowerCase(), index };
   }
 
-  function isSafeGitBranchCommand(tokens: string[], subcommandIndex: number): boolean {
-    const args = tokens.slice(subcommandIndex + 1);
-    if (args.length === 0) return true;
-    let hasListingMode = false;
-    let hasPositional = false;
-    for (const arg of args) {
-      if (!arg.startsWith("-")) {
-        hasPositional = true;
-        continue;
-      }
-      const name = arg.split("=", 1)[0] ?? "";
-      const hasValue = arg.includes("=");
-      if (!hasValue && SAFE_GIT_BRANCH_FLAGS.has(arg)) {
-        if (GIT_BRANCH_LISTING_FLAGS.has(arg)) hasListingMode = true;
-        continue;
-      }
-      if (SAFE_GIT_BRANCH_VALUE_FLAGS.has(name)) {
-        if (GIT_BRANCH_LISTING_FLAGS.has(name)) hasListingMode = true;
-        continue;
-      }
-      return false;
-    }
-    if (args.includes("--show-current")) return !hasPositional;
-    return !hasPositional || hasListingMode;
-  }
-
-  function isSafeGitRemoteCommand(tokens: string[], subcommandIndex: number): boolean {
-    const args = tokens.slice(subcommandIndex + 1);
-    if (args.length === 0) return true;
-    if (args.length === 1 && (args[0] === "-v" || args[0] === "--verbose")) return true;
-    const remoteAction = args.find((arg) => !arg.startsWith("-"));
-    if (remoteAction !== "get-url") return false;
-    return true;
-  }
-
   function isBlockedGitLocalFileOption(
     token: string,
     flag: string,
@@ -530,8 +462,6 @@ export function createReadOnlyBash(roleLabel: string) {
   }
 
   function getBlockedGhApiReason(tokens: string[]): string | undefined {
-    const parsed = getGhCommand(tokens);
-    if (parsed.command !== "api") return undefined;
     if (tokens.find((token) => token.toLowerCase() === "graphql")) {
       return `${roleLabel} blocks gh api graphql because it uses POST/body fields.`;
     }
@@ -595,10 +525,13 @@ export function createReadOnlyBash(roleLabel: string) {
     return false;
   }
 
-  function getBlockedGhReason(command: string): string | undefined {
-    const tokens = tokenizeSegment(command);
-    if (getExecutableName(tokens[0] ?? "") !== "gh") return undefined;
-    if (/\bgh\s+auth\s+(?:login|logout|refresh|setup-git|token)\b/i.test(command)) {
+  function getBlockedGhReason(tokens: string[]): string | undefined {
+    const { command, subcommand } = getGhCommand(tokens);
+    if (
+      command === "auth" &&
+      subcommand &&
+      ["login", "logout", "refresh", "setup-git", "token"].includes(subcommand)
+    ) {
       return `${roleLabel} blocks gh auth commands and token inspection.`;
     }
     if (
@@ -616,18 +549,15 @@ export function createReadOnlyBash(roleLabel: string) {
     ) {
       return `${roleLabel} blocks gh --web because it can launch external browser helpers.`;
     }
-    const apiReason = getBlockedGhApiReason(tokens);
-    if (apiReason) return apiReason;
-    if (
-      /\bgh\s+(?:repo\s+(?:archive|clone|create|delete|edit|fork|rename|sync)|pr\s+(?:checkout|close|comment|create|edit|lock|merge|ready|reopen|review|unlock)|issue\s+(?:close|comment|create|delete|edit|lock|reopen|transfer|unlock)|release\s+(?:create|delete|edit|upload)|workflow\s+run|run\s+(?:cancel|delete|rerun)|gist\s+(?:create|delete|edit))\b/i.test(
-        command,
-      )
-    ) {
+    if (command === "api") {
+      const apiReason = getBlockedGhApiReason(tokens);
+      if (apiReason) return apiReason;
+    }
+    if (command && subcommand && MUTATING_GH_SUBCOMMANDS.get(command)?.includes(subcommand)) {
       return `${roleLabel} blocks mutating gh commands.`;
     }
-    const parsed = getGhCommand(tokens);
-    if (!isReadOnlyGhCommand(parsed.command, parsed.subcommand)) {
-      return `${roleLabel} blocks gh ${[parsed.command, parsed.subcommand].filter(Boolean).join(" ")}; only known read-only gh commands are allowed.`;
+    if (!isReadOnlyGhCommand(command, subcommand)) {
+      return `${roleLabel} blocks gh ${[command, subcommand].filter(Boolean).join(" ")}; only known read-only gh commands are allowed.`;
     }
     return undefined;
   }
@@ -653,7 +583,7 @@ export function createReadOnlyBash(roleLabel: string) {
     }
     if (executable === "pwd") return getBlockedPwdReason(tokens);
     if (executable === "git") return getBlockedGitReason(tokens);
-    if (executable === "gh") return getBlockedGhReason(trimmed);
+    if (executable === "gh") return getBlockedGhReason(tokens);
     return undefined;
   }
   return {

@@ -201,13 +201,23 @@ test("code_reviewer selects the refreshed frontier model on providers it newly c
   }
 });
 
-test("code_reviewer trailing-space preference patterns match only the model id", async () => {
-  const { matchesPreferencePattern } = await loadCodeReviewerTestUtils();
-  assert.equal(matchesPreferencePattern("gpt-6-astra gpt-6 astra", "gpt-6-astra "), true);
-  assert.equal(matchesPreferencePattern("gpt-6-astra", "gpt-6-astra "), true);
-  assert.equal(matchesPreferencePattern("gpt-6-astra:batch gpt-6 astra", "gpt-6-astra "), false);
-  assert.equal(matchesPreferencePattern("gpt-6-astra-fast gpt-6 astra", "gpt-6-astra "), false);
-  assert.equal(matchesPreferencePattern("gpt-6-astra-fast gpt-6 astra", "gpt-6-astra"), true);
+test("code_reviewer suffix preferences match only the model id", async () => {
+  const { orderModels } = await import("../extensions/code-reviewer/model-ranking.ts");
+  function matchesPreferencePattern(model, pattern) {
+    const policy = { providers: { custom: [pattern] }, versionSeparators: "dots" };
+    return orderModels([model], policy, "Custom").preferred === model;
+  }
+  const suffix = { idSuffix: "gpt-6-astra" };
+  assert.equal(matchesPreferencePattern({ id: "gpt-6-astra", name: "gpt-6 astra" }, suffix), true);
+  assert.equal(matchesPreferencePattern({ id: "gpt-6-astra" }, suffix), true);
+  assert.equal(matchesPreferencePattern({ id: "OpenAI/GPT-6-ASTRA" }, suffix), true);
+  assert.equal(
+    matchesPreferencePattern({ id: "gpt-6-astra:batch", name: "gpt-6-astra" }, suffix),
+    false,
+  );
+  assert.equal(matchesPreferencePattern({ id: "gpt-6-astra-fast" }, suffix), false);
+  assert.equal(matchesPreferencePattern({ id: "gpt-6-astra-fast" }, "gpt-6-astra"), true);
+  assert.equal(matchesPreferencePattern({ id: "other", name: "GPT-6-ASTRA" }, "gpt-6-astra"), true);
 });
 
 test("code_reviewer auto-selection prefers an opposite provider and model family when available", async () => {
@@ -380,6 +390,35 @@ test("code_reviewer auto-selection works without ctx.model, clamps active thinki
   assert.equal(createCalls[0].thinkingLevel, "high");
 });
 
+test("code_reviewer retries Sol before Terra after an unavailable Astra in either provider tier", async (t) => {
+  const { extension, getCreateAgentSessionCalls, setCreateAgentSessionBehaviors } =
+    await loadCodeReviewerExtensionWithMockPi(t);
+  const harness = createExtensionHarness();
+  harness.pi.getThinkingLevel = () => "high";
+  extension(harness.pi);
+  const catalog = getBuiltinModels("openai");
+  const available = ["gpt-6.1-terra", "gpt-6-sol", "gpt-6.3-astra"].map((id) =>
+    catalog.find((model) => model.id === id),
+  );
+  for (const model of [available[0], { provider: "anthropic", id: "claude-opus-5" }]) {
+    setCreateAgentSessionBehaviors([
+      { type: "throw", message: "404 model not found" },
+      { type: "return", text: "review ok" },
+    ]);
+    const result = await harness.tools
+      .get("code_reviewer")
+      .execute("retry", { task: "Review this change." }, undefined, undefined, {
+        cwd: repoRoot,
+        ...createModelSelectionContext({ model, available }),
+      });
+    assert.deepEqual(
+      getCreateAgentSessionCalls().map((call) => call.model.id),
+      ["gpt-6.3-astra", "gpt-6-sol"],
+    );
+    assert.equal(result.details.modelRef, "openai/gpt-6-sol");
+  }
+});
+
 test("code_reviewer falls back to lower-priority selected models when preferred contrarian candidates are unavailable and reports the successful fallback model", async (t) => {
   const { extension, getCreateAgentSessionCalls, setCreateAgentSessionBehaviors } =
     await loadCodeReviewerExtensionWithMockPi(t);
@@ -448,4 +487,21 @@ test("code_reviewer falls back to lower-priority selected models when preferred 
     createCalls.map((call) => call.thinkingLevel),
     ["high", "high"],
   );
+});
+
+test("version separators preserve the role-specific fallback order", async () => {
+  const { orderModels } = await import("../shared/model-selection/model-ranking.ts");
+  const first = (id, versionSeparators) =>
+    orderModels(
+      [id, "model-5.8"].map((id) => ({ id, provider: "custom" })),
+      { providers: {}, versionSeparators },
+    ).orderedModels[0].id;
+  for (const id of ["model-5-6", "model-5_6"]) {
+    assert.equal(first(id, "dots"), id);
+    assert.equal(first(id, "dots-dashes-underscores"), "model-5.8");
+  }
+  for (const policy of ["dots", "dots-dashes-underscores"]) {
+    assert.equal(first("model-5.6", policy), "model-5.8");
+    assert.equal(first("model-2026-01-03", policy), "model-5.8");
+  }
 });

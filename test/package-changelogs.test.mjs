@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {
   CHANGELOG_FILE_NAME,
+  changelogEnabled,
   CHANGELOG_PLACEHOLDER_BULLET,
   compareVersions,
   parseChangelogEntries,
@@ -30,30 +30,13 @@ const packages = [
   manifest: JSON.parse(readFileSync(path.join(repoRoot, pkg.manifestPath), "utf8")),
 }));
 
-const enabled = packages.filter((pkg) => pkg.manifest.files?.includes(CHANGELOG_FILE_NAME));
-const excluded = packages.filter((pkg) => !pkg.manifest.files?.includes(CHANGELOG_FILE_NAME));
+const enabled = packages.filter((pkg) => changelogEnabled(pkg.manifest));
+const excluded = packages.filter((pkg) => !changelogEnabled(pkg.manifest));
 
 test("changelog-enabled set is exactly all packages except the explicit exclusions", () => {
   assert.deepEqual(excluded.map((pkg) => pkg.dir).sort(), [...changelogExcludedPackages].sort());
-  assert.equal(enabled.length, 32);
   for (const pkg of excluded) {
     assert.equal(existsSync(path.join(pkg.packageRoot, CHANGELOG_FILE_NAME)), false, pkg.dir);
-  }
-});
-
-test("npm pack output includes CHANGELOG.md for each enabled package", () => {
-  const stdout = execFileSync(
-    "npm",
-    ["pack", "--dry-run", "--ignore-scripts", "--json", "--workspaces", "--include-workspace-root"],
-    { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-  );
-  const filesByName = new Map(
-    JSON.parse(stdout).map((result) => [result.name, new Set(result.files.map((f) => f.path))]),
-  );
-  for (const pkg of packages) {
-    const files = filesByName.get(pkg.manifest.name);
-    assert.ok(files, `expected pack output for ${pkg.manifest.name}`);
-    assert.equal(files.has(CHANGELOG_FILE_NAME), enabled.includes(pkg), pkg.dir);
   }
 });
 

@@ -27,12 +27,13 @@ function renderLines(component, width = 120) {
   return component.render(width).map((line) => line.trimEnd());
 }
 
-function createToolResultEntry(details) {
+function createToolResultEntry(details, isError = false) {
   return {
     type: "message",
     message: {
       role: "toolResult",
       toolName: "todo",
+      isError,
       details,
     },
   };
@@ -221,6 +222,58 @@ test("todo reconstructs branch-local state from tool result snapshots on session
   });
 });
 
+test("todo restores later additions and clears across aborted calls", async () => {
+  const todoExtension = await loadExtension("extensions/todo/index.ts");
+  const { pi, tools, handlers } = createExtensionHarness();
+  todoExtension(pi);
+  const tool = getTodoTool(tools);
+  const first = { id: 1, text: "Write tests", done: true };
+  const second = { id: 2, text: "Ship change", done: false };
+  const aborted = createToolResultEntry({}, true);
+  const branch = [
+    createToolResultEntry({ action: "toggle", todos: [first], nextId: 2 }),
+    aborted,
+    createToolResultEntry({ action: "add", todos: [first, second], nextId: 3 }),
+  ];
+  const ctx = { sessionManager: { getBranch: () => branch } };
+
+  await handlers.get("session_start")({}, ctx);
+  const added = await tool.execute("add", { action: "add", text: "Follow up" });
+  assert.deepEqual(added.details.todos, [first, second, { id: 3, text: "Follow up", done: false }]);
+
+  branch.push(createToolResultEntry({ action: "clear", todos: [], nextId: 1 }), aborted);
+  await handlers.get("session_tree")({}, ctx);
+  const cleared = await tool.execute("list", { action: "list" });
+  assert.deepEqual(cleared.details, { action: "list", todos: [], nextId: 1 });
+});
+
+test("todo skips invalid snapshots and resets on a branch without a valid result", async () => {
+  const todoExtension = await loadExtension("extensions/todo/index.ts");
+  const { pi, tools, handlers } = createExtensionHarness();
+  todoExtension(pi);
+  const tool = getTodoTool(tools);
+  const saved = { action: "list", todos: [{ id: 1, text: "Keep me", done: false }], nextId: 2 };
+  const invalid = [
+    createToolResultEntry({}),
+    createToolResultEntry({ action: "list", todos: [] }),
+    createToolResultEntry({ ...saved, nextId: 1 }),
+    createToolResultEntry({ ...saved, todos: [null] }),
+    createToolResultEntry({ ...saved, todos: [...saved.todos, ...saved.todos] }),
+    createToolResultEntry({ action: "add", todos: [], nextId: 1, error: "text required" }),
+    createToolResultEntry({ action: "clear", todos: [], nextId: 1 }, true),
+  ];
+  let branch = [createToolResultEntry(saved), ...invalid];
+  const ctx = { sessionManager: { getBranch: () => branch } };
+
+  await handlers.get("session_start")({}, ctx);
+  assert.deepEqual((await tool.execute("list", { action: "list" })).details, saved);
+
+  branch = invalid;
+  await handlers.get("session_tree")({}, ctx);
+  const added = await tool.execute("add", { action: "add", text: "New branch" });
+  assert.deepEqual(added.details.todos, [{ id: 1, text: "New branch", done: false }]);
+});
+
 test("todos command requires TUI mode and closes custom UI on escape or ctrl+c", async () => {
   const todoExtension = await loadExtension("extensions/todo/index.ts");
   const { pi, tools, commands } = createExtensionHarness();
@@ -296,6 +349,7 @@ test("todo returns focused error details without mutating state", async () => {
   const tool = getTodoTool(tools);
 
   const missingText = await tool.execute("todo-14", { action: "add" }, undefined, undefined, {});
+  assert.equal(missingText.isError, true);
   assert.equal(missingText.content[0].text, "Error: text required for add");
   assert.deepEqual(missingText.details, {
     action: "add",
@@ -305,6 +359,7 @@ test("todo returns focused error details without mutating state", async () => {
   });
 
   const missingId = await tool.execute("todo-15", { action: "toggle" }, undefined, undefined, {});
+  assert.equal(missingId.isError, true);
   assert.equal(missingId.content[0].text, "Error: id required for toggle");
   assert.deepEqual(missingId.details, {
     action: "toggle",
@@ -321,6 +376,7 @@ test("todo returns focused error details without mutating state", async () => {
     undefined,
     {},
   );
+  assert.equal(missingTodo.isError, true);
   assert.equal(missingTodo.content[0].text, "Todo #99 not found");
   assert.deepEqual(missingTodo.details, {
     action: "toggle",
@@ -330,6 +386,7 @@ test("todo returns focused error details without mutating state", async () => {
   });
 
   const listed = await tool.execute("todo-18", { action: "list" }, undefined, undefined, {});
+  assert.notEqual(listed.isError, true);
   assert.equal(listed.content[0].text, "[ ] #1: Keep state");
   assert.deepEqual(listed.details, {
     action: "list",
@@ -494,4 +551,21 @@ test("todo renderCall and renderResult cover focused text branches without snaps
     ),
     ["✓ Cleared all todos"],
   );
+});
+
+test("todo renders the raw Pi failure for incomplete or unknown result details", async () => {
+  const { pi, tools } = createExtensionHarness();
+  (await loadExtension("extensions/todo/index.ts"))(pi);
+  const tool = getTodoTool(tools);
+  for (const details of [
+    {},
+    { action: "list" },
+    { action: "add", todos: [], nextId: 1 },
+    { action: "other", todos: [], nextId: 1 },
+  ]) {
+    const result = { content: [{ type: "text", text: "Tool call blocked" }], details };
+    assert.deepEqual(renderLines(tool.renderResult(result, { expanded: false }, plainTheme, {})), [
+      "Tool call blocked",
+    ]);
+  }
 });

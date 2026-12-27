@@ -1,8 +1,45 @@
+import { formatExpandHint } from "./expand-hint.ts";
+import { renderCollapsedText, runPiChild } from "./subagent-cli.ts";
+import {
+  isTransientErrorMessage,
+  isUnavailableAfterRetries as isModelAvailabilityError,
+} from "./model-errors.ts";
+import {
+  type ModelSelectionContext as SelectionContext,
+  hasModelScope,
+  getAutoSelectableModels,
+  isModelInScope,
+  findAvailableModel,
+} from "./model-scope.ts";
+import {
+  type UsageStats,
+  createEmptyUsage,
+  mergeUsageStats,
+  usageStatsToToolUsage,
+  addUsageStats,
+  usageSnapshot,
+} from "./cli-usage.ts";
+import { PROVIDER_MODEL_PREFERENCES } from "./model-preferences.ts";
+import { type ModelPreferences, orderModels } from "./model-ranking.ts";
+import {
+  type ThinkingLevel,
+  type ThinkingLevelMap,
+  THINKING_LEVELS,
+  readModelDefaults,
+  serializeModelDefaults,
+  unsavedPreferenceWarning,
+  parseThinkingLevel,
+  parseModelPreference,
+  withThinking,
+  resolveThinking,
+  selectionThinking,
+  appendThinkingLevelClampReason,
+} from "./subagent-thinking.ts";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { StringDecoder } from "node:string_decoder";
+
 import type { Usage } from "@earendil-works/pi-ai";
 import {
   getAgentDir,
@@ -13,6 +50,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type, type TUnsafe } from "typebox";
+import { cliReadTools, SUBAGENT_MCP_TOOLS } from "./subagent-mcp.ts";
 
 // Local helper: pi-ai 1.5 StringEnum no longer returns a TypeBox schema, which breaks Static inference.
 function StringEnum<const T extends readonly string[]>(
@@ -27,9 +65,6 @@ function StringEnum<const T extends readonly string[]>(
   });
 }
 
-type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-type ThinkingLevelMap = Partial<Record<ThinkingLevel, unknown | null>>;
-
 type PiModel = {
   provider: string;
   id: string;
@@ -40,49 +75,7 @@ type PiModel = {
   thinkingLevelMap?: ThinkingLevelMap;
 };
 
-type ModelSelectionContext = {
-  model?: PiModel;
-  modelRegistry: { getAvailable(): PiModel[] | Promise<PiModel[]> };
-  scopedModels?: ReadonlyArray<{ model: PiModel; thinkingLevel?: ThinkingLevel }>;
-};
-
-function modelKey(model: PiModel): string {
-  return `${model.provider}/${model.id}`.toLowerCase();
-}
-
-function hasModelScope(ctx: ModelSelectionContext): boolean {
-  return Array.isArray(ctx.scopedModels) && ctx.scopedModels.length > 0;
-}
-
-function isModelInScope(ctx: ModelSelectionContext, model: PiModel): boolean {
-  if (!hasModelScope(ctx)) return true;
-  const key = modelKey(model);
-  return ctx.scopedModels!.some((entry) => modelKey(entry.model) === key);
-}
-
-async function getAutoSelectableModels(ctx: ModelSelectionContext): Promise<PiModel[]> {
-  const available = await ctx.modelRegistry.getAvailable();
-  return hasModelScope(ctx) ? available.filter((model) => isModelInScope(ctx, model)) : available;
-}
-
-interface UsageStats {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cacheWrite1h?: number;
-  reasoning?: number;
-  totalTokens: number;
-  cost: number;
-  costInput: number;
-  costOutput: number;
-  costCacheRead: number;
-  costCacheWrite: number;
-  /** Undefined = no usage recorded; true only if every record was provider-billed. */
-  costFromProvider?: boolean;
-  turns: number;
-  contextTokens: number;
-}
+type ModelSelectionContext = SelectionContext<PiModel>;
 
 interface OracleSelection {
   modelRef: string;
@@ -118,608 +111,14 @@ interface OraclePreferences {
   thinkingLevel?: ThinkingLevel;
 }
 
-const SUBAGENT_MCP_TOOLS = [
-  "mcp__*",
-  "tool_search",
-  "list_mcp_resources",
-  "list_mcp_resource_templates",
-  "read_mcp_resource",
-];
-const READ_ONLY_TOOLS = ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS];
-const READ_ONLY_PLUS_BASH_TOOLS = ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS];
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "xhigh";
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-const COLLAPSED_LINE_LIMIT = 8;
 const ORACLE_STATUS_ID = "oracle";
 const ORACLE_WIDGET_ID = "oracle";
 const ORACLE_CONFIG_FILE = "oracle.json";
 
-const AZURE_MODEL_PREFERENCES = [
-  "gpt-6.3-astra ",
-  "gpt-6.2-astra ",
-  "gpt-6-astra ",
-  "gpt-6-astra",
-  "gpt-6.2-sol ",
-  "gpt-6.1-sol ",
-  "gpt-6-sol ",
-  "gpt-6-sol",
-  "gpt-5.6-sol",
-  "gpt-6.1-terra ",
-  "gpt-5.6-terra",
-  "gpt-6-luna ",
-  "gpt-6-luna",
-  "gpt-5.6-luna",
-  "gpt-5.5-pro",
-  "gpt-5.5",
-  "gpt-5.4-pro",
-  "gpt-5.4 ",
-  "gpt-5.3-codex ",
-  "gpt-5.2-pro",
-  "gpt-5.2",
-  "gpt-5.1",
-  "gpt-5.4-mini",
-];
-
-const PROVIDER_MODEL_PREFERENCES: Record<string, string[]> = {
-  "amazon-bedrock": [
-    "global.anthropic.claude-opus-5-5 ",
-    "au.anthropic.claude-opus-5-5 ",
-    "eu.anthropic.claude-opus-5-5 ",
-    "jp.anthropic.claude-opus-5-5 ",
-    "us.anthropic.claude-opus-5-5 ",
-    "anthropic.claude-opus-5-5 ",
-    "claude-opus-5-5",
-    "claude-opus-5",
-    "claude-fable-5-2",
-    "claude-fable-5-1",
-    "claude-fable-5",
-    "claude-opus-4-8",
-    "claude-opus-4-7",
-    "claude-opus-4-6",
-    "claude-opus-4-5",
-    "claude-opus-4-1",
-    "claude-opus-4",
-    "global.openai.gpt-6.3-astra ",
-    "global.openai.gpt-6.2-astra ",
-    "global.openai.gpt-6-astra ",
-    "us.openai.gpt-6.3-astra ",
-    "us.openai.gpt-6.2-astra ",
-    "us.openai.gpt-6-astra ",
-    "openai.gpt-6.3-astra ",
-    "openai.gpt-6.2-astra ",
-    "openai.gpt-6-astra ",
-    "gpt-6-astra",
-    "global.openai.gpt-6.2-sol ",
-    "global.openai.gpt-6.1-sol ",
-    "us.openai.gpt-6.2-sol ",
-    "us.openai.gpt-6.1-sol ",
-    "openai.gpt-6.2-sol ",
-    "openai.gpt-6.1-sol ",
-    "openai.gpt-5.6-sol",
-    "global.openai.gpt-6.1-terra ",
-    "us.openai.gpt-6.1-terra ",
-    "openai.gpt-6.1-terra ",
-    "openai.gpt-5.6-terra",
-    "openai.gpt-5.6-luna",
-    "claude-sonnet-5-5",
-    "claude-sonnet-5",
-    "claude-sonnet-4-6",
-    "claude-sonnet-4-5",
-    "claude-sonnet-4",
-    "deepseek.v3.2",
-    "global.moonshotai.kimi-k3.1 ",
-    "us.moonshotai.kimi-k3.1 ",
-    "kimi-k2.5",
-    "minimax-m2.5",
-    "minimax-m2.1",
-    "zai.glm-5",
-    "xai.grok-4.6",
-  ],
-  anthropic: [
-    "claude-opus-5-6 ",
-    "claude-opus-5-5 ",
-    "claude-opus-5-5",
-    "claude-opus-5",
-    "claude-fable-5-2 ",
-    "claude-fable-5-1 ",
-    "claude-fable-5",
-    "claude-opus-4-8",
-    "claude-opus-4-7",
-    "claude-opus-4-6",
-    "claude-opus-4-5",
-    "claude-sonnet-5-6 ",
-    "claude-sonnet-5-5 ",
-    "claude-sonnet-5",
-    "claude-sonnet-4-6",
-  ],
-  "ant-ling": ["Ling-3.1-flash ", "Ling-3.2-flash ", "Ling-3.0-flash "],
-  azure: AZURE_MODEL_PREFERENCES,
-  // Legacy alias for Pi 1.0.0–1.0.2 hosts (renamed to `azure` in Pi 1.0.3).
-  "azure-openai-responses": AZURE_MODEL_PREFERENCES,
-  baseten: [
-    "moonshotai/Kimi-K3.1-Pro",
-    "moonshotai/Kimi-K3",
-    "zai-org/GLM-5.4 ",
-    "zai-org/GLM-5.3 ",
-    "deepseek-ai/DeepSeek-V4-Pro-0813",
-    "deepseek-ai/DeepSeek-V4-Pro",
-    "zai-org/GLM-5.2 ",
-  ],
-  cerebras: ["gpt-oss-120b", "qwen-3.8-27b"],
-  "cloudflare-ai-gateway": [
-    "claude-fable-5-1 ",
-    "claude-fable-5",
-    "claude-opus-5",
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
-    "gpt-6-astra",
-    "gpt-6.2-sol ",
-    "gpt-6.1-sol ",
-    "gpt-6-sol ",
-    "gpt-6-sol",
-    "gpt-5.6-sol",
-    "gpt-6.1-terra ",
-    "gpt-5.6-terra",
-    "gpt-6-luna ",
-    "gpt-6-luna",
-    "gpt-5.6-luna",
-    "gpt-5.5",
-    "gpt-5.4 ",
-    "workers-ai/@cf/zai-org/glm-5.3 ",
-    "workers-ai/@cf/openai/gpt-oss-120b",
-    "workers-ai/@cf/zai-org/glm-4.7-flash",
-  ],
-  "cloudflare-workers-ai": [
-    "@cf/zai-org/glm-5.3 ",
-    "@cf/openai/gpt-oss-120b",
-    "@cf/qwen/qwen3.8-27b",
-    "@cf/zai-org/glm-4.7-flash",
-  ],
-  deepseek: ["deepseek-v4-pro", "deepseek-flash"],
-  fireworks: [
-    "accounts/fireworks/models/kimi-k3p1-pro",
-    "accounts/fireworks/models/kimi-k3",
-    "accounts/fireworks/routers/kimi-k3-fast",
-    "accounts/fireworks/models/minimax-m3",
-  ],
-  "github-copilot": [
-    "claude-opus-5.5 ",
-    "claude-opus-5.5",
-    "claude-opus-5",
-    "claude-fable-5.1 ",
-    "claude-opus-4.8",
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
-    "gpt-6-astra",
-    "gpt-6.2-sol ",
-    "gpt-6.1-sol ",
-    "gpt-6-sol ",
-    "gpt-6-sol",
-    "gpt-5.6-sol",
-    "gpt-6.1-terra ",
-    "gpt-6-luna ",
-    "gpt-6-luna",
-    "gpt-5.6-luna",
-    "gpt-5.3-codex ",
-    "claude-sonnet-5.5 ",
-    "claude-sonnet-5",
-    "claude-sonnet-4.6",
-    "grok-4.7 ",
-    "grok-4.7",
-    "grok-4.5",
-  ],
-  google: [
-    "gemini-4-argon ",
-    "gemini-3.1-pro-preview-customtools",
-    "gemini-3.1-pro-preview",
-    "gemini-3.8-flash ",
-    "gemini-3.7-flash ",
-    "gemini-3.6-flash ",
-    "gemini-3.5-flash ",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash ",
-    "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite",
-  ],
-  "google-vertex": [
-    "gemini-4-argon ",
-    "gemini-3.1-pro-preview-customtools",
-    "gemini-3.1-pro-preview",
-    "gemini-3.8-flash ",
-    "gemini-3.7-flash ",
-    "gemini-3.6-flash ",
-    "gemini-3.5-flash ",
-    "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite",
-  ],
-  groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
-  huggingface: [
-    "moonshotai/Kimi-K3",
-    "zai-org/GLM-5.3-Flash",
-    "deepseek-ai/DeepSeek-V4-Pro-0813",
-    "deepseek-ai/DeepSeek-V4-Pro",
-    "moonshotai/Kimi-K2.6",
-    "MiniMaxAI/MiniMax-M2.7",
-    "Qwen/Qwen3.5-397B-A17B",
-    "moonshotai/Kimi-K2.5",
-    "deepseek-ai/DeepSeek-V3.2",
-    "MiniMaxAI/MiniMax-M2.5",
-    "Qwen/Qwen3-Coder-Next",
-  ],
-  "kimi-coding": [
-    "k3.1-pro ",
-    "k3.1-pro-highspeed",
-    "k3",
-    "kimi-for-coding ",
-    "kimi-for-coding-highspeed",
-  ],
-  meta: ["muse-spark-1.3 ", "muse-spark-1.2 ", "muse-spark-1.1"],
-  minimax: ["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
-  "minimax-cn": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
-  mistral: [
-    "mistral-large-4 ",
-    "mistral-medium-2604",
-    "mistral-medium-latest",
-    "magistral-medium-latest",
-    "mistral-large-latest",
-    "mistral-small-2603",
-    "zai-glm-5-4",
-  ],
-  openai: [
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
-    "gpt-6-astra",
-    "gpt-6.2-sol ",
-    "gpt-6.1-sol ",
-    "gpt-6-sol ",
-    "gpt-6-sol",
-    "gpt-5.6-sol",
-    "gpt-6.1-terra ",
-    "gpt-5.6-terra",
-    "gpt-6-luna ",
-    "gpt-6-luna",
-    "gpt-5.6-luna",
-    "gpt-5.5-pro",
-    "gpt-5.5",
-    "gpt-5.4-pro",
-    "gpt-5.4 ",
-    "gpt-5.3-codex ",
-    "gpt-5.2-pro",
-    "gpt-5.2",
-    "gpt-5.1",
-    "gpt-5.4-mini",
-  ],
-  "openai-codex": [
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
-    "gpt-6-astra",
-    "gpt-6.2-sol ",
-    "gpt-6.1-sol ",
-    "gpt-6-sol ",
-    "gpt-6-sol",
-    "gpt-5.6-sol",
-    "gpt-6.1-terra ",
-    "gpt-5.6-terra",
-    "gpt-6-luna ",
-    "gpt-6-luna",
-    "gpt-5.6-luna",
-  ],
-  opencode: [
-    "claude-opus-5-6 ",
-    "claude-opus-5-5 ",
-    "claude-opus-5-5",
-    "claude-opus-5",
-    "claude-fable-5-2 ",
-    "claude-fable-5-1 ",
-    "claude-fable-5",
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
-    "gpt-6-astra",
-    "gpt-6.2-sol ",
-    "gpt-6.1-sol ",
-    "gpt-6-sol ",
-    "gpt-6-sol",
-    "gpt-5.6-sol",
-    "gpt-5.6-terra",
-    "gpt-6-luna ",
-    "gpt-6-luna",
-    "gpt-5.6-luna",
-    "gpt-5.5-pro",
-    "gpt-5.5",
-    "gpt-5.4-pro",
-    "gpt-5.4 ",
-    "claude-opus-4-8",
-    "claude-opus-4-7",
-    "claude-opus-4-6",
-    "claude-opus-4-5",
-    "gpt-5.3-codex ",
-    "gpt-5.2-codex",
-    "gpt-5.1-codex",
-    "grok-4.6",
-    "grok-4.5",
-    "gemini-4-argon ",
-    "gemini-3.5-flash ",
-    "glm-5.3 ",
-    "kimi-k3.1-pro ",
-    "kimi-k3",
-    "qwen3.8-max ",
-    "qwen3.6-plus",
-    "qwen3.5-plus",
-    "minimax-m3",
-    "minimax-m2.7",
-  ],
-  "opencode-go": [
-    "gemini-4-argon ",
-    "gpt-6-luna ",
-    "gpt-6-luna",
-    "gpt-5.6-luna",
-    "deepseek-v4-pro",
-    "glm-5.4 ",
-    "glm-5.3 ",
-    "qwen4-max ",
-    "qwen3.8-max ",
-    "qwen3.7-plus",
-    "mimo-v2.6-pro",
-    "minimax-m4",
-    "minimax-m3",
-    "kimi-k3.1-pro ",
-    "kimi-k3",
-    "grok-4.7 ",
-    "grok-4.7",
-  ],
-  openrouter: [
-    "anthropic/claude-opus-5.6 ",
-    "anthropic/claude-opus-5.5 ",
-    "anthropic/claude-opus-5.5",
-    "anthropic/claude-opus-5",
-    "anthropic/claude-fable-5.2 ",
-    "anthropic/claude-fable-5.1 ",
-    "anthropic/claude-fable-5",
-    "~anthropic/claude-fable-latest",
-    "anthropic/claude-opus-4.8",
-    "anthropic/claude-opus-4.7",
-    "anthropic/claude-opus-4.6",
-    "anthropic/claude-opus-4.5",
-    "anthropic/claude-opus-4.1",
-    "openai/gpt-6.3-astra ",
-    "openai/gpt-6.2-astra ",
-    "openai/gpt-6-astra ",
-    "openai/gpt-6-astra",
-    "openai/gpt-6.2-sol ",
-    "openai/gpt-6.1-sol ",
-    "openai/gpt-6-sol ",
-    "openai/gpt-6-sol",
-    "openai/gpt-5.6-sol-pro",
-    "openai/gpt-5.6-sol",
-    "openai/gpt-6.1-terra-pro ",
-    "openai/gpt-6.1-terra ",
-    "openai/gpt-5.6-terra-pro",
-    "openai/gpt-5.6-terra",
-    "openai/gpt-6-luna ",
-    "openai/gpt-6-luna",
-    "openai/gpt-5.6-luna-pro",
-    "openai/gpt-5.6-luna",
-    "openai/gpt-5.5-pro",
-    "openai/gpt-5.5",
-    "~openai/gpt-astra-latest",
-    "google/gemini-4-argon ",
-    "google/gemini-3.1-pro-preview-customtools",
-    "google/gemini-3.1-pro-preview",
-    "~google/gemini-pro-latest",
-    "google/gemini-3.5-flash ",
-    "google/gemini-2.5-pro",
-    "moonshotai/kimi-k3.1-pro ",
-    "moonshotai/kimi-k3",
-    "moonshotai/kimi-k2.7-code ",
-    "~moonshotai/kimi-latest",
-    "moonshotai/kimi-k2.6",
-    "x-ai/grok-4.7 ",
-    "x-ai/grok-4.7",
-    "x-ai/grok-4.6",
-    "x-ai/grok-4.5",
-    "~x-ai/grok-latest",
-    "deepseek/deepseek-v4-pro",
-    "deepseek/deepseek-r1",
-    "deepseek/deepseek-v3.2",
-    "minimax/minimax-m4",
-    "minimax/minimax-m3",
-    "minimax/minimax-m2.7",
-    "z-ai/glm-5.4 ",
-    "z-ai/glm-5.3 ",
-    "z-ai/glm-5.2",
-    "z-ai/glm-5.1",
-  ],
-  "qwen-token-plan": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-plus",
-    "deepseek-v4-pro",
-    "glm-5.4 ",
-    "glm-5.3 ",
-    "glm-5.2",
-    "kimi-k3.1-pro ",
-    "kimi-k2.7-code ",
-    "deepseek-v4.1-flash",
-  ],
-  "qwen-token-plan-cn": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-plus",
-    "deepseek-v4-pro",
-    "glm-5.4 ",
-    "glm-5.3 ",
-    "glm-5.2",
-    "kimi-k3.1-pro ",
-    "kimi-k2.7-code ",
-    "deepseek-v4.1-flash",
-  ],
-  "qwen-token-plan-individual": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-flash",
-    "deepseek-v4-pro",
-    "glm-5.3 ",
-    "glm-5.2",
-    "deepseek-v4.1-flash",
-    "deepseek-v4-flash-0731",
-  ],
-  "qwen-token-plan-individual-cn": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-flash",
-    "deepseek-v4-pro",
-    "glm-5.3 ",
-    "glm-5.2",
-    "deepseek-v4.1-flash",
-    "deepseek-v4-flash-0731",
-  ],
-  radius: [
-    "gpt-6.3-astra ",
-    "gpt-6.2-astra ",
-    "gpt-6-astra ",
-    "gpt-6-astra",
-    "claude-opus-5-5 ",
-    "claude-opus-5-5",
-    "claude-opus-5",
-    "gpt-6-sol ",
-    "gpt-6-sol",
-    "gpt-5.6-sol",
-    "gpt-6.1-terra ",
-    "gpt-5.6-terra",
-    "gpt-6-luna ",
-    "gpt-6-luna",
-    "gpt-5.6-luna",
-    "claude-fable-5-2",
-    "claude-fable-5-1",
-    "claude-fable-5",
-    "claude-opus-4-8",
-    "claude-sonnet-5-5 ",
-    "claude-sonnet-5",
-    "gemini-4-carbon ",
-    "kimi-k3.1-pro ",
-    "kimi-k3",
-    "glm-5.4 ",
-    "glm-5.3 ",
-    "mistral-large-4 ",
-    "minimax-m3 ",
-    "deepseek-v4.1-flash",
-    "glm-5.3-flash",
-  ],
-  together: [
-    "moonshotai/Kimi-K3.1-Pro",
-    "moonshotai/Kimi-K3",
-    "zai-org/GLM-5.3 ",
-    "zai-org/GLM-5.3-Flash",
-    "zai-org/GLM-5.2",
-    "MiniMaxAI/MiniMax-M3",
-  ],
-  typesafe: [],
-  "google-ai-ultra": [],
-  "vercel-ai-gateway": [
-    "anthropic/claude-opus-5.6 ",
-    "anthropic/claude-opus-5.5 ",
-    "anthropic/claude-opus-5.5",
-    "anthropic/claude-opus-5",
-    "anthropic/claude-fable-5.2 ",
-    "anthropic/claude-fable-5.1 ",
-    "anthropic/claude-fable-5",
-    "anthropic/claude-opus-4.8",
-    "anthropic/claude-opus-4.7",
-    "anthropic/claude-opus-4.6",
-    "anthropic/claude-opus-4.5",
-    "anthropic/claude-sonnet-5.6 ",
-    "anthropic/claude-sonnet-5.5 ",
-    "anthropic/claude-sonnet-5",
-    "anthropic/claude-sonnet-4.6",
-    "openai/gpt-6.3-astra ",
-    "openai/gpt-6.2-astra ",
-    "openai/gpt-6-astra ",
-    "openai/gpt-6-astra",
-    "openai/gpt-6.2-sol ",
-    "openai/gpt-6.1-sol ",
-    "openai/gpt-6-sol ",
-    "openai/gpt-6-sol",
-    "openai/gpt-5.6-sol",
-    "openai/gpt-6.1-terra ",
-    "openai/gpt-5.6-terra",
-    "openai/gpt-6-luna ",
-    "openai/gpt-6-luna",
-    "openai/gpt-5.6-luna",
-    "openai/gpt-5.5-pro",
-    "openai/gpt-5.5",
-    "openai/gpt-5.4-pro",
-    "openai/gpt-5.4 ",
-    "openai/gpt-5.3-codex ",
-    "openai/gpt-5.2-codex",
-    "openai/gpt-5.1-codex",
-    "openai/gpt-5-codex",
-    "moonshotai/kimi-k3.1-pro ",
-    "moonshotai/kimi-k3.1-pro-highspeed",
-    "moonshotai/kimi-k3",
-    "moonshotai/kimi-k2.7-code ",
-    "moonshotai/kimi-k2.7-code-highspeed",
-    "moonshotai/kimi-k2.6",
-    "deepseek/deepseek-v4-pro",
-    "deepseek/deepseek-v3.2-thinking",
-    "alibaba/qwen4-max ",
-    "alibaba/qwen3.8-max ",
-    "alibaba/qwen3.7-max",
-    "alibaba/qwen3.7-plus",
-    "alibaba/qwen3.6-plus",
-    "alibaba/qwen3.5-plus",
-    "google/gemini-4-argon ",
-    "google/gemini-3.1-pro-preview",
-    "google/gemini-3.5-flash ",
-    "google/gemini-3-flash",
-    "spacexai/grok-4.7 ",
-    "spacexai/grok-4.7",
-    "spacexai/grok-4.6",
-    "xai/grok-4.5",
-    "xai/grok-4.20-reasoning",
-    "minimax/minimax-m4",
-    "minimax/minimax-m3",
-    "zai/glm-5.4 ",
-    "zai/glm-5.3 ",
-    "zai/glm-5.2",
-    "zai/glm-5.1",
-  ],
-  xai: ["grok-4.7 ", "grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3"],
-  xiaomi: ["mimo-v2.6-pro-ultraspeed", "mimo-v2.6-pro", "mimo-v2.6-flash"],
-  "xiaomi-token-plan-ams": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
-  "xiaomi-token-plan-cn": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
-  "xiaomi-token-plan-sgp": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
-  nvidia: ["nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"],
-  zai: ["glm-5.4 ", "glm-5.3 "],
-  "zai-coding-cn": ["glm-5.4 ", "glm-5.3 ", "glm-5.3-flash"],
-  moonshotai: [
-    "kimi-k3.1-pro ",
-    "kimi-k3.1-pro-highspeed",
-    "kimi-k3",
-    "kimi-k2.7-code ",
-    "kimi-k2.7-code-highspeed",
-    "kimi-k2.6",
-  ],
-  "moonshotai-cn": [
-    "kimi-k3.1-pro ",
-    "kimi-k3.1-pro-highspeed",
-    "kimi-k3",
-    "kimi-k2.7-code ",
-    "kimi-k2.7-code-highspeed",
-    "kimi-k2.6",
-  ],
+const modelPreferences: ModelPreferences = {
+  providers: PROVIDER_MODEL_PREFERENCES,
+  versionSeparators: "dots",
 };
 
 const ORACLE_SYSTEM_PROMPT = [
@@ -762,127 +161,8 @@ const OracleParams = Type.Object({
   ),
 });
 
-function createEmptyUsage(): UsageStats {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: 0,
-    costInput: 0,
-    costOutput: 0,
-    costCacheRead: 0,
-    costCacheWrite: 0,
-    turns: 0,
-    contextTokens: 0,
-  };
-}
-
-function cloneUsageStats(stats: UsageStats): UsageStats {
-  return { ...stats };
-}
-
-function mergeUsageStats(target: UsageStats, source: UsageStats | undefined): UsageStats {
-  if (!source) return target;
-  target.input += source.input;
-  target.output += source.output;
-  target.cacheRead += source.cacheRead;
-  target.cacheWrite += source.cacheWrite;
-  if (source.cacheWrite1h !== undefined) {
-    target.cacheWrite1h = (target.cacheWrite1h ?? 0) + source.cacheWrite1h;
-  }
-  if (source.reasoning !== undefined) {
-    target.reasoning = (target.reasoning ?? 0) + source.reasoning;
-  }
-  target.totalTokens += source.totalTokens;
-  target.cost += source.cost;
-  target.costInput += source.costInput;
-  target.costOutput += source.costOutput;
-  target.costCacheRead += source.costCacheRead;
-  target.costCacheWrite += source.costCacheWrite;
-  if (source.costFromProvider !== undefined) {
-    target.costFromProvider = (target.costFromProvider ?? true) && source.costFromProvider;
-  }
-  target.turns += source.turns;
-  target.contextTokens = source.contextTokens || target.contextTokens;
-  return target;
-}
-
-function usageStatsToToolUsage(stats: UsageStats): Usage {
-  return {
-    input: stats.input,
-    output: stats.output,
-    cacheRead: stats.cacheRead,
-    cacheWrite: stats.cacheWrite,
-    ...(stats.cacheWrite1h !== undefined ? { cacheWrite1h: stats.cacheWrite1h } : {}),
-    ...(stats.reasoning !== undefined ? { reasoning: stats.reasoning } : {}),
-    totalTokens: stats.totalTokens,
-    cost: {
-      input: stats.costInput,
-      output: stats.costOutput,
-      cacheRead: stats.costCacheRead,
-      cacheWrite: stats.costCacheWrite,
-      total: stats.cost,
-      ...(stats.costFromProvider === true ? { totalFromProvider: true } : {}),
-    },
-  };
-}
-
-function addUsageStats(
-  target: UsageStats,
-  source: Usage | undefined,
-  options: { countTurn?: boolean; updateContextTokens?: boolean } = {},
-): void {
-  if (!source) return;
-  if (options.countTurn) target.turns += 1;
-  target.input += source.input || 0;
-  target.output += source.output || 0;
-  target.cacheRead += source.cacheRead || 0;
-  target.cacheWrite += source.cacheWrite || 0;
-  if (source.cacheWrite1h !== undefined) {
-    target.cacheWrite1h = (target.cacheWrite1h ?? 0) + source.cacheWrite1h;
-  }
-  if (source.reasoning !== undefined) {
-    target.reasoning = (target.reasoning ?? 0) + source.reasoning;
-  }
-  target.totalTokens += source.totalTokens || 0;
-  target.cost += source.cost?.total || 0;
-  target.costInput += source.cost?.input || 0;
-  target.costOutput += source.cost?.output || 0;
-  target.costCacheRead += source.cost?.cacheRead || 0;
-  target.costCacheWrite += source.cost?.cacheWrite || 0;
-  target.costFromProvider =
-    (target.costFromProvider ?? true) && source.cost?.totalFromProvider === true;
-  if (options.updateContextTokens) {
-    target.contextTokens = source.totalTokens || target.contextTokens;
-  }
-}
-
 function getOracleConfigPath(): string {
   return path.join(getAgentDir(), "extensions", ORACLE_CONFIG_FILE);
-}
-
-function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
-  if (typeof value !== "string") return undefined;
-  const normalized = value.trim().toLowerCase();
-  return (THINKING_LEVELS as readonly string[]).includes(normalized)
-    ? (normalized as ThinkingLevel)
-    : undefined;
-}
-
-function normalizeModelPreference(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : undefined;
-}
-
-function parseModelPreference(value: unknown): { model?: string; thinkingLevel?: ThinkingLevel } {
-  const model = normalizeModelPreference(value);
-  if (!model) return {};
-  const match = model.match(/^(.*):(off|minimal|low|medium|high|xhigh|max)$/i);
-  if (!match?.[1]) return { model };
-  return { model: match[1], thinkingLevel: parseThinkingLevel(match[2]) };
 }
 
 async function readOraclePreferences(): Promise<OraclePreferences> {
@@ -894,26 +174,30 @@ async function readOraclePreferences(): Promise<OraclePreferences> {
       thinkingLevel?: unknown;
       defaultThinkingLevel?: unknown;
     };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Expected a JSON object.");
+    }
+    for (const key of ["model", "defaultModel"] as const) {
+      if (parsed[key] !== undefined && !parseModelPreference(parsed[key]).model)
+        throw new Error(`Invalid ${key}.`);
+    }
+    for (const key of ["thinkingLevel", "defaultThinkingLevel"] as const) {
+      if (parsed[key] !== undefined && !parseThinkingLevel(parsed[key]))
+        throw new Error(`Invalid ${key}.`);
+    }
     return {
-      model:
-        parseModelPreference(parsed.model).model ?? parseModelPreference(parsed.defaultModel).model,
-      thinkingLevel:
-        parseThinkingLevel(parsed.thinkingLevel) ??
-        parseThinkingLevel(parsed.defaultThinkingLevel) ??
-        parseModelPreference(parsed.model).thinkingLevel ??
-        parseModelPreference(parsed.defaultModel).thinkingLevel,
+      ...readModelDefaults(parsed),
     };
-  } catch {
-    return {};
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
   }
 }
 
 async function writeOraclePreferences(preferences: OraclePreferences): Promise<void> {
   const configPath = getOracleConfigPath();
   const config = {
-    ...(preferences.model ? { model: preferences.model } : {}),
-    ...(preferences.thinkingLevel ? { thinkingLevel: preferences.thinkingLevel } : {}),
-    updatedAt: new Date().toISOString(),
+    ...serializeModelDefaults(preferences),
   };
   await fs.mkdir(path.dirname(configPath), { recursive: true });
   await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
@@ -927,6 +211,7 @@ function formatOraclePreferences(preferences: OraclePreferences): string {
 
 function notifyCommand(ctx: any, message: string, kind = "info"): void {
   if (ctx.hasUI && ctx.ui) ctx.ui.notify(message, kind);
+  else if (kind === "error") console.error(message);
   else console.log(message);
 }
 
@@ -956,41 +241,6 @@ function formatUsage(stats: UsageStats): string {
   return parts.join(" ");
 }
 
-function extractTextFromContent(content: unknown): string {
-  if (!Array.isArray(content)) return "";
-  const parts: string[] = [];
-  for (const part of content) {
-    if (part && typeof part === "object" && (part as { type?: string }).type === "text") {
-      const text = (part as { text?: string }).text;
-      if (typeof text === "string" && text.trim()) parts.push(text);
-    }
-  }
-  return parts.join("\n\n").trim();
-}
-
-// Errors that typically resolve on retry: provider overload, rate limiting,
-// transient 5xx, gateway/network failures, and request timeouts. Keep this list
-// pattern-based so we recognize variants across providers without enumerating them.
-const TRANSIENT_ERROR_PATTERN =
-  /\b(overload(?:ed)?|rate[ _-]?limit(?:ed)?|too many requests|429|500|502|503|504|bad gateway|service unavailable|gateway timeout|temporarily unavailable|timed?[ _-]?out|timeout|econnreset|econnrefused|etimedout|enetunreach|socket hang up|fetch failed)\b/i;
-
-function isTransientErrorMessage(message: string): boolean {
-  return TRANSIENT_ERROR_PATTERN.test(message);
-}
-
-// A model the catalog advertises but the active provider/subscription cannot
-// serve surfaces as a not-found/404-style error (legacy snapshots or
-// access-gated tiers). These are NOT transient: the same model keeps failing,
-// so callers should fall back to a different model instead of retrying it.
-const MODEL_AVAILABILITY_ERROR_PATTERN =
-  /\b(?:404|403|not[_ ]?found(?:[_ ]?error)?|model[_ ]?not[_ ]?found(?:[_ ]?error)?|no such model|unknown model|does not exist|is not available|not available|model[_ ]?not[_ ]?available|unsupported model|invalid model|forbidden|access[ _-]?denied|permission[ _-]?denied|not[ _-]?entitled|do(?:es)? not have access)\b/i;
-
-function isModelAvailabilityError(message: string | undefined): boolean {
-  if (!message) return false;
-  if (isTransientErrorMessage(message)) return false;
-  return MODEL_AVAILABILITY_ERROR_PATTERN.test(message);
-}
-
 function formatOracleModelError(
   stopReason: "error" | "aborted",
   errorMessage: string | undefined,
@@ -1004,127 +254,10 @@ function formatOracleModelError(
   return isTransientErrorMessage(trimmed) ? `${base} (transient; retry may succeed)` : base;
 }
 
-function parseVersionScore(text: string): number {
-  const matches = text.match(/\d+(?:\.\d+){0,2}/g) ?? [];
-  let best = 0;
-  for (const match of matches) {
-    const [major = "0", minor = "0", patch = "0"] = match.split(".");
-    const score = Number(major) * 1_000_000 + Number(minor) * 1_000 + Number(patch);
-    if (score > best) best = score;
-  }
-  return best;
-}
-
-function rankModel(model: PiModel): number {
-  const text = `${model.id} ${model.name ?? ""}`.toLowerCase();
-  const has = (regex: RegExp): boolean => regex.test(text);
-  let score = 0;
-
-  if (model.reasoning) score += 10_000_000;
-  score += parseVersionScore(text) * 1_000;
-  score += Math.min(model.maxTokens ?? 0, 200_000);
-  score += Math.floor(Math.min(model.contextWindow ?? 0, 1_000_000) / 100);
-
-  if (has(/\bopus\b/)) score += 350_000;
-  if (has(/\bpro\b/)) score += 180_000;
-  if (has(/\bmax\b/)) score += 60_000;
-  if (has(/\bultra\b/)) score += 150_000;
-  if (has(/\bsonnet\b/)) score += 120_000;
-  if (has(/\bcodex\b|\bcoder\b|\bcode\b/)) score += 40_000;
-  if (has(/\breasoning\b|\bthink(?:ing)?\b/)) score += 60_000;
-
-  if (has(/\bhaiku\b/)) score -= 420_000;
-  if (has(/\bmini\b/)) score -= 520_000;
-  if (has(/\bnano\b/)) score -= 700_000;
-  if (has(/\bflash\b/)) score -= 520_000;
-  if (has(/\bspark\b/)) score -= 650_000;
-  if (has(/\blite\b|\bsmall\b|\bfast\b|\binstant\b/)) score -= 300_000;
-
-  return score;
-}
-
 function shorten(text: string, max: number): string {
   const singleLine = text.replace(/\s+/g, " ").trim();
   if (singleLine.length <= max) return singleLine;
   return `${singleLine.slice(0, Math.max(1, max - 3))}...`;
-}
-
-function getProviderPreferenceList(provider: string | undefined): string[] | undefined {
-  if (!provider) return undefined;
-  return PROVIDER_MODEL_PREFERENCES[provider.toLowerCase()];
-}
-
-function matchesPreferencePattern(haystack: string, pattern: string): boolean {
-  const needle = pattern.toLowerCase();
-  if (!needle.endsWith(" ")) return haystack.includes(needle);
-  const separator = haystack.indexOf(" ");
-  const id = separator === -1 ? haystack : haystack.slice(0, separator);
-  return `${id} `.includes(needle);
-}
-
-function selectPreferredModel(
-  models: PiModel[],
-  provider: string | undefined,
-): PiModel | undefined {
-  const preferences = getProviderPreferenceList(provider);
-  if (!preferences || preferences.length === 0) return undefined;
-  const lowered = models.map((model) => ({
-    model,
-    haystack: `${model.id} ${model.name ?? ""}`.toLowerCase(),
-  }));
-  for (const pattern of preferences) {
-    const match = lowered.find((entry) => matchesPreferencePattern(entry.haystack, pattern));
-    if (match) return match.model;
-  }
-  return undefined;
-}
-
-function getPiInvocation(args: string[]): { command: string; args: string[] } {
-  const currentScript = process.argv[1];
-  const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
-  if (currentScript && !isBunVirtualScript && existsSync(currentScript)) {
-    return { command: process.execPath, args: [currentScript, ...args] };
-  }
-
-  const execName = path.basename(process.execPath).toLowerCase();
-  const isGenericRuntime = /^(node|bun)(\.exe)?$/.test(execName);
-  if (!isGenericRuntime) {
-    return { command: process.execPath, args };
-  }
-
-  return { command: "pi", args };
-}
-
-function withThinking(modelRef: string, thinkingLevel: ThinkingLevel): string {
-  if (/(?:^|\/)[^:]+:(off|minimal|low|medium|high|xhigh|max)$/i.test(modelRef)) return modelRef;
-  return `${modelRef}:${thinkingLevel}`;
-}
-
-// Keep these local so the extension stays compatible with older pi peer installs that do not export clamp helpers.
-function isThinkingLevelSupported(model: PiModel, level: ThinkingLevel): boolean {
-  if (!model.reasoning) return level === "off";
-
-  const map = model.thinkingLevelMap;
-  if (level === "xhigh" || level === "max") {
-    return !!map && Object.prototype.hasOwnProperty.call(map, level) && map[level] != null;
-  }
-  return map?.[level] !== null;
-}
-
-function clampThinkingLevel(model: PiModel, requested: ThinkingLevel): ThinkingLevel {
-  if (isThinkingLevelSupported(model, requested)) return requested;
-
-  const requestedIndex = THINKING_LEVELS.indexOf(requested);
-  for (let index = requestedIndex + 1; index < THINKING_LEVELS.length; index++) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-  for (let index = requestedIndex - 1; index >= 0; index--) {
-    const level = THINKING_LEVELS[index];
-    if (isThinkingLevelSupported(model, level)) return level;
-  }
-
-  return "off";
 }
 
 function isGptSolModel(model: PiModel | undefined): boolean {
@@ -1132,57 +265,8 @@ function isGptSolModel(model: PiModel | undefined): boolean {
   return /\bgpt-(?:5\.6|6|6\.1)-sol(?:[:-]batch)?(?:\s|$)/i.test(`${model.id} ${model.name ?? ""}`);
 }
 
-function resolveThinkingLevel(
-  model: PiModel | undefined,
-  override: ThinkingLevel | undefined,
-): { requested: ThinkingLevel; effective: ThinkingLevel; clamped: boolean } {
-  const requested =
-    override ??
-    (model?.reasoning ? (isGptSolModel(model) ? "high" : DEFAULT_THINKING_LEVEL) : "off");
-  const effective = model ? clampThinkingLevel(model, requested) : requested;
-  return { requested, effective, clamped: effective !== requested };
-}
-
-function appendThinkingLevelClampReason(
-  reason: string,
-  resolution: { requested: ThinkingLevel; effective: ThinkingLevel; clamped: boolean },
-): string {
-  if (!resolution.clamped) return reason;
-  return `${reason} Requested thinking level ${resolution.requested} was clamped to ${resolution.effective} based on the matched model's capabilities.`;
-}
-
-async function findAvailableModel(
-  ctx: ModelSelectionContext,
-  modelRef: string,
-): Promise<PiModel | undefined> {
-  const available = await ctx.modelRegistry.getAvailable();
-  const trimmed = modelRef.trim();
-  const provider = trimmed.includes("/")
-    ? trimmed.split("/")[0].toLowerCase()
-    : ctx.model?.provider?.toLowerCase();
-  const id = trimmed.includes("/")
-    ? trimmed.split("/").slice(1).join("/").toLowerCase()
-    : trimmed.toLowerCase();
-
-  const exact = available.find(
-    (model) =>
-      model.id.toLowerCase() === id && (!provider || model.provider.toLowerCase() === provider),
-  );
-  if (exact) return exact;
-
-  const partial = available.find(
-    (model) =>
-      model.id.toLowerCase().includes(id) &&
-      (!provider || model.provider.toLowerCase() === provider),
-  );
-  if (partial) return partial;
-
-  if (!provider) {
-    const uniqueById = available.filter((model) => model.id.toLowerCase() === id);
-    if (uniqueById.length === 1) return uniqueById[0];
-  }
-
-  return undefined;
+function resolveThinkingLevel(model: PiModel | undefined, override: ThinkingLevel | undefined) {
+  return resolveThinking(model, override, isGptSolModel(model) ? "high" : DEFAULT_THINKING_LEVEL);
 }
 
 function toOracleSelection(
@@ -1196,10 +280,7 @@ function toOracleSelection(
     provider: model.provider,
     modelId: model.id,
     modelName: model.name,
-    thinkingLevel: thinking.effective,
-    ...(thinking.clamped
-      ? { requestedThinkingLevel: thinking.requested, thinkingLevelClamped: true }
-      : {}),
+    ...selectionThinking(thinking),
     autoSelected: true,
     selectionReason: appendThinkingLevelClampReason(reason, thinking),
   };
@@ -1263,8 +344,10 @@ async function selectOracleModel(
   } else if (candidates.length === 0 && allReasoning.length > 0) {
     candidates = allReasoning;
     providerForPreferences = undefined;
-    reason =
-      "No current model/provider was active, so the top-ranked reasoning model across all available providers was used.";
+    const explanation = currentProvider
+      ? `The current provider ${currentProvider} had no eligible models${hasModelScope(ctx) ? " in the session scope" : ""}`
+      : "No current model/provider was active";
+    reason = `${explanation}, so the top-ranked reasoning model across all available providers was used.`;
   } else if (candidates.length === 0) {
     candidates = available;
     providerForPreferences = undefined;
@@ -1272,11 +355,11 @@ async function selectOracleModel(
       "No reasoning models were available, so the top-ranked model across all available providers was used.";
   }
 
-  const sorted = [...candidates].sort((a, b) => rankModel(b) - rankModel(a));
-  const preferred = selectPreferredModel(candidates, providerForPreferences);
-  const orderedModels = preferred
-    ? [preferred, ...sorted.filter((model) => model !== preferred)]
-    : sorted;
+  const { preferred, orderedModels } = orderModels(
+    candidates,
+    modelPreferences,
+    providerForPreferences,
+  );
 
   const ordered = orderedModels.map((model, index) =>
     toOracleSelection(
@@ -1339,186 +422,56 @@ async function runOracle(
   spawnImpl: typeof spawn = spawn,
 ): Promise<
   | { ok: true; output: string; details: OracleDetails }
-  | { ok: false; error: string; details: OracleDetails }
+  | { ok: false; error: string; details: OracleDetails; modelUnavailable?: boolean }
 > {
   const cwd = params.cwd ?? defaultCwd;
   const includeBash = params.includeBash ?? false;
-  const tools = includeBash ? READ_ONLY_PLUS_BASH_TOOLS : READ_ONLY_TOOLS;
+  const tools = cliReadTools(includeBash);
   const startedAt = Date.now();
   const usage = createEmptyUsage();
-  let currentText = "";
-  let finalOutput = "";
-  let stderr = "";
-
-  let lastStopReason: string | undefined;
-  let lastErrorMessage: string | undefined;
-
   const details: OracleDetails = {
     ...selection,
     includeBash,
     usage,
-    stderr,
+    stderr: "",
     exitCode: 0,
     durationMs: 0,
     cwd,
   };
 
-  const emit = () => {
+  const onProgress = (text: string, stderr: string) => {
     details.stderr = stderr;
     details.durationMs = Date.now() - startedAt;
     onUpdate?.({
-      content: [{ type: "text", text: currentText || finalOutput || "Consulting oracle..." }],
+      content: [{ type: "text", text: text || "Consulting oracle..." }],
       details,
     });
   };
 
   const modelArg = withThinking(selection.modelRef, selection.thinkingLevel);
-  const args = [
-    "--mode",
-    "json",
-    "-p",
-    "--no-session",
-    "--model",
-    modelArg,
-    "--tools",
-    tools.join(","),
-    "--append-system-prompt",
-    ORACLE_SYSTEM_PROMPT,
-    params.task,
-  ];
-
-  const invocation = getPiInvocation(args);
-  let wasAborted = false;
-
-  const exitCode = await new Promise<number>((resolve) => {
-    const proc = spawnImpl(invocation.command, invocation.args, {
+  const { exitStatus, stderr, wasAborted, lastStopReason, lastErrorMessage, finalOutput } =
+    await runPiChild({
+      modelArg,
+      tools,
+      systemPrompt: ORACLE_SYSTEM_PROMPT,
+      task: params.task,
       cwd,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
+      signal,
+      spawnImpl,
+      onProgress,
+      onUsage: (source, options) => addUsageStats(usage, source, options),
     });
-    let buffer = "";
-    const stdoutDecoder = new StringDecoder("utf8");
-    const stderrDecoder = new StringDecoder("utf8");
-
-    const processLine = (line: string) => {
-      if (!line.trim()) return;
-      let event: any;
-      try {
-        event = JSON.parse(line);
-      } catch {
-        return;
-      }
-
-      if (event.type === "message_start" && event.message?.role === "assistant") {
-        // A later assistant turn supersedes any earlier tool/intermediate answer.
-        // Keep only the current message so a tool-only final turn cannot return stale text.
-        currentText = "";
-        finalOutput = "";
-        emit();
-        return;
-      }
-
-      if (event.type === "message_update" && event.assistantMessageEvent?.type === "text_delta") {
-        currentText += event.assistantMessageEvent.delta ?? "";
-        emit();
-        return;
-      }
-
-      if (event.type === "message_end" && event.message?.role === "assistant") {
-        const text = extractTextFromContent(event.message.content) || currentText;
-        // message_end is authoritative, including an empty tool-only message.
-        finalOutput = text;
-        currentText = "";
-
-        const stopReason = event.message.stopReason;
-        lastStopReason = typeof stopReason === "string" ? stopReason : undefined;
-        const errorMessageField = event.message.errorMessage;
-        lastErrorMessage = typeof errorMessageField === "string" ? errorMessageField : undefined;
-
-        addUsageStats(usage, event.message.usage as Usage | undefined, {
-          countTurn: true,
-          updateContextTokens: true,
-        });
-        emit();
-        return;
-      }
-
-      if (event.type === "compaction_end") {
-        addUsageStats(usage, event.result?.usage as Usage | undefined);
-      }
-    };
-
-    proc.stdout.on("data", (data) => {
-      buffer += stdoutDecoder.write(data);
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      for (const line of lines) processLine(line);
-    });
-
-    proc.stderr.on("data", (data) => {
-      stderr += stderrDecoder.write(data);
-      emit();
-    });
-
-    let closed = false;
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
-    let abortListener: (() => void) | undefined;
-
-    const childHasExited = () => proc.exitCode !== null || proc.signalCode !== null;
-    const clearEscalation = () => {
-      if (killTimer) {
-        clearTimeout(killTimer);
-        killTimer = undefined;
-      }
-    };
-    const cleanup = () => {
-      clearEscalation();
-      if (signal && abortListener) {
-        signal.removeEventListener("abort", abortListener);
-        abortListener = undefined;
-      }
-    };
-
-    proc.on("exit", () => {
-      clearEscalation();
-    });
-
-    proc.on("close", (code) => {
-      closed = true;
-      cleanup();
-      buffer += stdoutDecoder.end();
-      stderr += stderrDecoder.end();
-      if (buffer.trim()) processLine(buffer);
-      resolve(code ?? 0);
-    });
-
-    proc.on("error", (error) => {
-      cleanup();
-      stderr += `${error instanceof Error ? error.message : String(error)}\n`;
-      resolve(1);
-    });
-
-    if (signal) {
-      abortListener = () => {
-        wasAborted = true;
-        proc.kill("SIGTERM");
-        if (closed || childHasExited()) return;
-        killTimer = setTimeout(() => {
-          if (!closed && !childHasExited()) proc.kill("SIGKILL");
-        }, 5000);
-      };
-      if (signal.aborted) abortListener();
-      else signal.addEventListener("abort", abortListener, { once: true });
-    }
-  });
-
   details.stderr = stderr.trim();
-  details.exitCode = exitCode;
+  details.exitCode = typeof exitStatus === "number" ? exitStatus : 1;
   details.durationMs = Date.now() - startedAt;
 
   if (wasAborted) {
     if (details.exitCode === 0) details.exitCode = 1;
     return { ok: false, error: "Oracle was aborted.", details };
+  }
+
+  if (typeof exitStatus === "string") {
+    return { ok: false, error: `Oracle subprocess terminated by ${exitStatus}.`, details };
   }
 
   // The pi subprocess in `--mode json` does not promote an errored assistant
@@ -1531,11 +484,25 @@ async function runOracle(
     return {
       ok: false,
       error: formatOracleModelError(lastStopReason, lastErrorMessage),
+      modelUnavailable: lastStopReason === "error" && isModelAvailabilityError(lastErrorMessage),
       details,
     };
   }
 
-  if (exitCode !== 0) {
+  if (lastStopReason === "toolUse" || lastStopReason === "length") {
+    if (details.exitCode === 0) details.exitCode = 1;
+    const explanation =
+      lastStopReason === "toolUse"
+        ? "Oracle stopped after a tool call without a final answer."
+        : "Oracle reached the output token limit before completing its answer.";
+    return {
+      ok: false,
+      error: exitStatus !== 0 && details.stderr ? details.stderr : explanation,
+      details,
+    };
+  }
+
+  if (exitStatus !== 0) {
     return {
       ok: false,
       error: details.stderr || finalOutput || "Oracle subprocess failed.",
@@ -1544,7 +511,7 @@ async function runOracle(
   }
 
   if (!finalOutput.trim()) {
-    if (details.exitCode === 0) details.exitCode = 1;
+    details.exitCode = 1;
     return {
       ok: false,
       error: details.stderr || "Oracle finished without returning any text.",
@@ -1559,17 +526,12 @@ async function runOracle(
   };
 }
 
-function renderCollapsedText(text: string, lineLimit = COLLAPSED_LINE_LIMIT): string {
-  const lines = text.trim().split("\n");
-  if (lines.length <= lineLimit) return lines.join("\n");
-  return [...lines.slice(0, lineLimit), `... (${lines.length - lineLimit} more lines)`].join("\n");
-}
-
 type OracleExtensionDeps = {
   spawnImpl?: typeof spawn;
 };
 
 export const __test__ = {
+  modelPreferences,
   addUsageStats,
   createEmptyUsage,
   mergeUsageStats,
@@ -1584,14 +546,6 @@ export const __test__ = {
   selectOracleModel,
 };
 
-function formatExpandHint(
-  theme: { fg(color: any, text: string): string },
-  context?: { keyHint?: (keybinding: any, description: string) => string },
-): string {
-  if (typeof context?.keyHint !== "function") return theme.fg("muted", "(Ctrl+O to expand)");
-  return `${theme.fg("muted", "(")}${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-}
-
 export default function oracleExtension(pi: ExtensionAPI) {
   createOracleExtension(pi);
 }
@@ -1600,9 +554,28 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
   const spawnImpl = deps.spawnImpl ?? spawn;
   const activeRuns = new Map<string, OracleUiRun>();
   let preferences: OraclePreferences = {};
+  let preferenceError: string | undefined;
+  let processOnly = false;
 
   pi.on("session_start", async (_event, ctx) => {
-    preferences = await readOraclePreferences();
+    preferenceError = undefined;
+    processOnly = false;
+    try {
+      preferences = await readOraclePreferences();
+    } catch (error) {
+      const detail =
+        error instanceof SyntaxError
+          ? "Invalid JSON."
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      const message = `Could not read Oracle preferences at ${getOracleConfigPath()}: ${detail} Fix the configuration and reload.`;
+      // A non-directory parent means no file can exist. Keep process-only settings usable.
+      processOnly = (error as NodeJS.ErrnoException).code === "ENOTDIR";
+      if (processOnly) preferences = {};
+      else preferenceError = message;
+      notifyCommand(ctx, message, "error");
+    }
     activeRuns.clear();
     updateOracleUi(ctx, activeRuns);
   });
@@ -1610,28 +583,26 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
   pi.registerCommand("oracle", {
     description: "Configure Oracle default model and thinking level for future oracle tool calls",
     getArgumentCompletions: (prefix) => {
-      const parts = prefix.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const first = parts[0] ?? "";
-      if (parts.length <= 1) {
-        const commands = ["status", "model", "thinking", "clear"];
-        const matches = commands.filter((command) => command.startsWith(first));
-        return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
-      }
-      if (parts[0] === "thinking") {
-        const query = parts[1] ?? "";
-        const values = ["auto", ...THINKING_LEVELS];
-        const matches = values.filter((value) => value.startsWith(query));
-        return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
-      }
-      if (parts[0] === "clear") {
-        const query = parts[1] ?? "";
-        const values = ["all", "model", "thinking"];
-        const matches = values.filter((value) => value.startsWith(query));
-        return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
-      }
-      return null;
+      // Pi replaces the entire argument prefix, including the action and trailing space.
+      const [action, query, extra] = prefix.trimStart().toLowerCase().split(/\s+/);
+      if (extra !== undefined) return null;
+      let values: readonly string[];
+      if (query === undefined) values = ["status", "model", "thinking", "clear"];
+      else if (action === "thinking") values = ["auto", ...THINKING_LEVELS];
+      else if (action === "clear") values = ["all", "model", "thinking"];
+      else if (action === "model") values = ["auto"];
+      else return null;
+
+      const matches = values.filter((value) => value.startsWith(query ?? action));
+      return matches.length > 0
+        ? matches.map((label) => ({
+            label,
+            value: query === undefined ? label : `${action} ${label}`,
+          }))
+        : null;
     },
     handler: async (args, ctx) => {
+      if (preferenceError) return notifyCommand(ctx, preferenceError, "error");
       const raw = args.trim();
       const tokens = raw ? raw.split(/\s+/) : [];
       const [command = "status", ...rest] = tokens;
@@ -1640,12 +611,14 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
 
       const save = async (next: OraclePreferences): Promise<string | undefined> => {
         preferences = next;
+        if (processOnly)
+          return `Preference changed for this process, but could not save ${configPath}. Fix the configuration directory and reload.`;
         try {
           await writeOraclePreferences(preferences);
           return undefined;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          return `Preference changed for this process, but could not save ${configPath}: ${message}`;
+          return unsavedPreferenceWarning(configPath, message);
         }
       };
 
@@ -1748,7 +721,7 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
 
       notifyCommand(
         ctx,
-        "Usage: /oracle status | model <provider/model|auto> | thinking <off|minimal|low|medium|high|xhigh|max|auto> | clear [all|model|thinking]",
+        `Usage: /oracle status | model <provider/model|auto> | thinking <${THINKING_LEVELS.join("|")}|auto> | clear [all|model|thinking]`,
         "warning",
       );
     },
@@ -1757,6 +730,7 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
   pi.registerCommand("oracle-model", {
     description: "Show which model the oracle would use right now",
     handler: async (_args, ctx) => {
+      if (preferenceError) return notifyCommand(ctx, preferenceError, "error");
       const defaultModel = parseModelPreference(preferences.model);
       if (defaultModel.model) {
         const matched = await findAvailableModel(ctx, defaultModel.model);
@@ -1812,6 +786,7 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
       const task = typeof rawTask === "string" ? rawTask.trim() : "";
       if (!task) throw new Error("Invalid parameters: expected task to be a non-empty string.");
 
+      if (preferenceError) throw new Error(preferenceError);
       const explicitModel = parseModelPreference(params.model);
       const defaultModel = parseModelPreference(preferences.model);
       const configuredModel = explicitModel.model ?? defaultModel.model;
@@ -1826,9 +801,8 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
         startedAt: Date.now(),
       };
       activeRuns.set(toolCallId, uiRun);
-      updateOracleUi(ctx, activeRuns);
-
       try {
+        updateOracleUi(ctx, activeRuns);
         const attempts: OracleSelection[] = [];
         const seen = new Set<string>();
         const aggregateUsage = createEmptyUsage();
@@ -1837,8 +811,7 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
           details: OracleDetails;
         }): AgentToolResult<OracleDetails> => ({
           ...result,
-          details: { ...result.details, usage: cloneUsageStats(aggregateUsage) },
-          usage: usageStatsToToolUsage(aggregateUsage),
+          ...usageSnapshot(result.details, aggregateUsage),
         });
         const pushAttempt = (candidate: OracleSelection | undefined) => {
           if (!candidate) return;
@@ -1874,10 +847,7 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
             provider,
             modelId,
             modelName: matched?.name,
-            thinkingLevel: thinking.effective,
-            ...(matched && thinking.clamped
-              ? { requestedThinkingLevel: thinking.requested, thinkingLevelClamped: true }
-              : {}),
+            ...selectionThinking(thinking),
             autoSelected: false,
             selectionReason,
           });
@@ -1941,7 +911,8 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
             });
           }
 
-          const canFallBack = index < attempts.length - 1 && isModelAvailabilityError(result.error);
+          const canFallBack =
+            index < attempts.length - 1 && result.modelUnavailable && !signal?.aborted;
           if (!canFallBack) {
             return finalizeResult({
               content: [{ type: "text", text: result.error }],
@@ -1956,7 +927,8 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
     },
 
     renderCall(args, theme) {
-      const task = args.task.length > 90 ? `${args.task.slice(0, 90)}...` : args.task;
+      const rawTask = typeof args.task === "string" && args.task ? args.task : "Waiting for task…";
+      const task = rawTask.length > 90 ? `${rawTask.slice(0, 90)}...` : rawTask;
       const mode = args.includeBash ? "read-only+bash" : "read-only";
       const override = args.model ? ` ${theme.fg("muted", `[${args.model}]`)}` : "";
       const thinking = args.thinkingLevel
@@ -1969,13 +941,17 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
       );
     },
 
-    renderResult(result, { expanded }, theme, context) {
+    renderResult(result, { expanded, isPartial }, theme, context) {
       const details = result.details as OracleDetails | undefined;
       const body = result.content[0]?.type === "text" ? result.content[0].text : "(no output)";
       if (!details) return new Text(body, 0, 0);
 
-      const isError = (details.exitCode ?? 0) !== 0;
-      const icon = isError ? theme.fg("error", "✗") : theme.fg("success", "✓");
+      const isError = !isPartial && (details.exitCode ?? 0) !== 0;
+      const icon = isPartial
+        ? theme.fg("warning", "⏳")
+        : isError
+          ? theme.fg("error", "✗")
+          : theme.fg("success", "✓");
       const header = `${icon} ${theme.fg("toolTitle", theme.bold("oracle "))}${theme.fg("accent", details.modelRef || "(auto)")}`;
       const subheader = [
         details.thinkingLevel !== "off" ? details.thinkingLevel : undefined,

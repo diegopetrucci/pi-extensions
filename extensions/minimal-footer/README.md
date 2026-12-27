@@ -207,6 +207,8 @@ Disable git dirty/ahead/PR status:
 
 ### Config fields
 
+The Git refresh interval and the Git, GitHub CLI and usage request timeouts are capped at Node's maximum timer delay of `2,147,483,647` ms.
+
 - `context.showPercent`: show the context percentage
 - `context.dumbZone.enabled`: show `DUMB ZONE` when context tokens exceed the threshold
 - `context.dumbZone.thresholdTokens`: token threshold for `DUMB ZONE`

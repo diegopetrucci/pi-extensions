@@ -9,7 +9,7 @@ const reviewAssetConfig = window.__reviewAssetConfig || {};
 if (!Array.isArray(reviewData.files)) reviewData.files = [];
 if (!Array.isArray(reviewData.commits)) reviewData.commits = [];
 
-const defaultScope = reviewData.files.some((file) => file.inGitDiff)
+const defaultScope = reviewData.files.some((file) => file.gitDiff != null)
   ? "branch"
   : reviewData.commits.length > 0
     ? "commits"
@@ -25,6 +25,7 @@ const state = {
   reviewDataRequestId: null,
   reviewDataRequestStartedAt: null,
   comments: [],
+  previousComments: [],
   overallComment: "",
   hideUnchanged: true,
   wrapLines: true,
@@ -98,7 +99,9 @@ let singleEditor = null;
 let originalModel = null;
 let modifiedModel = null;
 let singleModel = null;
-let pendingDiffReveal = null; // { dispose: Disposable, timeoutId: number }
+let mountVersion = 0;
+let pendingSingleScroll = null;
+let pendingDiffReveal = null;
 let originalDecorations = [];
 let modifiedDecorations = [];
 let singleDecorations = [];
@@ -152,20 +155,6 @@ function showAssetFailure(title, message, detail = "") {
   toggleWrapButton.disabled = true;
   toggleUnchangedButton.style.display = "none";
   submitButton.disabled = true;
-}
-
-function clearAssetFailure() {
-  state.assetInitFailed = false;
-  if (editorContainerEl) {
-    editorContainerEl.dataset.assetFailure = "false";
-  }
-  if (assetFailurePanelEl) {
-    assetFailurePanelEl.setAttribute("aria-hidden", "true");
-  }
-  if (assetFailureDetailEl) {
-    assetFailureDetailEl.textContent = "";
-    assetFailureDetailEl.hidden = true;
-  }
 }
 
 function inferLanguage(path) {
@@ -247,10 +236,6 @@ function selectedCommitInfo() {
   return commitInfoBySha(state.selectedCommitSha);
 }
 
-function selectedCommitKind() {
-  return selectedCommitInfo()?.kind ?? "commit";
-}
-
 function hasRepositoryHead() {
   return reviewData.repositoryHasHead === true;
 }
@@ -310,6 +295,7 @@ function currentModeHint() {
 
 function statusLabel(status) {
   if (!status) return "";
+  if (status === "type-changed") return "Type changed";
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
@@ -321,6 +307,8 @@ function statusBadgeClass(status) {
       return "gh-status gh-status-deleted";
     case "renamed":
       return "gh-status gh-status-renamed";
+    case "type-changed":
+      return "gh-status gh-status-type-changed";
     case "modified":
       return "gh-status gh-status-modified";
     default:
@@ -342,6 +330,7 @@ function annotateCommentWithCommit(comment) {
   if (comment.scope !== "commits") return comment;
   const info = selectedCommitInfo();
   if (!info) return comment;
+  // Keep the original commit identity even if a refresh replaces the commit list.
   return { ...comment, commitSha: info.sha, commitShort: info.shortSha, commitKind: info.kind };
 }
 
@@ -357,7 +346,7 @@ function activeFileList() {
 function getScopedFiles() {
   switch (state.currentScope) {
     case "branch":
-      return reviewData.files.filter((file) => file.inGitDiff);
+      return reviewData.files.filter((file) => file.gitDiff != null);
     case "commits":
       return activeFileList();
     default:
@@ -439,7 +428,7 @@ function hideBinaryPreview() {
 
 function previewSideLabel(file, side) {
   if (state.currentScope === "commits") {
-    return selectedCommitKind() === "working-tree"
+    return isSelectedWorkingTreeCommit()
       ? side === "original"
         ? workingTreeOriginalLabel()
         : "Working tree"
@@ -471,11 +460,12 @@ function renderBinaryPreview(file, contents) {
 
   const showComparison = state.currentScope !== "all";
   const cards = [];
+  const noPreview = file.kind === "image" ? "No image preview available" : "Binary file present";
   const pushCard = (label, exists, previewUrl) => {
     const body = exists
       ? file.kind === "image" && previewUrl
         ? `<img class="binary-preview-image" src="${previewUrl}" alt="${escapeHtml(label)} preview">`
-        : `<div class="binary-preview-empty">Binary file present</div>`
+        : `<div class="binary-preview-empty">${noPreview}</div>`
       : `<div class="binary-preview-empty">Not present in this side</div>`;
     cards.push(`
 			<div class="binary-preview-card">
@@ -618,10 +608,9 @@ function getFilteredFiles() {
 function collapseTreeNode(node, isRoot = false) {
   if (node.kind === "file") return node;
 
-  const collapsedChildren = [...node.children.values()].map((child) => collapseTreeNode(child));
   let collapsed = {
     ...node,
-    children: new Map(collapsedChildren.map((child) => [child.name, child])),
+    children: new Map([...node.children].map(([key, child]) => [key, collapseTreeNode(child)])),
   };
 
   if (isRoot) return collapsed;
@@ -652,8 +641,10 @@ function buildTree(files) {
       const part = parts[i];
       const isLeaf = i === parts.length - 1;
       currentPath = currentPath ? `${currentPath}/${part}` : part;
-      if (!node.children.has(part)) {
-        node.children.set(part, {
+      // Opposite sides of a diff can contain both a file x and a directory x/.
+      const key = isLeaf ? `file:${file.id}` : `dir:${part}`;
+      if (!node.children.has(key)) {
+        node.children.set(key, {
           name: part,
           path: currentPath,
           kind: isLeaf ? "file" : "dir",
@@ -661,7 +652,7 @@ function buildTree(files) {
           file: isLeaf ? file : null,
         });
       }
-      node = node.children.get(part);
+      node = node.children.get(key);
       if (isLeaf) node.file = file;
     }
   }
@@ -675,18 +666,19 @@ function cacheKey(scope, fileId, commitSha = null) {
   return `${scope}:${fileId}`;
 }
 
-function scrollKey(scope, fileId, commitSha = null) {
-  if (scope === "commits") {
-    return `commits:${commitSha ?? state.selectedCommitSha ?? ""}:${fileId}`;
-  }
-  return `${scope}:${fileId}`;
-}
-
 function saveCurrentScrollPosition() {
-  if (!diffEditor || !state.activeFileId) return;
+  if (!diffEditor || !state.activeFileId || activeFileUsesBinaryPreview()) return;
+  const key = cacheKey(state.currentScope, state.activeFileId);
+  if (activeFileUsesSingleEditor()) {
+    state.scrollPositions[key] = {
+      singleTop: singleEditor.getScrollTop(),
+      singleLeft: singleEditor.getScrollLeft(),
+    };
+    return;
+  }
   const originalEditor = diffEditor.getOriginalEditor();
   const modifiedEditor = diffEditor.getModifiedEditor();
-  state.scrollPositions[scrollKey(state.currentScope, state.activeFileId)] = {
+  state.scrollPositions[key] = {
     originalTop: originalEditor.getScrollTop(),
     originalLeft: originalEditor.getScrollLeft(),
     modifiedTop: modifiedEditor.getScrollTop(),
@@ -694,10 +686,31 @@ function saveCurrentScrollPosition() {
   };
 }
 
+function cancelSingleScroll() {
+  pendingSingleScroll?.dispose();
+  pendingSingleScroll = null;
+}
+
 function restoreFileScrollPosition() {
   if (!diffEditor || !state.activeFileId) return;
-  const scrollState = state.scrollPositions[scrollKey(state.currentScope, state.activeFileId)];
+  const scrollState = state.scrollPositions[cacheKey(state.currentScope, state.activeFileId)];
   if (!scrollState) return;
+  if (activeFileUsesSingleEditor()) {
+    if (scrollState.singleTop != null) {
+      singleEditor.setScrollTop(scrollState.singleTop);
+      singleEditor.setScrollLeft(scrollState.singleLeft);
+      // Monaco measures long lines asynchronously and clamps early horizontal scrolls.
+      if (!state.wrapLines && singleEditor.getScrollLeft() < scrollState.singleLeft) {
+        pendingSingleScroll = singleEditor.onDidContentSizeChange(({ contentWidthChanged }) => {
+          if (!contentWidthChanged) return;
+          cancelSingleScroll();
+          singleEditor.setScrollLeft(scrollState.singleLeft);
+        });
+      }
+    }
+    return;
+  }
+  if (scrollState.singleTop != null) return;
   const originalEditor = diffEditor.getOriginalEditor();
   const modifiedEditor = diffEditor.getModifiedEditor();
   originalEditor.setScrollTop(scrollState.originalTop);
@@ -861,14 +874,37 @@ function clearRefreshableFileState() {
   clearFileRequestStateByPrefixes(prefixes);
 }
 
-function clearWorkingTreeReviewArtifacts(sha) {
-  state.comments = state.comments.filter(
-    (comment) => !(comment.scope === "commits" && comment.commitSha === sha),
+// A working-tree ID only identifies paths. The same lines may now hold unrelated text.
+function preservePreviousComment(comment, file) {
+  const panel = document.getElementById("previous-notes");
+  const list = document.getElementById("previous-notes-list");
+  comment.beforeRefresh = true;
+  state.previousComments.push(comment);
+  const card = renderCommentDOM(
+    comment,
+    () => {
+      state.previousComments = state.previousComments.filter((item) => item !== comment);
+      card.remove();
+      panel.hidden = state.previousComments.length === 0;
+      renderTree();
+    },
+    getScopeDisplayPath(file, "commits"),
   );
+  list.appendChild(card);
+  panel.hidden = false;
+}
+
+function clearWorkingTreeReviewArtifacts(sha) {
   const previousFiles = state.commitFilesBySha[sha] ?? [];
+  const files = new Map(previousFiles.map((file) => [file.id, file]));
+  state.comments = state.comments.filter((comment) => {
+    if (comment.scope !== "commits" || comment.commitSha !== sha) return true;
+    if (comment.body.trim()) preservePreviousComment(comment, files.get(comment.fileId));
+    return false;
+  });
   for (const file of previousFiles) {
     delete state.reviewedFiles[file.id];
-    delete state.scrollPositions[scrollKey("commits", file.id, sha)];
+    delete state.scrollPositions[cacheKey("commits", file.id, sha)];
   }
 }
 
@@ -914,7 +950,7 @@ function reconcileCommitState(nextCommits) {
     const previousFiles = state.commitFilesBySha[sha] ?? [];
     for (const file of previousFiles) {
       delete state.reviewedFiles[file.id];
-      delete state.scrollPositions[scrollKey("commits", file.id, sha)];
+      delete state.scrollPositions[cacheKey("commits", file.id, sha)];
     }
     clearCommitScopedState(sha);
     delete state.commitFilesBySha[sha];
@@ -1076,7 +1112,7 @@ function updateSidebarLayout() {
 
 function updateScopeButtons() {
   const counts = {
-    branch: reviewData.files.filter((file) => file.inGitDiff).length,
+    branch: reviewData.files.filter((file) => file.gitDiff != null).length,
     commits: reviewData.commits.length,
     all: reviewData.files.length,
   };
@@ -1244,8 +1280,14 @@ function renderTree() {
   fileTreeEl.innerHTML = "";
   const scopedFiles = getScopedFiles();
   const visibleFiles = getFilteredFiles();
+  const commitError =
+    state.currentScope === "commits" ? state.commitErrors[state.selectedCommitSha] : null;
 
-  if (visibleFiles.length === 0) {
+  if (commitError) {
+    fileTreeEl.innerHTML = `
+      <div role="alert" class="px-3 py-4 text-sm whitespace-pre-wrap break-words text-review-danger">${escapeHtml(commitError)}</div>
+    `;
+  } else if (visibleFiles.length === 0) {
     const message = state.fileFilter.trim()
       ? `No files match <span class="text-review-text">${escapeHtml(state.fileFilter.trim())}</span>.`
       : `No files in <span class="text-review-text">${escapeHtml(scopeLabel(state.currentScope).toLowerCase())}</span>.`;
@@ -1261,11 +1303,13 @@ function renderTree() {
   }
 
   sidebarTitleEl.textContent = scopeLabel(state.currentScope);
-  const comments = state.comments.length;
-  const filteredSuffix = state.fileFilter.trim() ? ` • ${visibleFiles.length} shown` : "";
+  const comments = state.comments.length + state.previousComments.length;
+  const filteredSuffix =
+    !commitError && state.fileFilter.trim() ? ` • ${visibleFiles.length} shown` : "";
   const liveSuffix = isSelectedWorkingTreeCommit() ? " • live working tree" : "";
   const staleSuffix = state.localChangesDetected ? " • local changes detected" : "";
-  summaryEl.textContent = `${scopedFiles.length} file(s) • ${comments} comment(s)${state.overallComment ? " • overall note" : ""}${filteredSuffix}${liveSuffix}${staleSuffix}`;
+  const fileCount = commitError ? "File list unavailable" : `${scopedFiles.length} file(s)`;
+  summaryEl.textContent = `${fileCount} • ${comments} comment(s)${state.overallComment ? " • overall note" : ""}${filteredSuffix}${liveSuffix}${staleSuffix}`;
   updateToggleButtons();
   updateSidebarLayout();
 }
@@ -1290,9 +1334,10 @@ function showTextPopover(trigger, options) {
   popover.innerHTML = `
     <div class="mb-1 text-[13px] font-semibold text-review-text">${escapeHtml(options.title)}</div>
     <div class="mb-2 text-[11px] text-review-muted">${escapeHtml(options.description)}</div>
+    <div id="review-popover-warning" role="alert" class="text-[12px] text-[#d29922]"></div>
     <textarea id="review-popover-text" class="scrollbar-thin w-full resize-y rounded-md border border-review-border bg-[#010409] px-2.5 py-1.5 text-[13px] text-review-text outline-none focus:border-review-accent focus:ring-1 focus:ring-review-accent" placeholder="${escapeHtml(options.placeholder ?? "")}">${escapeHtml(options.initialValue ?? "")}</textarea>
     <div class="mt-2 flex items-center justify-between gap-2">
-      <div class="text-[10px] text-review-subtle">↵ to save · Esc to close</div>
+      <div class="text-[10px] text-review-subtle">Ctrl/⌘ + Enter to save · Esc to close</div>
       <div class="flex gap-2">
         <button id="review-popover-cancel" class="cursor-pointer rounded-md border border-review-border bg-review-panel px-3 py-1 text-[12px] font-medium text-review-text hover:bg-review-panel-hover">Cancel</button>
         <button id="review-popover-save" class="cursor-pointer rounded-md border border-[rgba(240,246,252,0.1)] bg-review-success-emphasis px-3 py-1 text-[12px] font-medium text-white hover:bg-review-success">${escapeHtml(options.saveLabel ?? "Save")}</button>
@@ -1328,7 +1373,12 @@ function showTextPopover(trigger, options) {
     if (activePopover && activePopover.element === popover) activePopover = null;
   };
   const onOutside = (event) => {
-    if (popover.contains(event.target) || trigger.contains(event.target)) return;
+    if (
+      popover.contains(event.target) ||
+      trigger.contains(event.target) ||
+      submitButton.contains(event.target)
+    )
+      return;
     closePopover();
   };
   const onKey = (event) => {
@@ -1346,7 +1396,14 @@ function showTextPopover(trigger, options) {
   document.addEventListener("mousedown", onOutside, true);
   document.addEventListener("keydown", onKey, true);
 
-  activePopover = { trigger, element: popover, dispose: closePopover };
+  activePopover = {
+    trigger,
+    element: popover,
+    dispose: closePopover,
+    save,
+    textarea,
+    hasChanges: () => textarea.value.trim() !== options.initialValue,
+  };
   requestAnimationFrame(() => textarea.focus());
 }
 
@@ -1367,6 +1424,8 @@ function showOverallCommentPopover() {
 function showFileCommentPopover() {
   const file = activeFile();
   if (!file) return;
+  // A refresh can change the selection while the popover is still open.
+  const target = annotateCommentWithCommit({ fileId: file.id, scope: state.currentScope });
   showTextPopover(fileCommentButton, {
     title: `File comment — ${getScopeDisplayPath(file, state.currentScope)}`,
     description: `Applies to the whole file in ${scopeLabel(state.currentScope).toLowerCase()}.`,
@@ -1375,18 +1434,22 @@ function showFileCommentPopover() {
     saveLabel: "Add comment",
     onSave: (value) => {
       if (!value) return;
-      state.comments.push(
-        annotateCommentWithCommit({
-          id: `${Date.now()}:${Math.random().toString(16).slice(2)}`,
-          fileId: file.id,
-          scope: state.currentScope,
-          side: "file",
-          startLine: null,
-          endLine: null,
-          body: value,
-        }),
-      );
-      submitButton.disabled = false;
+      const comment = {
+        ...target,
+        id: `${Date.now()}:${Math.random().toString(16).slice(2)}`,
+        side: "file",
+        startLine: null,
+        endLine: null,
+        body: value,
+      };
+      if (
+        target.commitKind === "working-tree" &&
+        !state.commitFilesBySha[target.commitSha]?.includes(file)
+      ) {
+        preservePreviousComment(comment, file);
+      } else {
+        state.comments.push(comment);
+      }
       updateCommentsUI();
     },
   });
@@ -1417,7 +1480,7 @@ function clearViewZones() {
   activeViewZones = [];
 }
 
-function renderCommentDOM(comment, onDelete) {
+function renderCommentDOM(comment, onDelete, previousPath = "") {
   const container = document.createElement("div");
   container.className = "view-zone-container";
   const title =
@@ -1427,7 +1490,7 @@ function renderCommentDOM(comment, onDelete) {
 
   container.innerHTML = `
     <div class="mb-2 flex items-center justify-between gap-3">
-      <div class="text-xs font-semibold text-review-text">${escapeHtml(title)}</div>
+      <div class="text-xs font-semibold text-review-text">${previousPath ? escapeHtml(previousPath) + " • " : ""}${escapeHtml(title)}</div>
       <button data-action="delete" class="cursor-pointer rounded-md border border-transparent bg-transparent px-2 py-1 text-xs font-medium text-review-muted hover:bg-red-500/10 hover:text-red-400">Delete</button>
     </div>
     <textarea data-comment-id="${escapeHtml(comment.id)}" class="scrollbar-thin min-h-[76px] w-full resize-y rounded-md border border-review-border bg-[#010409] px-3 py-2 text-sm text-review-text outline-none focus:border-review-accent focus:ring-1 focus:ring-review-accent" placeholder="Leave a comment"></textarea>
@@ -1446,9 +1509,9 @@ function canCommentOnSide(file, side) {
   if (!file || file.kind !== "text") return false;
   const comparison = activeComparison();
   if (side === "original") {
-    return comparison?.hasOriginal ?? false;
+    return comparison?.oldPath != null;
   }
-  return comparison != null ? comparison.hasModified : file.hasWorkingTreeFile;
+  return comparison != null ? comparison.newPath != null : file.hasWorkingTreeFile;
 }
 
 function isActiveFileReady() {
@@ -1604,7 +1667,13 @@ function getPlaceholderContents(file, scope) {
 }
 
 function getMountedContents(file, scope = state.currentScope) {
-  return getRequestState(file.id, scope).contents || getPlaceholderContents(file, scope);
+  const { contents, error } = getRequestState(file.id, scope);
+  if (!contents || error) return getPlaceholderContents(file, scope);
+  if (scope === "all" && file.kind === "text" && !contents.modifiedExists) {
+    const body = "This file is absent from HEAD.";
+    return { ...contents, originalContent: body, modifiedContent: body };
+  }
+  return contents;
 }
 
 function renderFilePathLabel(path) {
@@ -1620,6 +1689,13 @@ function renderFilePathLabel(path) {
   const dir = path.slice(0, idx + 1);
   const base = path.slice(idx + 1);
   currentFileLabelEl.innerHTML = `<span class="gh-file-path-dir">${escapeHtml(dir)}</span>${escapeHtml(base)}`;
+}
+
+function countFileLines(text) {
+  if (!text) return 0;
+  let lines = text.endsWith("\n") ? 0 : 1;
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) lines++;
+  return lines;
 }
 
 function updateFileHeaderMeta(file) {
@@ -1646,8 +1722,8 @@ function updateFileHeaderMeta(file) {
     fileDiffStatsEl.style.display = "none";
     return;
   }
-  const originalLines = contents.originalContent ? contents.originalContent.split("\n").length : 0;
-  const modifiedLines = contents.modifiedContent ? contents.modifiedContent.split("\n").length : 0;
+  const originalLines = countFileLines(contents.originalContent);
+  const modifiedLines = countFileLines(contents.modifiedContent);
   // Cheap estimate — we don't compute a full diff; the counts are naive line
   // deltas, which is enough for the GitHub-style badge.
   const added = Math.max(0, modifiedLines - originalLines);
@@ -1668,7 +1744,7 @@ function updateFileHeaderMeta(file) {
 function cancelPendingReveal() {
   if (!pendingDiffReveal) return;
   try {
-    pendingDiffReveal.dispose?.dispose();
+    pendingDiffReveal.subscription?.dispose();
   } catch {
     // Ignore stale Monaco disposables during remounts.
   }
@@ -1686,40 +1762,38 @@ function hideEditorForMount() {
   if (editorCoverEl) editorCoverEl.dataset.active = "true";
 }
 
-function armDiffRevealListener(onSettled) {
-  // Attach listener BEFORE setModel to avoid missing a synchronously-fired
-  // onDidUpdateDiff event (Monaco can compute diffs synchronously for small files).
-  cancelPendingReveal();
-  if (!diffEditor || typeof diffEditor.onDidUpdateDiff !== "function") {
-    pendingDiffReveal = { dispose: null, timeoutId: setTimeout(onSettled, 0) };
+function armDiffRevealListener(version) {
+  // Disposing a listener cannot revoke frames or timers it already scheduled.
+  const settleOnce = () => {
+    if (version !== mountVersion || !pendingDiffReveal) return;
+    cancelPendingReveal();
+    revealEditorNow();
+  };
+  if (typeof diffEditor.onDidUpdateDiff !== "function") {
+    pendingDiffReveal = { timeoutId: setTimeout(settleOnce, 0) };
     return;
   }
-  let fired = false;
-  const settleOnce = () => {
-    if (fired) return;
-    fired = true;
-    onSettled();
-  };
-  const dispose = diffEditor.onDidUpdateDiff(() => {
+  const subscription = diffEditor.onDidUpdateDiff(() => {
     // onDidUpdateDiff only signals that diff DATA is ready. Monaco still needs
     // follow-up frames to insert hide-unchanged view zones and repaint the
     // folded geometry. Wait RAF → force layout → RAF → small setTimeout so the
     // paint pipeline is guaranteed to have flushed before we drop the cover.
     requestAnimationFrame(() => {
+      if (version !== mountVersion) return;
       try {
         layoutEditor();
       } catch {
         // Ignore transient layout failures while Monaco settles.
       }
       requestAnimationFrame(() => {
-        setTimeout(settleOnce, 40);
+        if (version === mountVersion) setTimeout(settleOnce, 40);
       });
     });
   });
   // Safety net: force-reveal after 600ms so the UI never stays hidden on edge
   // cases where onDidUpdateDiff doesn't fire (identical models, Monaco quirks).
   const timeoutId = setTimeout(settleOnce, 600);
-  pendingDiffReveal = { dispose: { dispose: () => dispose.dispose() }, timeoutId };
+  pendingDiffReveal = { subscription, timeoutId };
 }
 
 function revealEditorNow() {
@@ -1728,6 +1802,9 @@ function revealEditorNow() {
 
 function mountFile(options = {}) {
   if (!diffEditor || !singleEditor || !monacoApi) return;
+  const version = ++mountVersion;
+  cancelSingleScroll();
+  cancelPendingReveal();
   const file = activeFile();
   if (!file) {
     hideBinaryPreview();
@@ -1740,6 +1817,7 @@ function mountFile(options = {}) {
       singleModel.dispose();
       singleModel = null;
     }
+    if (originalModel || modifiedModel) diffEditor.setModel(null);
     if (originalModel) originalModel.dispose();
     if (modifiedModel) modifiedModel.dispose();
     originalModel = null;
@@ -1750,10 +1828,7 @@ function mountFile(options = {}) {
     // correct hideUnchangedRegions / renderSideBySide / added-only state.
     applyEditorOptions();
     hideEditorForMount();
-    armDiffRevealListener(() => {
-      cancelPendingReveal();
-      revealEditorNow();
-    });
+    armDiffRevealListener(version);
     diffEditor.setModel({ original: originalModel, modified: modifiedModel });
     updateDecorations();
     renderFileComments();
@@ -1773,7 +1848,6 @@ function mountFile(options = {}) {
   updateFileHeaderMeta(file);
 
   if (file.kind !== "text") {
-    cancelPendingReveal();
     revealEditorNow();
     renderBinaryPreview(file, contents);
     renderFileComments();
@@ -1782,13 +1856,13 @@ function mountFile(options = {}) {
   }
 
   hideBinaryPreview();
+  if (originalModel || modifiedModel) diffEditor.setModel(null);
   if (originalModel) originalModel.dispose();
   if (modifiedModel) modifiedModel.dispose();
   originalModel = null;
   modifiedModel = null;
 
   if (activeFileUsesSingleEditor()) {
-    cancelPendingReveal();
     setTextEditorMode("single");
     if (singleModel) {
       singleEditor.setModel(null);
@@ -1802,9 +1876,12 @@ function mountFile(options = {}) {
     updateDecorations();
     renderFileComments();
     requestAnimationFrame(() => {
+      if (version !== mountVersion) return;
       layoutEditor();
       requestAnimationFrame(() => {
+        if (version !== mountVersion) return;
         layoutEditor();
+        if (options.restoreFileScroll) restoreFileScrollPosition();
         revealEditorNow();
       });
     });
@@ -1829,10 +1906,7 @@ function mountFile(options = {}) {
   hideEditorForMount();
   // Arm the reveal listener BEFORE setModel so a synchronously-fired
   // onDidUpdateDiff (possible for small files) can't be missed.
-  armDiffRevealListener(() => {
-    cancelPendingReveal();
-    revealEditorNow();
-  });
+  armDiffRevealListener(version);
   diffEditor.setModel({ original: originalModel, modified: modifiedModel });
   // Re-apply editor options AFTER setModel: Monaco can derive original-side
   // wrap overrides (`wordWrapOverride1`) from the swapped-in model, leaving the
@@ -1843,10 +1917,12 @@ function mountFile(options = {}) {
   updateDecorations();
   renderFileComments();
   requestAnimationFrame(() => {
+    if (version !== mountVersion) return;
     layoutEditor();
     if (options.restoreFileScroll) restoreFileScrollPosition();
     if (options.preserveScroll) restoreScrollState(scrollState);
     setTimeout(() => {
+      if (version !== mountVersion) return;
       layoutEditor();
       if (options.restoreFileScroll) restoreFileScrollPosition();
       if (options.preserveScroll) restoreScrollState(scrollState);
@@ -1858,7 +1934,9 @@ function syncCommentBodiesFromDOM() {
   const textareas = document.querySelectorAll("textarea[data-comment-id]");
   textareas.forEach((textarea) => {
     const commentId = textarea.getAttribute("data-comment-id");
-    const comment = state.comments.find((item) => item.id === commentId);
+    const comment =
+      state.comments.find((item) => item.id === commentId) ??
+      state.previousComments.find((item) => item.id === commentId);
     if (comment) comment.body = textarea.value;
   });
 }
@@ -1868,7 +1946,7 @@ function buildSubmitPayload() {
   return {
     type: "submit",
     overallComment: state.overallComment.trim(),
-    comments: state.comments
+    comments: [...state.comments, ...state.previousComments]
       .map((comment) => ({ ...comment, body: comment.body.trim() }))
       .filter((comment) => comment.body.length > 0),
   };
@@ -1880,6 +1958,7 @@ function hasSubmitPayloadContent(payload) {
 
 function submitDraftOnClose() {
   if (suppressAutoSubmitOnClose) return;
+  if (activePopover?.hasChanges()) activePopover.save();
   const payload = buildSubmitPayload();
   if (!hasSubmitPayloadContent(payload)) return;
   suppressAutoSubmitOnClose = true;
@@ -2019,6 +2098,11 @@ window.__reviewReceive = (message) => {
     return;
   }
 
+  if (message.type === "clipboard-write-result") {
+    window.__reviewReceiveClipboardWrite?.(message);
+    return;
+  }
+
   if (message.type === "working-tree-changed") {
     const observedAt = Date.now();
     state.localChangesDetected = true;
@@ -2102,7 +2186,7 @@ window.__reviewReceive = (message) => {
     state.commitErrors[message.sha] = message.message || "Unknown error";
     delete state.commitRequestIds[message.sha];
     renderCommitList();
-    updateReviewRefreshButton();
+    if (state.currentScope === "commits" && state.selectedCommitSha === message.sha) renderTree();
     return;
   }
 
@@ -2160,6 +2244,28 @@ function resolveMonacoWorkerPath(vsBaseUrl, label) {
   }
 }
 
+function disposeFailedMonacoSetup() {
+  mountVersion++;
+  cancelSingleScroll();
+  cancelPendingReveal();
+  editorResizeObserver?.disconnect();
+  editorResizeObserver = null;
+  const resources = [diffEditor, singleEditor, originalModel, modifiedModel, singleModel];
+  diffEditor = null;
+  singleEditor = null;
+  originalModel = null;
+  modifiedModel = null;
+  singleModel = null;
+  monacoApi = null;
+  for (const resource of resources) {
+    try {
+      resource?.dispose();
+    } catch {
+      // A broken editor must not mask the startup error or prevent other cleanup.
+    }
+  }
+}
+
 function setupMonaco() {
   if (reviewAssetConfig.bootstrapError) {
     showAssetFailure(
@@ -2180,7 +2286,7 @@ function setupMonaco() {
     return;
   }
 
-  if (!window.require || typeof window.require.config !== "function") {
+  if (typeof window.require !== "function" || typeof window.require.config !== "function") {
     showAssetFailure(
       "The review window could not finish loading.",
       "annotate-git-diff could not initialize the packaged Monaco loader. Close this window and rerun /annotate-git-diff.",
@@ -2222,19 +2328,12 @@ function setupMonaco() {
   const settleFailure = (message, error) => {
     if (settled) return;
     settled = true;
+    clearTimeout(loadTimeoutId);
     showAssetFailure(
       "The review window could not finish loading.",
       message,
       formatAssetErrorDetail(error),
     );
-    updateToggleButtons();
-  };
-  const settleSuccess = () => {
-    if (settled) return false;
-    settled = true;
-    clearTimeout(loadTimeoutId);
-    clearAssetFailure();
-    return true;
   };
   const loadTimeoutId = setTimeout(() => {
     settleFailure(
@@ -2250,7 +2349,6 @@ function setupMonaco() {
       },
     });
   } catch (error) {
-    clearTimeout(loadTimeoutId);
     settleFailure(
       "annotate-git-diff could not configure the packaged Monaco editor. Close this window and rerun /annotate-git-diff.",
       error,
@@ -2258,11 +2356,11 @@ function setupMonaco() {
     return;
   }
 
-  window.require(
-    ["vs/editor/editor.main"],
-    () => {
-      if (!settleSuccess()) return;
+  const initializeEditors = () => {
+    if (settled) return;
+    try {
       monacoApi = window.monaco;
+      if (!monacoApi?.editor) throw new Error("The Monaco loader did not provide the editor API.");
 
       // GitHub-style diff colors.
       monacoApi.editor.defineTheme("review-dark", {
@@ -2340,20 +2438,32 @@ function setupMonaco() {
 
       mountFile();
       updateToggleButtons();
-    },
-    (error) => {
+      settled = true;
       clearTimeout(loadTimeoutId);
+    } catch (error) {
       settleFailure(
-        "annotate-git-diff could not load the packaged Monaco editor. Close this window and rerun /annotate-git-diff.",
+        "annotate-git-diff could not initialize the packaged Monaco editor. Close this window and rerun /annotate-git-diff.",
         error,
       );
-    },
-  );
+      disposeFailedMonacoSetup();
+    }
+  };
+  const loadFailed = (error) => {
+    settleFailure(
+      "annotate-git-diff could not load the packaged Monaco editor. Close this window and rerun /annotate-git-diff.",
+      error,
+    );
+  };
+  try {
+    window.require(["vs/editor/editor.main"], initializeEditors, loadFailed);
+  } catch (error) {
+    loadFailed(error);
+  }
 }
 
 function switchScope(scope) {
   const hasScopeFiles = {
-    branch: reviewData.files.some((file) => file.inGitDiff),
+    branch: reviewData.files.some((file) => file.gitDiff != null),
     commits: reviewData.commits.length > 0,
     all: reviewData.files.length > 0,
   };
@@ -2376,6 +2486,12 @@ window.addEventListener("beforeunload", submitDraftOnClose);
 window.addEventListener("pagehide", submitDraftOnClose);
 
 submitButton.addEventListener("click", () => {
+  if (activePopover?.hasChanges()) {
+    activePopover.element.querySelector("#review-popover-warning").textContent =
+      "Save or cancel this note before submitting your review.";
+    activePopover.textarea.focus();
+    return;
+  }
   const payload = buildSubmitPayload();
   suppressAutoSubmitOnClose = true;
   window.glimpse.send({ ...payload, draft: false });
@@ -2410,6 +2526,7 @@ toggleUnchangedButton.addEventListener("click", () => {
 });
 
 toggleWrapButton.addEventListener("click", () => {
+  cancelSingleScroll();
   state.wrapLines = !state.wrapLines;
   applyEditorOptions();
   updateToggleButtons();
@@ -2454,6 +2571,8 @@ if (fileCollapseButton) {
     editorContainerEl.style.display = collapsed ? "" : "none";
     fileCollapseButton.dataset.active = collapsed ? "true" : "false";
     fileCollapseButton.title = collapsed ? "Collapse file" : "Expand file";
+    fileCollapseButton.setAttribute("aria-label", fileCollapseButton.title);
+    fileCollapseButton.setAttribute("aria-expanded", String(collapsed));
     const svg = fileCollapseButton.querySelector("svg path");
     if (svg) {
       svg.setAttribute(

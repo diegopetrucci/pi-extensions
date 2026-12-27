@@ -16,7 +16,12 @@
     "directory": "extensions/dynamic-context-pruning"
   },
   "files": [
+    "object-guards.ts",
     "index.ts",
+    "token-estimate.ts",
+    "session-branch.ts",
+    "session-projection.ts",
+    "read-range.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"
@@ -33,6 +38,6 @@
     "@earendil-works/pi-coding-agent": "*"
   },
   "engines": {
-    "node": ">=22.19.0 <26 || >=26.15.1"
+    "node": "^24.24.0 || >=26.15.1"
   }
 }

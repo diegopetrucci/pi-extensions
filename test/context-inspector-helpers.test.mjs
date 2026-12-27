@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -901,4 +902,237 @@ test("context-inspector notes fullOutputError on tool results", () => {
   );
   const seg = segments.find((s) => s.category === "toolResults");
   assert.match(seg.note, /Full output not saved: disk full/);
+});
+
+function renderReport(data) {
+  const html = contextInspectorModule.__testing.buildHtml(data);
+  const elements = new Map();
+  function createElement(tag) {
+    return {
+      tag,
+      value: "",
+      style: {},
+      children: [],
+      classList: { toggle() {} },
+      replaceChildren(...children) {
+        this.children = children;
+      },
+      append(child) {
+        this.children.push(child);
+      },
+      addEventListener(type, handler) {
+        this[type] = () => handler({ target: this });
+      },
+      setAttribute(key, value) {
+        this[key] = value;
+      },
+    };
+  }
+  for (const [, tag, id] of html.matchAll(/<(\w+)[^>]*\sid="([^"]+)"/g))
+    elements.set(id, createElement(tag));
+  const getElementById = (id) => elements.get(id);
+  function scriptBody(openingTag) {
+    const start = html.indexOf(openingTag);
+    assert.notEqual(start, -1, openingTag);
+    const end = html.indexOf("</script>", start);
+    assert.ok(end > start);
+    return html.slice(start + openingTag.length, end);
+  }
+  getElementById("report-data").textContent = scriptBody(
+    '<script id="report-data" type="application/json">',
+  );
+  vm.runInNewContext(scriptBody("<script>"), {
+    document: { createElement, getElementById },
+  });
+  return getElementById;
+}
+
+function userEntry(content) {
+  return { type: "message", message: { role: "user", content } };
+}
+
+test("the context card stays on the current estimate while viewing full history", () => {
+  const currentEntries = [userEntry("abcd")];
+  const branchEntries = [userEntry("earlier text"), ...currentEntries];
+  for (const tokens of [null, 8]) {
+    const data = buildReportData(
+      createPi(),
+      createContext({ currentEntries, branchEntries, usage: { tokens } }),
+      { defaultDataset: "full" },
+    );
+    const get = renderReport(data);
+    const [context, full] = get("cards").children;
+    assert.equal(full.children[1].textContent, "4");
+    assert.equal(context.children[1].textContent, String(tokens ?? 1));
+    if (tokens === null) assert.match(context.children[2].textContent, /estimat/i);
+    get("dataset-current").click();
+    assert.equal(get("cards").children[0].children[1].textContent, String(tokens ?? 1));
+  }
+});
+
+test("scaled category counts share a single rounding budget", () => {
+  for (const tokens of [0, 1, 2, 3]) {
+    const {
+      datasets: {
+        current: { stats },
+      },
+    } = buildReportData(
+      createPi(),
+      createContext({
+        branchEntries: [userEntry("abcd")],
+        systemPrompt: "abcd",
+        usage: { tokens },
+      }),
+      { defaultDataset: "current" },
+    );
+    assert.equal(
+      stats.categories.reduce((sum, c) => sum + c.displayTokens, 0),
+      tokens,
+    );
+    assert.equal(
+      Math.round(stats.categories.reduce((sum, c) => sum + c.percent, 0)),
+      tokens ? 100 : 0,
+    );
+    assert.ok(stats.categories.every((c) => Number.isInteger(c.displayTokens)));
+  }
+});
+
+function clickFilter(row) {
+  row.children[1].children[1].click();
+}
+
+test("generated turn and segment filters match only their own field and exact key", () => {
+  const branchEntries = Array.from({ length: 11 }, (_, i) =>
+    userEntry(i === 3 ? "seg-1 turn:1" : "t" + i),
+  );
+  const get = renderReport(buildReportData(createPi(), createContext({ branchEntries }), {}));
+  const rows = () => get("segments").children;
+  clickFilter(
+    get("top-turns").children.find((row) => row.children[0].children[0].textContent === "Turn 1"),
+  );
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].children[1].children.at(-1).textContent, "t0");
+  clickFilter(
+    get("top-segments").children.find((row) =>
+      row.children[0].children[1].textContent.endsWith("t1"),
+    ),
+  );
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].children[1].children.at(-1).textContent, "t1");
+  get("search").input();
+  assert.equal(rows().length, 3);
+  get("clear-filter").click();
+  assert.equal(rows().length, 11);
+});
+
+test("tool and path buttons filter matching records and reset across datasets", () => {
+  const branchEntries = [
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        content: ["read", "readFile"].map((name) => ({
+          type: "toolCall",
+          name,
+          arguments: { path: "/" + name },
+        })),
+      },
+    },
+    userEntry("/read"),
+  ];
+  const get = renderReport(buildReportData(createPi(), createContext({ branchEntries }), {}));
+  for (const key of ["top-tools", "top-paths"]) {
+    clickFilter(
+      get(key).children.find((row) => row.children[0].children[0].textContent.endsWith("read")),
+    );
+    assert.equal(get("segments").children.length, 1);
+  }
+  get("dataset-full").click();
+  assert.equal(get("segments").children.length, 3);
+  assert.equal(get("search").value, "");
+});
+
+test("legend selection follows clicks, category changes, dataset changes and clear", () => {
+  const branchEntries = [userEntry("hello")];
+  const get = renderReport(
+    buildReportData(
+      createPi(),
+      createContext({ branchEntries, currentEntries: [], systemPrompt: "x" }),
+      { defaultDataset: "full" },
+    ),
+  );
+  const active = () => get("legend").children.filter((n) => n.className.includes("active"));
+  const [user, system] = get("legend").children;
+  user.click();
+  assert.deepEqual(active(), [user]);
+  const select = get("category-filter");
+  select.value = "system";
+  select.change();
+  assert.deepEqual(active(), [system]);
+  get("clear-filter").click();
+  assert.deepEqual(active(), []);
+  user.click();
+  get("dataset-current").click();
+  assert.deepEqual(active(), []);
+  assert.equal(select.value, "");
+  get("dataset-full").click();
+  assert.deepEqual(active(), []);
+});
+
+test("provider delta stays in the chart without offering an empty drilldown", () => {
+  const data = buildReportData(
+    createPi(),
+    createContext({ branchEntries: [userEntry("abcd")], usage: { tokens: 10 } }),
+    {},
+  );
+  const get = renderReport(data);
+  const [delta, user] = get("legend").children;
+  assert.equal(delta.tag, "div");
+  assert.equal(delta.click, undefined);
+  assert.match(delta.children[2].textContent, /90\.0%/);
+  assert.equal(
+    get("category-filter").children.some((option) => option.value === "providerDelta"),
+    false,
+  );
+  assert.equal(data.datasets.current.stats.categories[0].segments, 0);
+  assert.equal(user.tag, "button");
+  user.click();
+  assert.equal(get("category-filter").value, user.value);
+});
+
+test("nested calls are noted once on the first emitted result segment", () => {
+  const image = { type: "image", mimeType: "image/webp" };
+  const text = { type: "text", text: "result" };
+  for (const content of [[image], [{ type: "text", text: "" }, image, text], [text, text, image]]) {
+    const entries = [
+      {
+        type: "message",
+        message: {
+          role: "toolResult",
+          content,
+          nestedCalls: { complete: true, calls: [{ name: "read" }] },
+        },
+      },
+    ];
+    const { segments } = analyzeEntries(entries, false);
+    assert.match(segments[0].note, /1 bounded nested tool call/);
+    assert.equal(segments.filter((s) => s.note?.includes("bounded nested")).length, 1);
+    assert.match(segments.find((s) => s.category === "images").note, /image\/webp/);
+    const redacted = analyzeEntries(entries, true);
+    assert.equal(redacted.segments[0].note, "[redacted note]");
+  }
+});
+
+test("custom image segments retain the same hidden display flag as their parent", () => {
+  const image = { type: "image", mimeType: "image/webp" };
+  for (const display of [true, false]) {
+    for (const content of [[image], [{ type: "text", text: "note" }, image]]) {
+      const { segments } = analyzeEntries(
+        [{ type: "message", message: { role: "custom", display, content } }],
+        false,
+      );
+      assert.ok(segments.some((s) => s.category === "images"));
+      for (const segment of segments) assert.equal(segment.displayOnly, !display);
+    }
+  }
 });

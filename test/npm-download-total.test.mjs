@@ -8,7 +8,7 @@ import {
   formatMessage,
   getPackageDownloads,
 } from "../scripts/npm-download-total.mjs";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -175,17 +175,23 @@ test("any 5xx (e.g. 520) is retried then succeeds", async () => {
   assert.equal(calls, 2);
 });
 
-test("collectPackageNames skips private and dedupes", async () => {
+test("collectPackageNames skips private and dedupes", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "npmdl-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const put = async (dir, pkg) => {
     await mkdir(path.join(root, dir), { recursive: true });
-    await writeFile(path.join(root, dir, "package.json"), JSON.stringify(pkg));
+    await writeFile(
+      path.join(root, dir, "package.json"),
+      JSON.stringify({ version: "1.0.0", ...pkg }),
+    );
   };
-  await put(".", { name: "root" });
+  await put(".", { name: "root", workspaces: ["extensions/*", "packages/nested/*"] });
+  await put("packages/nested/example", { name: "nested" });
+  await put("tools/unlisted", { name: "ignore" });
   await put("extensions/a", { name: "a" });
   await put("extensions/b", { name: "a" });
   await put("extensions/c", { name: "c", private: true });
-  assert.deepEqual((await collectPackageNames(root)).sort(), ["a", "root"]);
+  assert.deepEqual((await collectPackageNames(root)).sort(), ["a", "nested", "root"]);
 });
 
 test("computeTotal sums packages", async () => {

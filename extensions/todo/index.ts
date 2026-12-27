@@ -30,6 +30,23 @@ interface TodoDetails {
 
 const cloneTodos = (items: Todo[]): Todo[] => items.map((todo) => ({ ...todo }));
 
+function isTodoSnapshot(value: unknown): value is Pick<TodoDetails, "todos" | "nextId"> {
+  const details = value as Partial<TodoDetails> | undefined;
+  if (!Array.isArray(details?.todos) || details.error) return false;
+  const { todos, nextId } = details;
+  if (typeof nextId !== "number" || !Number.isSafeInteger(nextId) || nextId < 1) return false;
+
+  const ids = new Set<number>();
+  for (const todo of todos) {
+    if (!Number.isSafeInteger(todo?.id) || todo.id < 1 || todo.id >= nextId || ids.has(todo.id)) {
+      return false;
+    }
+    if (typeof todo.text !== "string" || typeof todo.done !== "boolean") return false;
+    ids.add(todo.id);
+  }
+  return true;
+}
+
 const TodoParams = Type.Object({
   action: StringEnum(["list", "add", "toggle", "clear"] as const),
   text: Type.Optional(Type.String({ description: "Todo text (for add)" })),
@@ -109,25 +126,30 @@ export default function (pi: ExtensionAPI) {
   let todos: Todo[] = [];
   let nextId = 1;
 
-  /**
-   * Reconstruct state from session entries.
-   * Scans tool results for this tool and applies them in order.
-   */
-  const reconstructState = (ctx: ExtensionContext) => {
+  const snapshot = (action: TodoDetails["action"], error?: string): TodoDetails => ({
+    action,
+    todos: cloneTodos(todos),
+    nextId,
+    ...(error ? { error } : {}),
+  });
+  const resetTodos = () => {
     todos = [];
     nextId = 1;
-
-    for (const entry of ctx.sessionManager.getBranch()) {
+  };
+  const reconstructState = (ctx: ExtensionContext) => {
+    const branch = ctx.sessionManager.getBranch();
+    for (let i = branch.length - 1; i >= 0; i--) {
+      const entry = branch[i];
       if (entry.type !== "message") continue;
       const msg = entry.message;
-      if (msg.role !== "toolResult" || msg.toolName !== "todo") continue;
+      if (msg.role !== "toolResult" || msg.toolName !== "todo" || msg.isError) continue;
+      if (!isTodoSnapshot(msg.details)) continue;
 
-      const details = msg.details as TodoDetails | undefined;
-      if (details) {
-        todos = cloneTodos(details.todos);
-        nextId = details.nextId;
-      }
+      todos = cloneTodos(msg.details.todos);
+      nextId = msg.details.nextId;
+      return;
     }
+    resetTodos();
   };
 
   pi.on("session_start", async (_event, ctx) => reconstructState(ctx));
@@ -151,52 +173,40 @@ export default function (pi: ExtensionAPI) {
                   : "No todos",
               },
             ],
-            details: { action: "list", todos: cloneTodos(todos), nextId } as TodoDetails,
+            details: snapshot("list"),
           };
 
         case "add": {
           if (!params.text) {
             return {
+              isError: true,
               content: [{ type: "text", text: "Error: text required for add" }],
-              details: {
-                action: "add",
-                todos: cloneTodos(todos),
-                nextId,
-                error: "text required",
-              } as TodoDetails,
+              details: snapshot("add", "text required"),
             };
           }
           const newTodo: Todo = { id: nextId++, text: params.text, done: false };
           todos = [...todos, newTodo];
           return {
             content: [{ type: "text", text: `Added todo #${newTodo.id}: ${newTodo.text}` }],
-            details: { action: "add", todos: cloneTodos(todos), nextId } as TodoDetails,
+            details: snapshot("add"),
           };
         }
 
         case "toggle": {
           if (params.id === undefined) {
             return {
+              isError: true,
               content: [{ type: "text", text: "Error: id required for toggle" }],
-              details: {
-                action: "toggle",
-                todos: cloneTodos(todos),
-                nextId,
-                error: "id required",
-              } as TodoDetails,
+              details: snapshot("toggle", "id required"),
             };
           }
           const targetId = params.id;
           const todo = todos.find((t) => t.id === targetId);
           if (!todo) {
             return {
+              isError: true,
               content: [{ type: "text", text: `Todo #${targetId} not found` }],
-              details: {
-                action: "toggle",
-                todos: cloneTodos(todos),
-                nextId,
-                error: `#${targetId} not found`,
-              } as TodoDetails,
+              details: snapshot("toggle", `#${targetId} not found`),
             };
           }
           todos = todos.map((t) => (t.id === targetId ? { ...t, done: !t.done } : t));
@@ -208,29 +218,24 @@ export default function (pi: ExtensionAPI) {
                 text: `Todo #${updated.id} ${updated.done ? "completed" : "uncompleted"}`,
               },
             ],
-            details: { action: "toggle", todos: cloneTodos(todos), nextId } as TodoDetails,
+            details: snapshot("toggle"),
           };
         }
 
         case "clear": {
           const count = todos.length;
-          todos = [];
-          nextId = 1;
+          resetTodos();
           return {
             content: [{ type: "text", text: `Cleared ${count} todos` }],
-            details: { action: "clear", todos: [], nextId: 1 } as TodoDetails,
+            details: snapshot("clear"),
           };
         }
 
         default:
           return {
+            isError: true,
             content: [{ type: "text", text: `Unknown action: ${params.action}` }],
-            details: {
-              action: "list",
-              todos: cloneTodos(todos),
-              nextId,
-              error: `unknown action: ${params.action}`,
-            } as TodoDetails,
+            details: snapshot("list", `unknown action: ${params.action}`),
           };
       }
     },
@@ -244,15 +249,13 @@ export default function (pi: ExtensionAPI) {
 
     renderResult(result, { expanded }, theme, _context) {
       const details = result.details as TodoDetails | undefined;
-      if (!details) {
-        const text = result.content[0];
-        return new Text(text?.type === "text" ? text.text : "", 0, 0);
-      }
-
-      if (details.error) {
+      if (details?.error) {
         return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
       }
 
+      const raw = result.content[0];
+      const message = raw?.type === "text" ? raw.text : "";
+      if (!isTodoSnapshot(details)) return new Text(message, 0, 0);
       const todoList = details.todos;
 
       switch (details.action) {
@@ -274,7 +277,8 @@ export default function (pi: ExtensionAPI) {
         }
 
         case "add": {
-          const added = todoList[todoList.length - 1];
+          const added = todoList.at(-1);
+          if (!added) return new Text(message, 0, 0);
           return new Text(
             theme.fg("success", "✓ Added ") +
               theme.fg("accent", `#${added.id}`) +
@@ -286,13 +290,14 @@ export default function (pi: ExtensionAPI) {
         }
 
         case "toggle": {
-          const text = result.content[0];
-          const msg = text?.type === "text" ? text.text : "";
-          return new Text(theme.fg("success", "✓ ") + theme.fg("muted", msg), 0, 0);
+          return new Text(theme.fg("success", "✓ ") + theme.fg("muted", message), 0, 0);
         }
 
         case "clear":
           return new Text(theme.fg("success", "✓ ") + theme.fg("muted", "Cleared all todos"), 0, 0);
+
+        default:
+          return new Text(message, 0, 0);
       }
     },
   });

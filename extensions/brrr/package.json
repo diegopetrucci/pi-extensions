@@ -16,7 +16,11 @@
     "directory": "extensions/brrr"
   },
   "files": [
+    "project-trust.ts",
+    "config-layers.ts",
+    "notification-eligibility.ts",
     "index.ts",
+    "assistant-message.ts",
     "README.md",
     "CHANGELOG.md",
     "brrr.example.json",
@@ -35,6 +39,6 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.19.0 <26 || >=26.15.1"
+    "node": "^24.24.0 || >=26.15.1"
   }
 }

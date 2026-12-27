@@ -58,3 +58,23 @@ test("findToolCallPairIndices returns partial results when only one side is pres
   assert.equal(pairCallOnly.assistantIndex, 0);
   assert.equal(pairCallOnly.resultIndex, undefined);
 });
+
+test("indexed pair lookup agrees with the reference scan for every prefix including reused IDs", () => {
+  const call = (id) => ({ type: "toolCall", id, name: "read", arguments: {} });
+  const messages = [
+    { role: "toolResult", toolCallId: "a" },
+    { role: "assistant", content: [call("b"), call("a"), call("a")] },
+    { role: "assistant", content: [call("b")] },
+    { role: "toolResult", toolCallId: "a" },
+    { role: "toolResult", toolCallId: "b" },
+  ];
+  for (let i = 0; i <= messages.length; i++) {
+    const prefix = messages.slice(0, i),
+      index = dcp.buildToolCallPairIndex(prefix);
+    for (const id of ["a", "b", "absent"])
+      assert.deepEqual(
+        findToolCallPairIndices(prefix, id, index),
+        findToolCallPairIndices(prefix, id),
+      );
+  }
+});

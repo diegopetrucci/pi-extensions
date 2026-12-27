@@ -13,7 +13,7 @@ async function json(filePath, value) {
   await writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-async function fixture(t) {
+async function fixture(t, fleetMarkers) {
   const root = await mkdtemp(path.join(os.tmpdir(), "prepare-release-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await json(path.join(root, "package.json"), {
@@ -50,7 +50,7 @@ async function fixture(t) {
       "@example/a": "1.1.0",
       "plain-addon": "1.1.0",
     },
-    fleetMarkers: { "plain-addon": "0.80.6" },
+    fleetMarkers,
   };
   await json(path.join(root, "release.json"), input);
   return { root, input };
@@ -361,8 +361,31 @@ test("registry target collisions and non-404 errors hard-fail", async (t) => {
   );
 });
 
+test("fleet markers must belong to selected packages, even in a dry run", async (t) => {
+  const { root } = await fixture(t, { "plain-addon": "0.80.6" });
+  const manifest = path.join(root, "packages/a/package.json");
+  const before = await readFile(manifest);
+  for (const local of [{ "@example/a": "changed" }, {}]) {
+    for (const write of [false, true]) {
+      const calls = [];
+      await assert.rejects(
+        prepareRelease({
+          cwd: root,
+          inputPath: "release.json",
+          write,
+          run: mockRunner(root, { local, calls }),
+        }),
+        /fleetMarkers.*unselected.*plain-addon/,
+      );
+      assert.ok(!calls.some(({ args }) => args[0] === "install"));
+      assert.deepEqual(await readFile(manifest), before);
+      await assert.rejects(stat(path.join(root, "docs")), { code: "ENOENT" });
+    }
+  }
+});
+
 test("write mode synchronizes selected versions and lock entries, writes optional markers, and preserves prose on rerun", async (t) => {
-  const { root } = await fixture(t);
+  const { root } = await fixture(t, { "plain-addon": "0.80.6" });
   const humanDoc = path.join(root, "docs/github-release-v1.1.0.md");
   await mkdir(path.dirname(humanDoc), { recursive: true });
   const evidence =
@@ -501,6 +524,29 @@ test("npm pack ETARGET no matching version output is treated as an absent baseli
   );
 });
 
+test("malformed versions maps and explicit release versions fail before npm work", async (t) => {
+  const { root, input } = await fixture(t);
+  for (const [invalid, error] of [
+    [{ versions: null }, /versions object/],
+    [{ versions: [] }, /versions object/],
+    [{ releaseVersion: ["1.2.3"] }, /releaseVersion/],
+    [{ releaseVersion: null }, /releaseVersion/],
+    [{ releaseVersion: "1.2" }, /releaseVersion/],
+  ]) {
+    await json(path.join(root, "release.json"), { ...input, ...invalid });
+    const calls = [];
+    await assert.rejects(
+      prepareRelease({
+        cwd: root,
+        inputPath: "release.json",
+        run: mockRunner(root, { local: { "@example/a": "changed" }, calls }),
+      }),
+      error,
+    );
+    assert.deepEqual(calls, []);
+  }
+});
+
 test("selected root rejects a mismatched explicit releaseVersion before document validation, while unchanged root keeps independent releaseVersion", async (t) => {
   const { root, input } = await fixture(t);
   await mkdir(path.join(root, "docs"), { recursive: true });
@@ -621,7 +667,7 @@ test("changed inputs cannot reuse stale managed document evidence or mutate mani
 });
 
 test("install failure rolls back manifests, lockfile, markers, and newly-created documents", async (t) => {
-  const { root } = await fixture(t);
+  const { root } = await fixture(t, { "plain-addon": "0.80.6" });
   const tracked = [
     "package.json",
     "packages/a/package.json",
@@ -763,28 +809,34 @@ test("changelog write preserves intro prose above the new entry's position", asy
   );
 });
 
-for (const write of [false, true]) {
-  test(`changelog-enabled package rejects prerelease target before mutation (write=${write})`, async (t) => {
-    const { root, input } = await fixture(t);
-    await enableChangelog(root);
-    await json(path.join(root, "release.json"), {
-      ...input,
-      versions: { ...input.versions, "@example/a": "1.1.0-beta.1" },
+for (const name of ["@example/a", "plain-addon"]) {
+  for (const write of [false, true]) {
+    test(`rejects a prerelease target for ${name} before mutation (write=${write})`, async (t) => {
+      const { root, input } = await fixture(t);
+      await enableChangelog(root);
+      input.versions[name] = "1.1.0-beta.1";
+      await json(path.join(root, "release.json"), input);
+      const files = [
+        "packages/a/CHANGELOG.md",
+        "packages/a/package.json",
+        "packages/b/package.json",
+        "package-lock.json",
+      ];
+      const before = await Promise.all(files.map((f) => readFile(path.join(root, f))));
+      await assert.rejects(
+        prepareRelease({
+          cwd: root,
+          ...changelogOptions,
+          write,
+          run: mockRunner(root, { local: changedHashes }),
+        }),
+        /stable x\.y\.z.*1\.1\.0-beta\.1/,
+      );
+      const after = await Promise.all(files.map((f) => readFile(path.join(root, f))));
+      assert.deepEqual(after, before);
+      await assert.rejects(stat(path.join(root, "docs")), { code: "ENOENT" });
     });
-    const files = ["packages/a/CHANGELOG.md", "packages/a/package.json", "package-lock.json"];
-    const before = await Promise.all(files.map((f) => readFile(path.join(root, f))));
-    await assert.rejects(
-      prepareRelease({
-        cwd: root,
-        ...changelogOptions,
-        write,
-        run: mockRunner(root, { local: changedHashes }),
-      }),
-      /Changelog-enabled package @example\/a requires a plain x\.y\.z target version; got 1\.1\.0-beta\.1/,
-    );
-    const after = await Promise.all(files.map((f) => readFile(path.join(root, f))));
-    assert.deepEqual(after, before);
-  });
+  }
 }
 
 test("changelog failure rolls back CHANGELOG.md byte-for-byte", async (t) => {
@@ -833,6 +885,23 @@ test("missing args print usage to stderr and exit 1", () => {
         stdio: "pipe",
       }),
     (error) => error.status === 1 && /Usage: prepare-release/.test(error.stderr),
+  );
+});
+
+test("publish checklist requires an npm trusted publisher check or explicit waiver before dispatch", async (t) => {
+  const { root } = await fixture(t);
+  await prepareRelease({
+    cwd: root,
+    inputPath: "release.json",
+    write: true,
+    run: mockRunner(root, { local: changedHashes }),
+  });
+  const checklist = await readFile(path.join(root, "docs/publish-checklist-v1.1.0.md"), "utf8");
+  const dispatch = checklist.indexOf("- [ ] dispatch the trusted");
+  assert.ok(dispatch > 0);
+  assert.match(
+    checklist.slice(0, dispatch),
+    /- \[ \] before dispatch, .*npmjs\.com.*each selected package.*trusted publisher.*Active.*npm trust list.*expiry.*explicit.*waiver/,
   );
 });
 

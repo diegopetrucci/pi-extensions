@@ -1,3 +1,4 @@
+import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   DEFAULT_GH_TIMEOUT_MS,
@@ -13,16 +14,7 @@ import {
   parsePullRequestJson,
 } from "./git-status.ts";
 
-type ProjectGitContext = {
-  cwd: string;
-  isProjectTrusted?: () => boolean;
-};
-
 const STATUS_KEY = "git-footer";
-
-function canRunProjectGit(ctx: ProjectGitContext): boolean {
-  return typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
 
 export default function (pi: ExtensionAPI) {
   let cache: GitFooterCache | undefined;
@@ -33,8 +25,8 @@ export default function (pi: ExtensionAPI) {
     cache = undefined;
   }
 
-  function ensureCache(ctx: ProjectGitContext): void {
-    if (!canRunProjectGit(ctx)) {
+  function ensureCache(ctx: ProjectConfigContext): void {
+    if (!isTrustedProject(ctx)) {
       disposeCache();
       updateStatus?.();
       return;
@@ -43,13 +35,17 @@ export default function (pi: ExtensionAPI) {
     if (cache) return;
     cache = new GitFooterCache({
       cwd: () => ctx.cwd,
-      canRun: () => canRunProjectGit(ctx),
+      canRun: () => isTrustedProject(ctx),
       onChange: () => updateStatus?.(),
     });
   }
 
   pi.on("session_start", (_event, ctx) => {
     disposeCache();
+    if (ctx.hasUI === false) {
+      updateStatus = undefined;
+      return;
+    }
     updateStatus = () => {
       const text = formatGitFooterStatus(
         cache?.getStatusSnapshot(),
@@ -62,6 +58,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("turn_end", (_event, ctx) => {
+    if (!updateStatus) return;
     ensureCache(ctx);
     void cache?.refresh();
   });
@@ -69,7 +66,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", (_event, ctx) => {
     disposeCache();
     updateStatus = undefined;
-    ctx.ui.setStatus(STATUS_KEY, undefined);
+    if (ctx.hasUI !== false) ctx.ui.setStatus(STATUS_KEY, undefined);
   });
 }
 

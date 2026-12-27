@@ -165,13 +165,7 @@ export function pairToolCalls(entries: unknown[]): PairingResult {
               : null;
         if (!toolCallId) continue;
 
-        // Accept both "toolName" (Pi session format) and "name" (some fixtures)
-        const toolName =
-          typeof item["toolName"] === "string"
-            ? item["toolName"]
-            : typeof item["name"] === "string"
-              ? item["name"]
-              : "";
+        const toolName = toolCallName(item) ?? "";
 
         // Count every occurrence; track duplicates explicitly.
         observedToolCallCount++;
@@ -245,4 +239,14 @@ export function pairToolCalls(entries: unknown[]): PairingResult {
     duplicateToolCallIdCount,
     invalidTimestampPairCount,
   };
+}
+
+/** Normalize the two persisted call shapes even when a timestamp or ID is absent. */
+export function toolCallName(item: unknown): string | undefined {
+  if (!isObject(item)) return undefined;
+  return typeof item.toolName === "string"
+    ? item.toolName
+    : typeof item.name === "string"
+      ? item.name
+      : undefined;
 }

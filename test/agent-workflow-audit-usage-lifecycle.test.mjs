@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -81,18 +82,22 @@ function fakeSession({ onPrompt, onAbort }) {
   return session;
 }
 
-async function run(session, { maxRunMs } = {}) {
+async function run(session, { maxRunMs, ctx = createCtx(), settleWaitMs = 500 } = {}) {
   const utils = await loadUtils();
   const calls = [];
   const pi = { getThinkingLevel: () => "off", appendUsage: (r) => calls.push(r) };
   const { runtimeOverrides } = utils;
   const saved = { ...runtimeOverrides };
-  runtimeOverrides.createAgentSession = async () => ({ session });
+  let childModel;
+  runtimeOverrides.createAgentSession = async (options) => {
+    childModel = options.model;
+    return { session };
+  };
   if (maxRunMs) runtimeOverrides.maxRunMs = maxRunMs;
-  runtimeOverrides.settleWaitMs = 500;
+  runtimeOverrides.settleWaitMs = settleWaitMs;
   try {
-    const result = await utils.runAudit(pi, createCtx(), { planOnly: true });
-    return { calls, result };
+    const result = await utils.runAudit(pi, ctx, { planOnly: true });
+    return { calls, result, childModel };
   } finally {
     Object.assign(runtimeOverrides, saved);
   }
@@ -141,6 +146,64 @@ test("lifecycle: compaction usage falls back to the selected model bucket", asyn
     [calls[0].provider, calls[0].model, calls[0].usage.input],
     ["prov", "requested", 7],
   );
+});
+
+test("lifecycle: early and deferred compactions use the child model across a parent switch", async () => {
+  const ctx = createCtx();
+  const selected = ctx.model;
+  const controller = new AbortController();
+  ctx.signal = controller.signal;
+  let finish;
+  const session = fakeSession({
+    onPrompt: async (s) => {
+      s.emit({ type: "compaction_end", result: { usage: usage(3) } });
+      ctx.model = { provider: "other", id: "switched" };
+      controller.abort();
+      await new Promise((resolve) => (finish = resolve));
+      s.emit({ type: "compaction_end", result: { usage: usage(7) } });
+    },
+  });
+  const { calls, childModel, result } = await run(session, { ctx, settleWaitMs: 1 });
+  assert.equal(result.details.status, "aborted");
+  assert.equal(childModel, selected);
+  assert.equal(calls.length, 1);
+  finish();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    calls.map(({ provider, model, usage }) => [provider, model, usage.input]),
+    [
+      ["prov", "requested", 3],
+      ["prov", "requested", 7],
+    ],
+  );
+  assert.equal(session.disposed, 1);
+});
+
+test("lifecycle: cleanup uses the original abort signal after the parent expires", async () => {
+  for (const signal of [new AbortController().signal, undefined]) {
+    let expired = false;
+    const ctx = {
+      ...createCtx(),
+      get signal() {
+        if (expired) throw new Error("stale context");
+        return signal;
+      },
+    };
+    const session = fakeSession({
+      onPrompt: async (s) => {
+        if (signal) assert.equal(getEventListeners(signal, "abort").length, 1);
+        const message = assistant("report");
+        s.emit({ type: "message_end", message });
+        s.state.messages = [message];
+        expired = true;
+      },
+    });
+    const { calls, result } = await run(session, { ctx });
+    assert.equal(result.report, "report");
+    assert.equal(calls.length, 1);
+    assert.equal(session.disposed, 1);
+    if (signal) assert.equal(getEventListeners(signal, "abort").length, 0);
+  }
 });
 
 test("lifecycle: prompt failure still records incurred usage once", async () => {
@@ -746,4 +809,29 @@ test("esc: parent session_shutdown awaits an in-flight deferred teardown after t
   await parent;
   assert.deepEqual(order, ["shutdown-start", "shutdown-end", "dispose"]);
   assert.equal(session.disposed, 1);
+});
+
+test("the audit reports every tool start even after its recent history fills", async () => {
+  const session = fakeSession({
+    onPrompt: async (s) => {
+      for (let i = 0; i < 121; i++) {
+        const toolCallId = String(i);
+        s.emit({ type: "tool_execution_start", toolCallId, toolName: "read", args: {} });
+        s.emit({ type: "tool_execution_end", toolCallId, isError: false });
+      }
+      s.state.messages = [assistant("ok")];
+    },
+  });
+  const {
+    result: { details, report },
+  } = await run(session);
+  const utils = await loadUtils();
+  assert.equal(details.toolCallCount, 121);
+  assert.equal(details.toolCalls.length, 120);
+  assert.equal(details.toolCalls[0].id, "1");
+  assert.equal(details.toolCalls.at(-1).id, "120");
+  assert.match(utils.appendRunBoundary(report, details), /121 tool call/);
+  const saved = utils.toParentDetails(details);
+  assert.equal(saved.toolCallCount, 121);
+  assert.deepEqual(saved.toolCalls, []);
 });

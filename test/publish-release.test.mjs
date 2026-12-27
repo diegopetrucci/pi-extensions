@@ -128,6 +128,7 @@ function mockRunner({
   registryDistOverrides = {},
   registryPackPayloadOverrides = {},
   registryPackDirectories = [],
+  onRegistryRead = (timeout) => assert.equal(timeout, 60_000),
   packOverrides = {},
   releaseOverrides = {},
   remoteTag = "deadbeef",
@@ -136,7 +137,10 @@ function mockRunner({
   const artifacts = new Map();
   const remainingPostPublishMisses = new Map();
   return async (file, args, options = {}) => {
-    assert.equal(options.timeout, file === "npm" && args[0] === "view" ? 60_000 : undefined);
+    const registryRead =
+      file === "npm" && (args[0] === "view" || (args[0] === "pack" && !args[1].startsWith("-")));
+    if (registryRead) onRegistryRead(options.timeout);
+    else assert.equal(options.timeout, undefined);
     calls.push({
       file,
       args: [...args],
@@ -453,9 +457,10 @@ test("GitHub OIDC live mode skips exact published versions, publishes verified t
   assert.ok(publishCalls.every(({ env }) => !env.NPM_TOKEN && !env.NODE_AUTH_TOKEN));
 });
 
-test("GitHub OIDC live mode gives post-publish propagation a bounded 25-minute window", async (t) => {
+test("post-publish verification shares the remaining time across dist, tarball and latest reads", async (t) => {
   const { root, snapshot } = await fixture(t);
-  const sleeps = [];
+  let elapsed = 0;
+  const timeouts = [];
   const result = await publishRelease({
     cwd: root,
     version: "v1.2.3",
@@ -465,37 +470,65 @@ test("GitHub OIDC live mode gives post-publish propagation a bounded 25-minute w
       root,
       snapshot,
       publishedSpecs: new Set(["plain-addon@1.2.3"]),
-      postPublishVisibilityMisses: { "@example/feature@1.2.3": 300 },
+      postPublishVisibilityMisses: { "@example/feature@1.2.3": 299 },
+      registryDistOverrides: {
+        "@example/feature@1.2.3": { shasum: "other", integrity: "sha512-other" },
+      },
+      onRegistryRead(timeout) {
+        timeouts.push(timeout);
+        if (elapsed >= 1_495_000) elapsed += 1_000;
+      },
     }),
-    sleep: async (milliseconds) => sleeps.push(milliseconds),
+    now: () => elapsed,
+    sleep: async (milliseconds) => {
+      elapsed += milliseconds;
+    },
     createTagSnapshot: async () => cloneSnapshot(snapshot),
   });
 
   assert.deepEqual(result.published, ["@example/feature@1.2.3", "@example/umbrella@1.2.3"]);
-  assert.equal(sleeps.length, 300);
-  assert.ok(sleeps.every((milliseconds) => milliseconds === 5_000));
+  // The next package gets its own deadline.
+  assert.deepEqual(timeouts.slice(-5), [5_000, 4_000, 3_000, 60_000, 60_000]);
+});
 
-  const { root: timeoutRoot, snapshot: timeoutSnapshot } = await fixture(t);
-  const timeoutSleeps = [];
+test("post-publish visibility stops after 25 minutes including slow exact 404 responses", async (t) => {
+  const { root, snapshot } = await fixture(t);
+  const publishedSpecs = new Set(["plain-addon@1.2.3"]);
+  const sleeps = [];
+  let elapsed = 0;
+  let reads = 0;
   await assert.rejects(
     publishRelease({
-      cwd: timeoutRoot,
+      cwd: root,
       version: "v1.2.3",
       githubActions: true,
       env: githubEnv(),
       run: mockRunner({
-        root: timeoutRoot,
-        snapshot: timeoutSnapshot,
-        publishedSpecs: new Set(["plain-addon@1.2.3"]),
+        root,
+        snapshot,
+        publishedSpecs,
         postPublishVisibilityMisses: { "@example/feature@1.2.3": 301 },
+        onRegistryRead() {
+          if (publishedSpecs.has("@example/feature@1.2.3")) {
+            elapsed += 5_001;
+            reads++;
+          }
+        },
       }),
-      sleep: async (milliseconds) => timeoutSleeps.push(milliseconds),
-      createTagSnapshot: async () => cloneSnapshot(timeoutSnapshot),
+      now: () => elapsed,
+      sleep: async (milliseconds) => {
+        elapsed += milliseconds;
+        sleeps.push(milliseconds);
+      },
+      createTagSnapshot: async () => cloneSnapshot(snapshot),
     }),
     /Published package did not become visible: @example\/feature@1\.2\.3/,
   );
-  assert.equal(timeoutSleeps.length, 300);
-  assert.ok(timeoutSleeps.every((milliseconds) => milliseconds === 5_000));
+  assert.equal(elapsed, 25 * 60_000);
+  assert.equal(reads, 150);
+  assert.equal(sleeps.length, 150);
+  assert.ok(sleeps.slice(0, -1).every((milliseconds) => milliseconds === 5_000));
+  assert.equal(sleeps.at(-1), 4_850);
 });
 
 test("killed registry views fail immediately even with partial not-found output", async (t) => {
@@ -715,6 +748,43 @@ test("missing or malformed managed evidence fails before registry or publishing 
   );
 });
 
+for (const dryRun of [true, false]) {
+  test(`a stable release tag rejects a prerelease workspace before npm runs (dryRun=${dryRun})`, async (t) => {
+    const { root, snapshot } = await fixture(t);
+    const version = "1.2.3-beta.1";
+    const evidence = [
+      ["plain-addon", "1.2.3"],
+      ["@example/feature", version],
+    ];
+    for (const base of [root, snapshot]) {
+      const file = path.join(base, "packages/feature/package.json");
+      await json(file, { ...JSON.parse(await readFile(file, "utf8")), version });
+      await text(
+        path.join(base, "docs/github-release-v1.2.3.md"),
+        `<!-- prepare-release:packages ${JSON.stringify(evidence)} -->\n`,
+      );
+    }
+
+    const calls = [];
+    await assert.rejects(
+      publishRelease({
+        cwd: root,
+        version: "v1.2.3",
+        dryRun,
+        githubActions: true,
+        env: githubEnv(),
+        run: mockRunner({ root, snapshot, calls }),
+        createTagSnapshot: async () => cloneSnapshot(snapshot),
+      }),
+      /@example\/feature.*stable x\.y\.z.*1\.2\.3-beta\.1/,
+    );
+    assert.equal(
+      calls.some(({ file }) => file === "npm"),
+      false,
+    );
+  });
+}
+
 test("changed narrative, changed evidence, or omitted checkout evidence fails closed against the tagged release document", async (t) => {
   const { root: narrativeRoot, snapshot: narrativeSnapshot } = await fixture(t);
   const narrativePath = path.join(narrativeRoot, "docs/github-release-v1.2.3.md");
@@ -765,6 +835,43 @@ test("changed narrative, changed evidence, or omitted checkout evidence fails cl
     }),
     /Checkout release document does not match release tag v1\.2\.3/,
   );
+});
+
+test("a timeout downloading a fallback tarball fails verification and cleans up", async (t) => {
+  const { root, snapshot } = await fixture(t);
+  const run = mockRunner({
+    root,
+    snapshot,
+    publishedSpecs: new Set(["plain-addon@1.2.3"]),
+    registryDistOverrides: {
+      "plain-addon@1.2.3": { shasum: "other", integrity: "sha512-other" },
+    },
+  });
+  let destination;
+  await assert.rejects(
+    publishRelease({
+      cwd: root,
+      version: "v1.2.3",
+      dryRun: true,
+      run: async (file, args, options) => {
+        if (file === "npm" && args[0] === "pack" && args[1] === "plain-addon@1.2.3") {
+          destination = args[args.indexOf("--pack-destination") + 1];
+          assert.equal(options.timeout, 60_000);
+          return {
+            code: 1,
+            killed: true,
+            signal: "SIGTERM",
+            stdout: "",
+            stderr: "Command timed out",
+          };
+        }
+        return run(file, args, options);
+      },
+      createTagSnapshot: async () => cloneSnapshot(snapshot),
+    }),
+    /download published tarball for plain-addon@1\.2\.3 failed.*timed out/,
+  );
+  await assert.rejects(stat(destination), { code: "ENOENT" });
 });
 
 test("matching hashes or canonical tar payloads skip exact versions, while missing or mismatched content fails closed", async (t) => {

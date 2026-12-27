@@ -1,4 +1,5 @@
 import type { SessionEntry, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
+import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 
 import type {
   LastAssistantMessageData,
@@ -8,10 +9,13 @@ import type {
 
 const SECTION_PREVIEW_LIMIT = 96;
 
-function truncatePreview(value: string, limit = SECTION_PREVIEW_LIMIT): string {
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+export function truncateExcerpt(value: string, limit: number): string {
   const normalized = value.replace(/\s+/g, " ").trim();
   if (normalized.length <= limit) return normalized;
-  return `${normalized.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
+  const cut = graphemes.segment(normalized).containing(limit - 1);
+  return `${normalized.slice(0, cut?.index ?? 0).trimEnd()}…`;
 }
 
 function assistantMessageText(
@@ -29,14 +33,7 @@ function assistantMessageText(
   }
   return {
     kind: "assistant",
-    text: message.content
-      .filter(
-        (part): part is { type: "text"; text: string } =>
-          part.type === "text" && typeof part.text === "string",
-      )
-      .map((part) => part.text)
-      .join("\n")
-      .replace(/\r\n?/g, "\n"),
+    text: joinAssistantText(message.content, "\n").replace(/\r\n?/g, "\n"),
   };
 }
 
@@ -46,14 +43,15 @@ function buildSections(lines: string[]): LastAssistantMessageSection[] {
 
   const flushSection = (endIndex: number): void => {
     if (startIndex == null) return;
-    const sectionLines = lines.slice(startIndex, endIndex + 1);
-    const previewSource = sectionLines.find((line) => line.trim().length > 0) ?? "";
+    const startLine = startIndex + 1;
+    const endLine = endIndex + 1;
     sections.push({
       id: `section-${sections.length + 1}`,
       index: sections.length + 1,
-      startLine: startIndex + 1,
-      endLine: endIndex + 1,
-      preview: truncatePreview(previewSource),
+      startLine,
+      endLine,
+      lineRange: startLine === endLine ? `line ${startLine}` : `lines ${startLine}-${endLine}`,
+      preview: truncateExcerpt(lines[startIndex], SECTION_PREVIEW_LIMIT),
     });
     startIndex = null;
   };
@@ -74,15 +72,11 @@ function buildSections(lines: string[]): LastAssistantMessageSection[] {
 }
 
 export function findLastAssistantMessage(branch: SessionEntry[]): LastAssistantMessageLookupResult {
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const entry = branch[index];
-    if (entry.type !== "message") {
-      continue;
-    }
-    const extracted = assistantMessageText(entry);
-    if (extracted == null) {
-      continue;
-    }
+  const entry = latestAssistant(branch, (item) =>
+    item.type === "message" ? item.message : undefined,
+  );
+  const extracted = entry?.type === "message" ? assistantMessageText(entry) : null;
+  if (entry && extracted) {
     if (extracted.kind === "incomplete") {
       return {
         ok: false,
@@ -106,7 +100,7 @@ export function findLastAssistantMessage(branch: SessionEntry[]): LastAssistantM
       lines: lines.map((line, lineIndex) => ({ number: lineIndex + 1, text: line })),
       sections: buildSections(lines),
     };
-    return { ok: true, data };
+    return { ok: true, entryId: entry.id, data };
   }
 
   return {

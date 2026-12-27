@@ -330,6 +330,20 @@ test("resolveBreakEvenThreshold retains the global fallback for direct unnormali
   };
   assert.equal(resolveBreakEvenThreshold(gateConfig, "idle"), 50);
   assert.equal(resolveBreakEvenThreshold(gateConfig, "mid_loop"), 50);
+  const legacy = { mode: "on", cachedPriceRatio: 0.1, breakEvenThreshold: 50 };
+  for (const config of [
+    legacy,
+    ...[null, {}, "invalid", { idle: Infinity, mid_loop: "invalid" }].map(
+      (breakEvenThresholdByState) => ({ ...legacy, breakEvenThresholdByState }),
+    ),
+  ]) {
+    assert.equal(resolveBreakEvenThreshold(config, "idle"), 50);
+    assert.equal(resolveBreakEvenThreshold(config, "mid_loop"), 50);
+  }
+  const partial = { ...legacy, breakEvenThresholdByState: { mid_loop: 0 } };
+  assert.equal(resolveBreakEvenThreshold(partial, "idle"), 50);
+  assert.equal(resolveBreakEvenThreshold(partial, "mid_loop"), 0);
+  assert.equal(resolveBreakEvenThreshold({ ...legacy, breakEvenThreshold: 0 }, "idle"), 0);
   // With the shipped normalized defaults the states diverge by design (idle=22, mid_loop=1):
   const defaults = defaultConfig().gate;
   assert.equal(resolveBreakEvenThreshold(defaults, "idle"), defaults.breakEvenThreshold);
@@ -563,4 +577,89 @@ test("pipeline: gate result is exposed on the pipeline output for stats/debug co
   });
   assert.equal(result.gate.mode, "on");
   assert.ok(result.gate.cost.breakEvenCalls >= 0);
+});
+
+test("custom estimators use one unit for all text roles and leave the fixed image charge alone", () => {
+  const block = { type: "text", text: "abcd" };
+  const image = { type: "image", data: "encoded", mimeType: "image/jpeg" };
+  const messages = toolCallMessages({ resultText: "abcd" });
+  messages[0].content = "abcd";
+  messages[1].content.push({ type: "thinking", thinking: "abcd" });
+  messages[2].content.push(image);
+  messages.push({ role: "user", content: [block, image] });
+  assert.equal(
+    estimateTailTokens(messages, 0, () => 0),
+    2400,
+  );
+  assert.equal(
+    estimateTailTokens(messages, 0, (s) => s.length),
+    2400 + 5 * 4 + JSON.stringify({ command: "ls" }).length,
+  );
+  assert.equal(
+    dcp.estimateTokensForContent([block, image], (s) => s.length),
+    1204,
+  );
+  const decision = proposalToDecisionRecord({
+    strategyId: "s",
+    toolCallId: "call_1",
+    kind: "tool_result_content",
+    reason: "r",
+    placeholder: "x",
+  });
+  assert.equal(estimateDecisionSavings(messages, decision, () => 0).tokensRemoved, 1200);
+  assert.equal(estimateDecisionSavings(messages, decision, (s) => s.length).tokensRemoved, 1203);
+});
+
+test("result savings, snapshots and gate tail follow the same estimator, retaining default totals", () => {
+  const messages = toolCallMessages({ resultText: "x".repeat(400) });
+  messages[3].content[0].text = "a".repeat(200);
+  messages.push({ role: "user", content: "abcd" });
+  const decision = proposalToDecisionRecord({
+    strategyId: "s",
+    toolCallId: "call_1",
+    kind: "tool_result_content",
+    reason: "r",
+    placeholder: "gone",
+  });
+  const pruned = messages.slice();
+  dcp.applyPruneDecision(pruned, decision);
+  for (const [estimate, tail, saved] of [
+    [(s) => s.length, 604, 396],
+    [undefined, 151, 99],
+    [() => 0, 0, 0],
+  ]) {
+    const candidate = { decision, ...estimateDecisionSavings(messages, decision, estimate) };
+    assert.equal(candidate.tokensRemoved, saved);
+    const snapshot = dcp.computeContextSizeSnapshot(messages, pruned, estimate);
+    assert.equal(snapshot.tokensSavedThisCall, saved);
+    const gate = evaluateNetBenefitGate(
+      [candidate],
+      messages,
+      defaultConfig().gate,
+      "idle",
+      estimate,
+    );
+    assert.equal(gate.tailTokensAfterEarliestChange, tail);
+    assert.deepEqual(gate.accepted, [decision]);
+  }
+});
+
+test("a batch pays for one invalidated suffix while a per-decision estimate prices each suffix", () => {
+  const messages = [
+    { role: "user", content: "one" },
+    { role: "user", content: "two" },
+    { role: "user", content: "three" },
+  ];
+  const gate = { ...defaultConfig().gate, mode: "always-apply", cachedPriceRatio: 0.25 };
+  const candidates = [0, 1].map((position) => ({
+    position,
+    decision: { idempotencyKey: String(position) },
+    tokensRemoved: 10,
+  }));
+  const cost = (items) => evaluateNetBenefitGate(items, messages, gate, "idle", () => 100).cost;
+  const [a, b] = candidates.map((c) => cost([c]));
+  const batch = cost(candidates);
+  assert.equal(batch.penalty, a.penalty);
+  assert.ok(batch.penalty < a.penalty + b.penalty);
+  assert.equal(batch.recurringSaving, a.recurringSaving + b.recurringSaving);
 });

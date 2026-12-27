@@ -12,7 +12,51 @@ import {
 import {
   analyzeCurrentSessionUsage,
   analyzeSessionEntries,
+  normalizeUsage,
 } from "../extensions/token-report/tokens-analyzer.ts";
+
+test("each recognized usage field counts on its own, including explicit zeroes", () => {
+  const aliases = {
+    inputTokens: ["input", "inputTokens"],
+    outputTokens: ["output", "outputTokens"],
+    cacheReadTokens: [
+      "cacheRead",
+      "cacheReadTokens",
+      "cache_read_input_tokens",
+      "cacheReadInputTokens",
+    ],
+    cacheWriteTokens: [
+      "cacheWrite",
+      "cacheWriteTokens",
+      "cache_creation_input_tokens",
+      "cacheWriteInputTokens",
+    ],
+    costUsd: ["cost", "costUsd"],
+  };
+  for (const [field, names] of Object.entries(aliases)) {
+    for (const name of names) {
+      for (const value of [0, 10]) {
+        const usage = normalizeUsage({ [name]: value });
+        assert.equal(usage?.[field], value, name);
+        assert.equal(usage.totalTokens, field === "costUsd" ? 0 : value);
+      }
+    }
+  }
+  assert.equal(normalizeUsage({ totalTokens: 10, turns: 1 }), undefined);
+  assert.equal(normalizeUsage({ cacheRead: 0, cacheReadInputTokens: 10 }).cacheReadTokens, 0);
+  assert.equal(normalizeUsage({ cost: { total: 0 }, costUsd: 1 }).costUsd, 0);
+});
+
+test("alias-only assistant records contribute to coverage, cache totals and cost", () => {
+  const report = analyzeSessionEntries([
+    assistantEntry("a", null, "2026-06-15T14:00:00Z", { usage: { cacheReadInputTokens: 10 } }),
+    assistantEntry("b", "a", "2026-06-15T14:00:01Z", { usage: { cacheWriteInputTokens: 2 } }),
+    assistantEntry("c", "b", "2026-06-15T14:00:02Z", { usage: { costUsd: 0.25 } }),
+  ]);
+  assert.equal(report.primaryAssistant.usageCoverage.withUsage, 3);
+  assert.equal(report.totals.combined.totalTokens, 12);
+  assert.equal(report.totals.combined.costUsd, 0.25);
+});
 
 test("direct MCP tools count toward estimated MCP attribution when the current tool catalog identifies them", () => {
   const entries = [
@@ -32,6 +76,56 @@ test("direct MCP tools count toward estimated MCP attribution when the current t
   assert.equal(analysis.tools.mcpDirectCalls, 1);
   assert.equal(analysis.tools.byTool[0]?.source.kind, "mcp-direct");
   assert.equal(analysis.tools.bySource[0]?.source.kind, "mcp-direct");
+});
+
+test("a result without a call contributes to its source without inventing a call", () => {
+  const { tools } = analyzeSessionEntries([
+    toolResultEntry("r1", null, "2026-06-15T14:00:00Z", "read", undefined, false, "abcd"),
+  ]);
+
+  assert.equal(tools.totalCalls, 0);
+  assert.equal(tools.totalResults, 1);
+  assert.equal(tools.totalToolApproxTokens, 1);
+  assert.deepEqual(tools.bySource, [
+    { source: tools.byTool[0].source, callCount: 0, approxTokens: 1, tools: ["read"] },
+  ]);
+  assert.equal(tools.bySource[0].source.kind, "built-in");
+});
+
+test("source totals include early results and every tool sharing a source on the active branch", () => {
+  const entries = [
+    toolResultEntry("r1", null, "2026-06-15T14:00:00Z", "read", undefined, false, "abcde"),
+    assistantEntry("a1", "r1", "2026-06-15T14:00:01Z", {
+      content: [{ type: "toolCall", id: "r1-call", name: "read", arguments: {} }],
+    }),
+    toolResultEntry("r2", "a1", "2026-06-15T14:00:02Z", "bash", undefined, true, "oops"),
+    toolResultEntry("r3", "r2", "2026-06-15T14:00:03Z", "bash", undefined, false, "done"),
+    toolResultEntry("r4", "r3", "2026-06-15T14:00:04Z", "exa_search", undefined, false, "hello"),
+    toolResultEntry("sibling", "a1", "2026-06-15T14:00:05Z", "ls", undefined),
+  ];
+  const { tools } = analyzeSessionEntries(entries, { activeLeafId: "r4", toolCatalog });
+
+  // read contributes two result tokens and one argument token. Both bash results add one each.
+  assert.deepEqual(
+    tools.bySource.map(({ source, callCount, approxTokens, tools: names }) => [
+      source.kind,
+      callCount,
+      approxTokens,
+      names,
+    ]),
+    [
+      ["built-in", 1, 5, ["bash", "read"]],
+      ["mcp-direct", 0, 2, ["exa_search"]],
+    ],
+  );
+  assert.equal(tools.mcpCalls, 0);
+  assert.equal(tools.mcpApproxTokens, 2);
+  assert.equal(tools.totalErrors, 1);
+  assert.equal(tools.totalToolApproxTokens, 7);
+  assert.equal(
+    tools.bySource.reduce((sum, group) => sum + group.approxTokens, 0),
+    tools.totalToolApproxTokens,
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -1143,4 +1237,128 @@ test("native usage totals are the component sum even when all components are zer
   ];
   const analysis = analyzeSessionEntries(entries, { activeLeafId: "u2" });
   assert.equal(analysis.totals.primary.totalTokens, 10);
+});
+
+test("display separators cannot merge distinct models or usage kinds", () => {
+  const timestamp = "2026-06-15T14:00:00Z";
+  const record = (kind, note, provider, model, input) => ({
+    type: "usage",
+    id: String(input),
+    parentId: null,
+    timestamp,
+    kind,
+    note,
+    provider,
+    model,
+    usage: { input },
+  });
+  const result = analyzeSessionEntries([
+    record("x: y", undefined, "p", "m", 8),
+    record("x", "y", "p", "m", 4),
+    record("x", "y", "p", "m", 2),
+    record("x", "y", undefined, "p/m", 1),
+  ]);
+  assert.deepEqual(
+    result.primaryAssistant.models.map((m) => [m.provider, m.modelId, m.usage.totalTokens]),
+    [
+      ["p", "m", 14],
+      [undefined, "p/m", 1],
+    ],
+  );
+  assert.deepEqual(
+    result.primaryAssistant.otherUsageByKind.map((b) => [
+      b.kind,
+      b.note,
+      b.entryCount,
+      b.usage.totalTokens,
+    ]),
+    [
+      ["x: y", undefined, 1, 8],
+      ["x", "y", 2, 6],
+      ["x", "y", 1, 1],
+    ],
+  );
+  assert.equal(result.totals.combined.totalTokens, 15);
+});
+
+test("cache misses distinguish model switches with identical slash-separated labels", () => {
+  const result = analyzeSessionEntries([
+    assistantEntry("a", null, "2026-06-15T14:00:00Z", {
+      provider: "a/b",
+      model: "c",
+      usage: { cacheRead: 3000 },
+    }),
+    assistantEntry("b", "a", "2026-06-15T14:00:01Z", {
+      provider: "a",
+      model: "b/c",
+      usage: { input: 3000 },
+    }),
+  ]);
+  assert.equal(result.cacheMisses.worst[0].modelChanged, true);
+});
+
+test("native MCP names identify direct calls in logs without source metadata", async () => {
+  const { getMcpToolKind } = await import("../extensions/token-report/mcp-tools.ts");
+  const name = "mcp__test__tool";
+  const { tools } = analyzeSessionEntries([
+    assistantEntry("a", null, "2026-06-15T14:00:00Z", {
+      content: [{ type: "toolCall", id: "t", name, arguments: {} }],
+    }),
+  ]);
+  assert.equal(tools.mcpCalls, 1);
+  assert.equal(tools.bySource[0].source.kind, "mcp-direct");
+  assert.equal(getMcpToolKind(name, { sourceInfo: { source: "/projects/mcp/other" } }), undefined);
+  for (const other of ["mcp__", "my_mcp__tool", "mcpish"])
+    assert.equal(getMcpToolKind(other), undefined);
+});
+
+test("routed replies use the served model for spend and the requested route for cache continuity", () => {
+  const a = assistantEntry("a", null, "2026-07-01T11:00:00Z", {
+    model: "router",
+    usage: usageRaw({ input: 4000, cacheRead: 3000 }),
+  });
+  const b = assistantEntry("b", "a", "2026-07-01T11:01:00Z", {
+    model: "router",
+    usage: usageRaw({ input: 7000, costInput: 0.021 }),
+  });
+  a.message.responseModel = "served-a";
+  b.message.responseModel = "served-b";
+  const analysis = analyzeSessionEntries([a, b]);
+  assert.equal(analysis.cacheMisses.worst[0].modelChanged, false);
+  assert.deepEqual(
+    analysis.primaryAssistant.timeline.map((turn) => turn.modelId),
+    ["served-a", "served-b"],
+  );
+});
+
+test("primary totals equal the disjoint buckets including turns without usage", () => {
+  const a = analyzeSessionEntries([
+    assistantEntry("a", null, "t"),
+    { type: "usage", id: "u", parentId: "a", kind: "other", usage: { input: 7, costUsd: 1 } },
+    { type: "branch_summary", id: "s", parentId: "u", usage: { output: 3, costUsd: 2 } },
+  ]);
+  for (const key of ["totalTokens", "costUsd", "turns", "assistantMessages"])
+    assert.equal(
+      a.totals.primary[key],
+      ["assistantTurnUsage", "cacheWarmUsage", "summaryUsage", "otherUsage"].reduce(
+        (sum, k) => sum + a.primaryAssistant[k][key],
+        0,
+      ),
+    );
+  assert.equal(a.totals.primary.turns, 1);
+  assert.equal(a.totals.primary.totalTokens, 10);
+});
+
+test("toolName-only calls count without timestamps and unnamed calls do not fabricate latency", () => {
+  const a = assistantEntry("a", null, undefined, {
+    content: [
+      { type: "toolCall", toolName: "mcp", toolCallId: "a" },
+      { type: "toolCall", id: "missing-name" },
+    ],
+  });
+  const report = analyzeSessionEntries([a]);
+  assert.equal(report.tools.totalCalls, 1);
+  assert.equal(report.tools.mcpProxyCalls, 1);
+  assert.equal(report.primaryAssistant.timeline[0].toolCalls.mcp, 1);
+  assert.equal(report.tools.byTool[0].observedLatency, undefined);
 });

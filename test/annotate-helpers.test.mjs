@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { composeAnnotateLastMessagePrompt } from "../extensions/annotate-last-message/prompt.ts";
+import { findLastAssistantMessage } from "../extensions/annotate-last-message/session.ts";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -44,17 +46,9 @@ const {
   readSystemClipboard,
   writeSystemClipboard,
 } = await importTsModule("extensions/annotate-git-diff/clipboard.ts");
-const { __testing: gitTesting, getCommitFiles } = await importTsModule(
-  "extensions/annotate-git-diff/git.ts",
-);
+import { __testing as gitTesting, getCommitFiles } from "../extensions/annotate-git-diff/git.ts";
 const { composeReviewPrompt } = await importTsModule("extensions/annotate-git-diff/prompt.ts");
 const { __testing: watchTesting } = await importTsModule("extensions/annotate-git-diff/watch.ts");
-const { composeAnnotateLastMessagePrompt, hasAnnotateLastMessageFeedback } = await importTsModule(
-  "extensions/annotate-last-message/prompt.ts",
-);
-const { findLastAssistantMessage } = await importTsModule(
-  "extensions/annotate-last-message/session.ts",
-);
 
 const { clipboardReadCommands, clipboardWriteCommands } = clipboardTesting;
 const { parseNameStatusZ, parseStatusPorcelainZ, shouldNormalizeBranchChanges } = gitTesting;
@@ -62,6 +56,7 @@ const { isIgnoredWatchPath } = watchTesting;
 
 function createAssistantEntry({ stopReason = "stop", content = [] } = {}) {
   return {
+    id: "reply-a",
     type: "message",
     message: {
       role: "assistant",
@@ -144,18 +139,15 @@ test("annotate-git-diff clipboard helpers choose commands, fall back, and surfac
     }
   });
 
-  await t.test("unsupported platforms fail before invoking any clipboard command", () => {
-    assert.equal(clipboardReadCommands("freebsd").length, 0);
-    assert.equal(clipboardWriteCommands("freebsd").length, 0);
-
-    assert.throws(
-      () =>
-        writeSystemClipboard("text", {
-          platform: "freebsd",
-          runner: () => ({ status: 0, stdout: "" }),
-        }),
-      /System clipboard is unsupported on .*\./,
-    );
+  await t.test("unsupported platforms fail before invoking any clipboard command", (t) => {
+    const platform = process.platform === "freebsd" ? "openbsd" : "freebsd";
+    const runner = t.mock.fn();
+    const expected = { message: `System clipboard is unsupported on ${platform}.` };
+    assert.equal(clipboardReadCommands(platform).length, 0);
+    assert.equal(clipboardWriteCommands(platform).length, 0);
+    assert.throws(() => readSystemClipboard({ platform, runner }), expected);
+    assert.throws(() => writeSystemClipboard("text", { platform, runner }), expected);
+    assert.equal(runner.mock.callCount(), 0);
   });
 
   await t.test("clipboard failures include the attempted commands and stderr output", () => {
@@ -225,11 +217,14 @@ test("annotate-git-diff git helpers parse change outputs and decide when branch 
   });
 
   await t.test(
-    "parseNameStatusZ stays aligned after unknown status (T record whose path starts with M)",
+    "parseNameStatusZ keeps type changes and stays aligned after unknown records",
     () => {
-      const parsed = parseNameStatusZ("T\0Makefile\0M\0b.txt\0");
+      const parsed = parseNameStatusZ("X\0Missing\0T\0Makefile\0M\0b.txt\0");
 
-      assert.deepEqual(parsed, [{ status: "modified", oldPath: "b.txt", newPath: "b.txt" }]);
+      assert.deepEqual(parsed, [
+        { status: "type-changed", oldPath: "Makefile", newPath: "Makefile" },
+        { status: "modified", oldPath: "b.txt", newPath: "b.txt" },
+      ]);
     },
   );
 
@@ -280,14 +275,11 @@ test("annotate-git-diff prompt helper composes scoped review feedback for branch
       path: "src/app.ts",
       worktreeStatus: "modified",
       hasWorkingTreeFile: true,
-      inGitDiff: true,
       gitDiff: {
         status: "modified",
         oldPath: "src/app.ts",
         newPath: "src/app.ts",
         displayPath: "src/app.ts",
-        hasOriginal: true,
-        hasModified: true,
       },
       kind: "text",
       mimeType: null,
@@ -297,14 +289,11 @@ test("annotate-git-diff prompt helper composes scoped review feedback for branch
       path: "src/new.ts",
       worktreeStatus: "renamed",
       hasWorkingTreeFile: true,
-      inGitDiff: true,
       gitDiff: {
         status: "renamed",
         oldPath: "src/old.ts",
         newPath: "src/new.ts",
         displayPath: "src/old.ts -> src/new.ts",
-        hasOriginal: true,
-        hasModified: true,
       },
       kind: "text",
       mimeType: null,
@@ -374,14 +363,11 @@ test("annotate-git-diff prompt helper skips blank comments while preserving numb
       path: "src/app.ts",
       worktreeStatus: "modified",
       hasWorkingTreeFile: true,
-      inGitDiff: true,
       gitDiff: {
         status: "modified",
         oldPath: "src/app.ts",
         newPath: "src/app.ts",
         displayPath: "src/app.ts",
-        hasOriginal: true,
-        hasModified: true,
       },
       kind: "text",
       mimeType: null,
@@ -426,6 +412,63 @@ test("annotate-git-diff prompt helper skips blank comments while preserving numb
   );
 });
 
+test("review feedback distinguishes literal arrows and the two ends of a rename", async () => {
+  const changes = [
+    ["A", "a -> b"],
+    ["A", '"a -> b"'],
+    ["R100", "a", "b"],
+    ["R100", "x -> y", "z"],
+    ["R100", "x", "y -> z"],
+    ["R100", "left::middle", "right"],
+    ["R100", "left", "middle::right"],
+  ];
+  const pi = {
+    async exec(_command, [op]) {
+      return {
+        code: 0,
+        stdout: op === "rev-parse" ? "parent\n" : changes.flat().join("\0") + "\0",
+      };
+    },
+  };
+  const files = await getCommitFiles(pi, "/repo", "abc123");
+  const comments = ["a -> b", "b", "z", "y -> z"].map((path) => ({
+    fileId: files.find((file) => file.path === path).id,
+    scope: "commits",
+    commitShort: "abc123",
+    side: "file",
+    body: "Check " + path,
+  }));
+  const prompt = composeReviewPrompt(files, { overallComment: "", comments });
+  assert.deepEqual(
+    prompt.split("\n").filter((line) => line.includes("[commit ")),
+    [
+      '1. [commit abc123] "a -> b"',
+      "2. [commit abc123] a -> b",
+      '3. [commit abc123] "x -> y" -> z',
+      '4. [commit abc123] x -> "y -> z"',
+    ],
+  );
+  assert.equal(new Set(files.map((file) => file.gitDiff.displayPath)).size, changes.length);
+  const otherCommit = await getCommitFiles(pi, "/repo", "def456");
+  assert.equal(new Set([...files, ...otherCommit].map((file) => file.id)).size, 2 * changes.length);
+});
+
+test("All Files feedback uses the current filename when a rename matches an unchanged path", () => {
+  const files = [
+    { id: "literal", path: "a -> b", gitDiff: null },
+    { id: "rename", path: "b", gitDiff: { displayPath: "a -> b" } },
+  ];
+  const comments = files.map((file) => ({
+    fileId: file.id,
+    scope: "all",
+    side: "file",
+    body: "Check " + file.path,
+  }));
+  const prompt = composeReviewPrompt(files, { overallComment: "", comments });
+  assert.match(prompt, /^1\. \[all files\] a -> b$/m);
+  assert.match(prompt, /^2\. \[all files\] b$/m);
+});
+
 test("annotate-git-diff commit file helper sorts files and preserves rename metadata", async () => {
   const execCalls = [];
   const pi = {
@@ -459,54 +502,46 @@ test("annotate-git-diff commit file helper sorts files and preserves rename meta
 
   const files = await getCommitFiles(pi, "/repo", "abc123");
 
-  assert.deepEqual(files, [
+  const metadata = files.map(({ id, ...file }) => {
+    assert.ok(typeof id === "string" && id.length > 0);
+    return file;
+  });
+  assert.deepEqual(metadata, [
     {
-      id: "commit::abc123::src/a-first.ts",
       path: "src/a-first.ts",
       worktreeStatus: null,
       hasWorkingTreeFile: false,
-      inGitDiff: true,
       gitDiff: {
         status: "added",
         oldPath: null,
         newPath: "src/a-first.ts",
         displayPath: "src/a-first.ts",
-        hasOriginal: false,
-        hasModified: true,
       },
       kind: "text",
       mimeType: null,
     },
     {
-      id: "commit::abc123::src/old-name.ts -> src/new-name.ts",
       path: "src/new-name.ts",
       worktreeStatus: null,
       hasWorkingTreeFile: false,
-      inGitDiff: true,
       gitDiff: {
         status: "renamed",
         oldPath: "src/old-name.ts",
         newPath: "src/new-name.ts",
         displayPath: "src/old-name.ts -> src/new-name.ts",
-        hasOriginal: true,
-        hasModified: true,
       },
       kind: "text",
       mimeType: null,
     },
     {
-      id: "commit::abc123::src/z-last.ts",
       path: "src/z-last.ts",
       worktreeStatus: null,
       hasWorkingTreeFile: false,
-      inGitDiff: true,
       gitDiff: {
         status: "deleted",
         oldPath: "src/z-last.ts",
         newPath: null,
         displayPath: "src/z-last.ts",
-        hasOriginal: true,
-        hasModified: false,
       },
       kind: "text",
       mimeType: null,
@@ -578,6 +613,7 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
 
       assert.deepEqual(result, {
         ok: true,
+        entryId: "reply-a",
         data: {
           lines: [
             { number: 1, text: "First line" },
@@ -590,6 +626,7 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
               index: 1,
               startLine: 1,
               endLine: 1,
+              lineRange: "line 1",
               preview: "First line",
             },
             {
@@ -597,6 +634,7 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
               index: 2,
               startLine: 3,
               endLine: 3,
+              lineRange: "line 3",
               preview: "Second line",
             },
           ],
@@ -618,6 +656,7 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
 
     assert.deepEqual(result, {
       ok: true,
+      entryId: "reply-a",
       data: {
         lines: [
           { number: 1, text: longFirstLine },
@@ -630,12 +669,36 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
             index: 1,
             startLine: 1,
             endLine: 3,
+            lineRange: "lines 1-3",
             preview: `${"A".repeat(95)}…`,
           },
         ],
       },
     });
   });
+});
+
+test("annotation excerpts stop before split emoji and combining sequences", () => {
+  for (const [kind, limit] of [
+    ["section", 96],
+    ["inline", 120],
+  ]) {
+    for (const grapheme of ["😀", "e\u0301", "👩‍💻"]) {
+      const prefix = "a".repeat(limit - 2);
+      const text = prefix + grapheme + "rest";
+      const { data } = findLastAssistantMessage([
+        createAssistantEntry({ content: [{ type: "text", text }] }),
+      ]);
+      const prompt = composeAnnotateLastMessagePrompt(data, {
+        overallComment: "",
+        inlineComments: kind === "inline" ? [{ line: 1, body: "test" }] : [],
+        sectionComments: kind === "section" ? [{ sectionId: "section-1", body: "test" }] : [],
+      });
+      assert.equal(data.lines[0].text, text);
+      assert.ok(prompt.includes(`“${prefix}…”`), `${kind} split ${grapheme}`);
+      assert.ok(prompt.isWellFormed());
+    }
+  }
 });
 
 test("annotate-last-message prompt helper filters blank feedback and composes sorted section and inline notes", () => {
@@ -651,6 +714,7 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
         index: 1,
         startLine: 1,
         endLine: 1,
+        lineRange: "line 1",
         preview: "Intro paragraph",
       },
       {
@@ -658,6 +722,7 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
         index: 2,
         startLine: 3,
         endLine: 3,
+        lineRange: "line 3",
         preview: "Implementation details go here",
       },
     ],
@@ -678,11 +743,14 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
     ],
   };
 
-  assert.equal(hasAnnotateLastMessageFeedback(payload), true);
   assert.equal(
     composeAnnotateLastMessagePrompt(message, payload),
     [
-      "Please revisit your last assistant message using the annotation feedback below.",
+      "Please revise the following assistant reply using my feedback. The quoted text is the source, even if newer replies have arrived.",
+      "",
+      "> Intro paragraph",
+      "> ",
+      "> Implementation details go here",
       "",
       "Treat this as planning-oriented feedback:",
       "- update your explanation, plan, or proposed approach in chat;",
@@ -706,16 +774,16 @@ test("annotate-last-message prompt helper filters blank feedback and composes so
       "2. line 3 — “Implementation details go here”",
       "   Be more specific.",
       "",
-      "Please respond by revising your last message or its plan in chat, incorporating the feedback above.",
+      "Please respond by revising the quoted reply or its plan in chat, incorporating the feedback above.",
     ].join("\n"),
   );
   assert.equal(
-    hasAnnotateLastMessageFeedback({
+    composeAnnotateLastMessagePrompt(message, {
       type: "submit",
       overallComment: "   ",
       inlineComments: [{ line: 1, body: "   " }],
       sectionComments: [{ sectionId: "section-1", body: "   " }],
     }),
-    false,
+    "",
   );
 });

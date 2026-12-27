@@ -6,16 +6,136 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 export const REPO_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
 
+const RANKED_MODEL_ROLES = ["code-reviewer", "contrarian", "oracle"];
+const SDK_ROLES = [
+  "agent-workflow-audit",
+  "code-reviewer",
+  "developer",
+  "diff-summarizer",
+  "librarian",
+  "repo-scout",
+  "test-runner",
+  "triage-comments",
+  "web-scout",
+];
+
 // Keep this allowlist explicit: only these package-local copies are generated.
 export const SYNC_PAIRS = Object.freeze([
+  ...["oracle", "contrarian", "code-reviewer", "librarian"].map((role) =>
+    Object.freeze({
+      source: "shared/model-errors/model-errors.ts",
+      destination: `extensions/${role}/model-errors.ts`,
+    }),
+  ),
+  ...["openai-fast", "claude-fast"].map((role) =>
+    Object.freeze({
+      source: "shared/legacy-fast/legacy-fast.ts",
+      destination: `extensions/${role}/legacy-fast.ts`,
+    }),
+  ),
+  ...RANKED_MODEL_ROLES.map((role) =>
+    Object.freeze({
+      source: "shared/model-selection/model-ranking.ts",
+      destination: `extensions/${role}/model-ranking.ts`,
+    }),
+  ),
+  ...RANKED_MODEL_ROLES.map((role) =>
+    Object.freeze({
+      source: "shared/model-selection/model-preferences.ts",
+      destination: `extensions/${role}/model-preferences.ts`,
+    }),
+  ),
+  ...[...RANKED_MODEL_ROLES, "librarian"].map((role) =>
+    Object.freeze({
+      source: "shared/model-selection/model-scope.ts",
+      destination: `extensions/${role}/model-scope.ts`,
+    }),
+  ),
+  ...[
+    "code-reviewer",
+    "contrarian",
+    "developer",
+    "diff-summarizer",
+    "librarian",
+    "oracle",
+    "repo-scout",
+    "test-runner",
+    "web-scout",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-thinking/subagent-thinking.ts",
+      destination: `extensions/${role}/subagent-thinking.ts`,
+    }),
+  ),
+  ...["oracle", "contrarian"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-cli/subagent-cli.ts",
+      destination: `extensions/${role}/subagent-cli.ts`,
+    }),
+  ),
+  ...["oracle", "contrarian", "librarian", "triage-comments"].map((role) =>
+    Object.freeze({
+      source: "shared/expand-hint/expand-hint.ts",
+      destination: `extensions/${role}/expand-hint.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/footer/git-status.ts",
     destination: "extensions/git-footer/git-status.ts",
   }),
+  ...["notify", "fast", "brrr", "minimal-footer", "git-footer", "review"].map((role) =>
+    Object.freeze({
+      source: "shared/project-trust/project-trust.ts",
+      destination: `extensions/${role}/project-trust.ts`,
+    }),
+  ),
+  ...["notify", "fast", "brrr", "minimal-footer"].map((role) =>
+    Object.freeze({
+      source: "shared/config-layers/config-layers.ts",
+      destination: `extensions/${role}/config-layers.ts`,
+    }),
+  ),
+  ...["brrr", "notify"].map((role) =>
+    Object.freeze({
+      source: "shared/notification-eligibility/notification-eligibility.ts",
+      destination: `extensions/${role}/notification-eligibility.ts`,
+    }),
+  ),
+  ...["quiet-tools", "token-report", "developer"].map((role) =>
+    Object.freeze({
+      source: "shared/builtin-tools/builtin-tools.ts",
+      destination: `extensions/${role}/builtin-tools.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/footer/git-status.ts",
     destination: "extensions/minimal-footer/git-status.ts",
   }),
+  ...["review", "annotate-git-diff", "triage-comments"].map((role) =>
+    Object.freeze({
+      source: "shared/git-references/git-references.ts",
+      destination: `extensions/${role}/git-references.ts`,
+    }),
+  ),
+  ...[
+    "agent-workflow-audit",
+    "code-reviewer",
+    "developer",
+    "diff-summarizer",
+    "librarian",
+    "repo-scout",
+    "test-runner",
+    "triage-comments",
+    "web-scout",
+    "review",
+    "brrr",
+    "annotate-last-message",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/assistant-message/assistant-message.ts",
+      destination: `extensions/${role}/assistant-message.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/glimpse/quiet-glimpse.ts",
     destination: "extensions/annotate-git-diff/quiet-glimpse.ts",
@@ -32,6 +152,25 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/glimpse/glimpseui.d.ts",
     destination: "extensions/annotate-last-message/glimpseui.d.ts",
   }),
+  ...["annotate-git-diff", "annotate-last-message"].map((role) =>
+    Object.freeze({
+      source: "shared/window-result/window-result.ts",
+      destination: `extensions/${role}/window-result.ts`,
+    }),
+  ),
+  ...["annotate-git-diff", "annotate-last-message", "context-inspector"].map((role) =>
+    Object.freeze({
+      source: "shared/inline-script/inline-script.ts",
+      destination: `extensions/${role}/inline-script.ts`,
+    }),
+  ),
+  ...["annotate-git-diff", "context-cap", "context-inspector", "dynamic-context-pruning"].map(
+    (role) =>
+      Object.freeze({
+        source: "shared/object-guards/object-guards.ts",
+        destination: `extensions/${role}/object-guards.ts`,
+      }),
+  ),
   Object.freeze({
     source: "shared/pi-tool-paths/pi-tool-paths.ts",
     destination: "extensions/agent-workflow-audit/pi-tool-paths.ts",
@@ -72,6 +211,57 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/pi-tool-paths/pi-tool-paths.ts",
     destination: "extensions/web-scout/pi-tool-paths.ts",
   }),
+  ...[
+    "code-reviewer",
+    "developer",
+    "diff-summarizer",
+    "librarian",
+    "repo-scout",
+    "test-runner",
+    "triage-comments",
+    "web-scout",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/child-usage/child-usage.ts",
+      destination: `extensions/${role}/child-usage.ts`,
+    }),
+  ),
+  ...["oracle", "contrarian"].map((role) =>
+    Object.freeze({
+      source: "shared/cli-usage/cli-usage.ts",
+      destination: `extensions/${role}/cli-usage.ts`,
+    }),
+  ),
+  ...["token-report", "dynamic-context-pruning", "context-inspector"].map((role) =>
+    Object.freeze({
+      source: "shared/token-estimate/token-estimate.ts",
+      destination: `extensions/${role}/token-estimate.ts`,
+    }),
+  ),
+  ...["token-report", "dynamic-context-pruning"].map((role) =>
+    Object.freeze({
+      source: "shared/session-branch/session-branch.ts",
+      destination: `extensions/${role}/session-branch.ts`,
+    }),
+  ),
+  ...["context-inspector", "dynamic-context-pruning"].map((role) =>
+    Object.freeze({
+      source: "shared/session-projection/session-projection.ts",
+      destination: `extensions/${role}/session-projection.ts`,
+    }),
+  ),
+  ...["context-cap", "context-inspector"].map((role) =>
+    Object.freeze({
+      source: "shared/model-window/model-window.ts",
+      destination: `extensions/${role}/model-window.ts`,
+    }),
+  ),
+  ...["dynamic-context-pruning", "quiet-tools"].map((role) =>
+    Object.freeze({
+      source: "shared/read-range/read-range.ts",
+      destination: `extensions/${role}/read-range.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/read-only-bash/read-only-bash.ts",
     destination: "extensions/code-reviewer/read-only-bash.ts",
@@ -88,6 +278,24 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/read-only-bash/read-only-bash.ts",
     destination: "extensions/triage-comments/read-only-bash.ts",
   }),
+  ...[
+    "code-reviewer",
+    "diff-summarizer",
+    "repo-scout",
+    "triage-comments",
+    "agent-workflow-audit",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/read-only-bash/git-read-policy.ts",
+      destination: `extensions/${role}/git-read-policy.ts`,
+    }),
+  ),
+  ...["permission-gate", "minimal-footer"].map((role) =>
+    Object.freeze({
+      source: "shared/timer-limits/timer-limits.ts",
+      destination: `extensions/${role}/timer-limits.ts`,
+    }),
+  ),
   Object.freeze({
     source: "shared/is-inside/is-inside.ts",
     destination: "extensions/agent-workflow-audit/is-inside.ts",
@@ -128,6 +336,14 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/windows-report-open/windows-report-open.ts",
     destination: "extensions/token-report/windows-report-open.ts",
   }),
+  ...SDK_ROLES.flatMap((role) =>
+    ["subagent-answer", "subagent-runtime", "subagent-tool-calls"].map((helper) =>
+      Object.freeze({
+        source: `shared/${helper}/${helper}.ts`,
+        destination: `extensions/${role}/${helper}.ts`,
+      }),
+    ),
+  ),
   Object.freeze({
     source: "shared/subagent-project-trust/subagent-project-trust.ts",
     destination: "extensions/agent-workflow-audit/subagent-project-trust.ts",
@@ -163,6 +379,74 @@ export const SYNC_PAIRS = Object.freeze([
   Object.freeze({
     source: "shared/subagent-project-trust/subagent-project-trust.ts",
     destination: "extensions/web-scout/subagent-project-trust.ts",
+  }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/agent-workflow-audit/checkout-path-guard.ts",
+  }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/code-reviewer/checkout-path-guard.ts",
+  }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/diff-summarizer/checkout-path-guard.ts",
+  }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/repo-scout/checkout-path-guard.ts",
+  }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/triage-comments/checkout-path-guard.ts",
+  }),
+  Object.freeze({
+    source: "shared/checkout-path-guard/checkout-path-guard.ts",
+    destination: "extensions/web-scout/checkout-path-guard.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/agent-workflow-audit/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/code-reviewer/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/contrarian/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/developer/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/diff-summarizer/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/librarian/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/oracle/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/repo-scout/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/test-runner/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/triage-comments/subagent-mcp.ts",
+  }),
+  Object.freeze({
+    source: "shared/subagent-mcp/subagent-mcp.ts",
+    destination: "extensions/web-scout/subagent-mcp.ts",
   }),
 ]);
 

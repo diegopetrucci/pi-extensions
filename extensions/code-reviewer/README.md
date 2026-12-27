@@ -64,7 +64,7 @@ The model report is concise and includes a verdict, findings, validation notes, 
 
 - The subagent is explicitly instructed not to implement changes.
 - Runtime guards block write/edit tools, shell control operators, pipelines, redirection, path traversal outside the checkout, mutating `git`/`gh` commands, `npm`/publish commands, and other filesystem mutation.
-- Runtime guards apply to built-in tools only; configured MCP tools pass the guard, run without confirmation, and are limited only by prompt guidance.
+- The reviewer is instructed to use MCP tools only to gather evidence, skip tools with unclear side effects, and never change state, even if the task requests it. All configured MCP tools remain available without confirmation. The runtime guards enforce read-only use only for built-in tools.
 - Built-in file-inspection tools are preferred over shell commands for local files.
 
 ## Example
@@ -80,6 +80,6 @@ Use code_reviewer on this task before merging:
 
 ## Limitations
 
-- The subagent has an 8-turn and 8-minute budget.
+- The subagent has eight turns and eight minutes in total, including setup and fallback attempts.
 - The review quality depends on the local checkout matching the change being reviewed.
 - `gh`-based inspection is available only when GitHub CLI is installed and authenticated, but the tool can still review local changes without it.

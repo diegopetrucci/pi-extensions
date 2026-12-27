@@ -14,10 +14,12 @@
     "url": "git+https://github.com/diegopetrucci/pi-extensions.git"
   },
   "scripts": {
-    "ci": "npm run preflight:install-state && npm run sync:shared:check && npm run format:check && npm run typecheck && npm test",
+    "ci": "node scripts/run-ci.mjs",
     "format": "oxfmt extensions scripts shared test",
     "format:check": "oxfmt --check extensions scripts shared test",
     "preflight:install-state": "node scripts/check-install-state.mjs",
+    "pr:watch": "node scripts/watch-pr.mjs",
+    "sync:collection": "node scripts/sync-collection.mjs",
     "sync:shared": "node scripts/sync-shared.mjs",
     "sync:shared:check": "node scripts/sync-shared.mjs --check",
     "test": "node --test test/*.test.mjs",
@@ -84,9 +86,9 @@
     ]
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "^1.11.0",
-    "@earendil-works/pi-coding-agent": "^1.11.0",
-    "@earendil-works/pi-tui": "^1.11.0",
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@earendil-works/pi-tui": "^1.12.0",
     "@types/node": "^25.9.1",
     "oxfmt": "0.67.0",
     "typebox": "^1.3.6",
@@ -104,6 +106,6 @@
     "protobufjs": "^7.6.5"
   },
   "engines": {
-    "node": ">=22.19.0 <26 || >=26.15.1"
+    "node": "^24.24.0 || >=26.15.1"
   }
 }

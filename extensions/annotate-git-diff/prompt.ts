@@ -6,7 +6,9 @@ function formatScopeLabel(comment: DiffReviewComment): string {
       return "branch diff";
     case "commits":
       return comment.commitKind === "working-tree"
-        ? "working tree changes"
+        ? comment.beforeRefresh === true
+          ? "working tree changes before refresh, location may be outdated"
+          : "working tree changes"
         : comment.commitShort
           ? `commit ${comment.commitShort}`
           : "commit";
@@ -15,13 +17,9 @@ function formatScopeLabel(comment: DiffReviewComment): string {
   }
 }
 
-function getCommentFilePath(file: ReviewFile | undefined): string {
-  if (file == null) return "(unknown file)";
-  return file.gitDiff?.displayPath ?? file.path;
-}
-
 function formatLocation(comment: DiffReviewComment, file: ReviewFile | undefined): string {
-  const filePath = getCommentFilePath(file);
+  const comparison = comment.scope === "all" ? null : file?.gitDiff;
+  const filePath = comparison?.displayPath ?? file?.path ?? "(unknown file)";
   const scopePrefix = `[${formatScopeLabel(comment)}] `;
 
   if (comment.side === "file" || comment.startLine == null) {
@@ -50,6 +48,7 @@ export function composeReviewPrompt(files: ReviewFile[], payload: ReviewSubmitPa
   lines.push("");
 
   const overallComment = payload.overallComment.trim();
+  if (!overallComment && !comments.length) return "";
   if (overallComment.length > 0) {
     lines.push(overallComment);
     lines.push("");

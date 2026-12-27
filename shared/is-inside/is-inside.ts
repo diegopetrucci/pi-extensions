@@ -7,10 +7,15 @@
  */
 import * as path from "node:path";
 
+export function isFilesystemRoot(resolvedPath: string): boolean {
+  // Node parses the namespace prefix of an extended UNC path as its root.
+  const volumePath = resolvedPath.replace(/^\\\\[?.]\\UNC\\/i, "\\\\");
+  return path.parse(volumePath).root === volumePath;
+}
+
 export function isInside(parent: string, child: string): boolean {
   const parentResolved = path.resolve(parent);
   const childResolved = path.resolve(child);
-  return (
-    childResolved === parentResolved || childResolved.startsWith(`${parentResolved}${path.sep}`)
-  );
+  const prefix = parentResolved.endsWith(path.sep) ? parentResolved : parentResolved + path.sep;
+  return childResolved === parentResolved || childResolved.startsWith(prefix);
 }

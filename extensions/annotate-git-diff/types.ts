@@ -1,6 +1,6 @@
 export type ReviewScope = "branch" | "commits" | "all";
 
-export type ChangeStatus = "modified" | "added" | "deleted" | "renamed";
+export type ChangeStatus = "modified" | "added" | "deleted" | "renamed" | "type-changed";
 
 export type ReviewFileKind = "text" | "binary" | "image";
 
@@ -11,8 +11,6 @@ export interface ReviewFileComparison {
   oldPath: string | null;
   newPath: string | null;
   displayPath: string;
-  hasOriginal: boolean;
-  hasModified: boolean;
 }
 
 export interface ReviewFile {
@@ -20,8 +18,6 @@ export interface ReviewFile {
   path: string;
   worktreeStatus: ChangeStatus | null;
   hasWorkingTreeFile: boolean;
-  /** True when the file is touched by the current branch diff (merge-base/base ref vs HEAD). */
-  inGitDiff: boolean;
   /** Diff comparison to render for the file in the current scope.
    *  - branch scope: merge-base/base ref vs HEAD
    *  - commits scope: commit vs commit^ (populated when loaded via request-commit) */
@@ -61,6 +57,7 @@ export interface DiffReviewComment {
   /** Short commit identifier to render in the prompt (e.g. first 7 chars of SHA). */
   commitShort?: string | null;
   commitKind?: ReviewCommitKind | null;
+  beforeRefresh?: boolean;
   side: CommentSide;
   startLine: number | null;
   endLine: number | null;
@@ -110,6 +107,7 @@ export interface ReviewClipboardReadPayload {
 export interface ReviewClipboardWritePayload {
   type: "clipboard-write";
   text: string;
+  requestId?: string;
 }
 
 export type ReviewWindowMessage =
@@ -183,6 +181,12 @@ export interface ReviewClipboardDataMessage {
   message?: string;
 }
 
+export interface ReviewClipboardWriteResult {
+  type: "clipboard-write-result";
+  requestId: string;
+  success: boolean;
+}
+
 export interface ReviewWorkingTreeChangedMessage {
   type: "working-tree-changed";
   changedAt: number;
@@ -196,6 +200,7 @@ export type ReviewHostMessage =
   | ReviewReviewDataMessage
   | ReviewReviewDataErrorMessage
   | ReviewClipboardDataMessage
+  | ReviewClipboardWriteResult
   | ReviewWorkingTreeChangedMessage;
 
 export interface ReviewWindowData {

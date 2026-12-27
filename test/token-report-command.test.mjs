@@ -1082,3 +1082,31 @@ test("openLocalReport win32 passes & and % path verbatim to rundll32", async () 
     },
   ]);
 });
+
+test("coverage and timeline labels follow the analyzed entries across sibling branches", () => {
+  const ts = "2026-06-16T00:00:00Z";
+  const entries = [
+    userEntry("root", null, ts, "question"),
+    assistantEntry("a", "root", ts, { usage: { input: 15 } }),
+    assistantEntry("b", "root", ts),
+  ];
+  const branch = analyzeSessionEntries(entries, { activeLeafId: "a" });
+  const html = buildTokensReportHtml(branch);
+  assert.match(html, /All analyzed assistant turns had provider usage/);
+  assert.doesNotMatch(html, /All assistant turns on this session/);
+  assert.match(html, /1 elsewhere in session/);
+  assert.equal(branch.primaryAssistant.timeline[0].activeBranch, true);
+
+  const whole = analyzeSessionEntries(entries);
+  const all = buildTokensReportHtml(whole);
+  assert.equal(whole.primaryAssistant.timeline.length, 2);
+  assert.ok(whole.primaryAssistant.timeline.every((t) => t.activeBranch === undefined));
+  assert.match(all, /1 assistant turn was missing/);
+  assert.match(all, /2 across the whole session/);
+  assert.doesNotMatch(
+    all,
+    /active branch|off-branch|on analyzed branch|sibling branches are excluded|<td>active<\/td>/i,
+  );
+  const root = buildTokensReportHtml(analyzeSessionEntries(entries, { activeLeafId: null }));
+  assert.match(root, /No assistant turns were analyzed/);
+});

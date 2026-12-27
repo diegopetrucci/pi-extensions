@@ -45,10 +45,11 @@ function workspacePatterns(manifest) {
   return [];
 }
 
-async function walkDirectories(base) {
+async function walkDirectories(base, prefixes) {
   const result = [];
   for (const entry of await readdir(base, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name === "node_modules" || entry.name === ".git") continue;
+    if (prefixes && !prefixes.has(entry.name)) continue;
     const child = path.join(base, entry.name);
     result.push(child, ...(await walkDirectories(child)));
   }
@@ -67,9 +68,14 @@ function globRegex(pattern) {
 
 export async function discoverPackages(root) {
   const rootManifest = await readJson(path.join(root, "package.json"));
-  const directories = await walkDirectories(root);
+  const patterns = workspacePatterns(rootManifest);
+  // Stay within declared workspace trees when all globs have a literal first segment.
+  const prefixes = patterns.every((pattern) => /^[^*/\\]+\//.test(pattern))
+    ? new Set(patterns.map((pattern) => pattern.split("/")[0]))
+    : undefined;
+  const directories = await walkDirectories(root, prefixes);
   const matches = [];
-  for (const pattern of workspacePatterns(rootManifest)) {
+  for (const pattern of patterns) {
     const regex = globRegex(pattern);
     for (const directory of directories) {
       const relative = path.relative(root, directory).split(path.sep).join("/");
@@ -95,7 +101,29 @@ export async function discoverPackages(root) {
   return packages;
 }
 
+const STABLE_VERSION_RE = /^\d+\.\d+\.\d+$/;
+export function isReleaseVersion(value, { tag = false, stable = false } = {}) {
+  if (typeof value !== "string") return false;
+  if (tag && !value.startsWith("v")) return false;
+  const version = tag ? value.slice(1) : value;
+  if (stable) return STABLE_VERSION_RE.test(version);
+  const separator = version.indexOf("-");
+  return separator < 0
+    ? STABLE_VERSION_RE.test(version)
+    : STABLE_VERSION_RE.test(version.slice(0, separator)) &&
+        /^[0-9A-Za-z.-]+$/.test(version.slice(separator + 1));
+}
+
+export function assertStablePackageVersion(name, version) {
+  if (!isReleaseVersion(version, { stable: true })) {
+    throw new Error(
+      `Changed package ${name} needs an exact target version (stable x.y.z), got ${version}`,
+    );
+  }
+}
+
 export function releaseOrder(selected) {
+  const root = selected.find((pkg) => pkg.umbrella);
   const selectedNames = new Set(selected.map((pkg) => pkg.name));
   const outgoing = new Map(selected.map((pkg) => [pkg.name, new Set()]));
   const indegree = new Map(selected.map((pkg) => [pkg.name, 0]));
@@ -106,6 +134,10 @@ export function releaseOrder(selected) {
       ),
     );
     for (const dependency of internalDependencies) {
+      if (!pkg.umbrella && dependency === root?.name)
+        throw new Error(
+          `${pkg.name} depends on selected root ${dependency}, which must be published last`,
+        );
       outgoing.get(dependency).add(pkg.name);
       indegree.set(pkg.name, indegree.get(pkg.name) + 1);
     }
@@ -128,8 +160,7 @@ export function releaseOrder(selected) {
         indegree.set(dependent, indegree.get(dependent) - 1);
     }
   }
-  const umbrella = ordered.find((pkg) => pkg.umbrella);
-  return umbrella ? [...ordered.filter((pkg) => !pkg.umbrella), umbrella] : ordered;
+  return ordered;
 }
 
 export function isExactNotFound(result) {
@@ -145,5 +176,8 @@ export function isExactNotFound(result) {
     codes.length > 0 &&
     codes.every((code) => code === "ETARGET") &&
     /No matching version found/i.test(output);
-  return (hasOnly404Codes || hasOnlyTargetCodes) && !/\b(?!404\b)[45]\d\d\b/.test(output);
+  // npm diagnostics also include package versions, e.g. foo@1.2.500.
+  const conflictingStatus =
+    /(?:^\s*|\b(?:http(?:\/[\d.]+)?|status(?:\s*code)?|code|error|err!|get|head)["']?[\s:=]+["']?)(?!404\b)[45]\d\d\b(?!\.\d)/im;
+  return (hasOnly404Codes || hasOnlyTargetCodes) && !conflictingStatus.test(output);
 }

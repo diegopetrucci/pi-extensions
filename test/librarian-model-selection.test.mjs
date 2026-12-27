@@ -23,3 +23,23 @@ test("librarian model preference parsing treats auto/current as auto while keepi
     thinkingLevel: "low",
   });
 });
+
+test("Librarian ranks preferred families once and preserves provider exclusions and ties", async () => {
+  const { buildLibrarianCandidates } = await loadLibrarianTestUtils();
+  const ids = async (available) =>
+    (
+      await buildLibrarianCandidates(createModelSelectionContext({ available }), undefined, "low")
+    ).map((candidate) => candidate.model.id);
+  const heavyProvider = { provider: "example-pro", id: "gpt-5-mini" };
+  const a = { provider: "a", id: "gemini-flash" };
+  const b = { provider: "b", id: "gemini-flash-lite" };
+  assert.deepEqual(await ids([a, heavyProvider, b, { provider: "c", id: "gpt-5.5-nano" }]), [
+    "gpt-5.5-nano",
+    a.id,
+    b.id,
+  ]);
+  assert.deepEqual(await ids([{ provider: "plain", id: "standard" }, heavyProvider]), [
+    heavyProvider.id,
+    "standard",
+  ]);
+});

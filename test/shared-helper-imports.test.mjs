@@ -48,6 +48,13 @@ test("local functions and arrows cannot replace or shadow shared helpers", () =>
 for (const [helper, modulePath] of [
   ["isInside", "./is-inside.ts"],
   ["resolveSubagentProjectTrusted", "./subagent-project-trust.ts"],
+  ["assertToolPathInsideCwd", "./checkout-path-guard.ts"],
+  ["getUnsafePathPatternReason", "./checkout-path-guard.ts"],
+  ["resolveRunCwd", "./pi-tool-paths.ts"],
+  ["isMcpCompatibleVersion", "./subagent-mcp.ts"],
+  ["createMcpSubagentFactories", "./subagent-mcp.ts"],
+  ["isSubagentMcpTool", "./subagent-mcp.ts"],
+  ["SUBAGENT_MCP_TOOLS", "./subagent-mcp.ts"],
 ]) {
   const header = `import { ${helper} } from "${modulePath}";`;
 

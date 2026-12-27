@@ -1,36 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 
-import ts from "typescript";
-import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
+import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
 
-let tempDir;
-let runtime;
-
-async function loadRuntime() {
-  if (runtime) return runtime;
-  const sourcePath = path.resolve("extensions/test-runner/index.ts");
-  const source = await readFile(sourcePath, "utf8");
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-  }).outputText;
-  tempDir = await mkdtemp(path.join(path.resolve("test"), ".tmp-test-runner-"));
-  const compiledPath = path.join(tempDir, "index.mjs");
-  await writeFile(compiledPath, compiled, "utf8");
-  await copyExtensionSiblingRuntimeFiles(sourcePath, tempDir);
-  runtime = await import(pathToFileURL(compiledPath).href);
-  return runtime;
-}
-
-test.after(async () => {
-  if (tempDir) await rm(tempDir, { recursive: true, force: true });
-});
+const loadRuntime = extensionRuntimeLoader("test-runner");
 
 function createGuardHandlers(factory) {
   const handlers = new Map();
@@ -55,6 +28,10 @@ test("registers test_runner with steps/context/cwd params", async () => {
   assert.deepEqual(Object.keys(tools[0].parameters.properties), ["steps", "context", "cwd"]);
   assert.deepEqual(tools[0].parameters.required, ["steps"]);
   assert.equal(tools[0].parameters.properties.steps.type, "array");
+  const guidance = tools[0].promptGuidelines.join("\n");
+  assert.match(guidance, /Include an install such as npm ci only if explicitly assigned/);
+  assert.match(guidance, /Never add an install to fix or retry a failed step/);
+  assert.match(guidance, /stop at the first failure/);
 });
 
 test("rejects empty or non-string steps before running anything", async () => {
@@ -62,7 +39,7 @@ test("rejects empty or non-string steps before running anything", async () => {
   const tools = [];
   mod.default({ on() {}, registerTool: (tool) => tools.push(tool) });
   const execute = tools[0].execute;
-  for (const steps of [[], ["npm test", " "], undefined, [1]]) {
+  for (const steps of [[], ["npm test", " "], undefined, [1], ["true", 1], "npm test"]) {
     await assert.rejects(
       execute("id", { steps }, undefined, undefined, { cwd: process.cwd() }),
       /non-empty array of non-empty strings/,
@@ -85,6 +62,10 @@ test("exposes only bash plus MCP tools; bash is unrestricted with a default time
     assert.equal((await call(name, { path: "a" })).block, true, `${name} should be blocked`);
   }
   assert.equal(await call("mcp__server__tool"), undefined);
+
+  const install = { command: "npm ci" };
+  assert.equal(await call("bash", install), undefined);
+  assert.equal(install.command, "npm ci");
 
   const bash = { command: "npm ci && npm test | tee out.txt" };
   assert.equal(await call("bash", bash), undefined);
@@ -110,7 +91,7 @@ test("prompts include exact steps in order and TLH rules without supervisor word
     maxRunSeconds: 3600,
   });
   for (const needle of [
-    "Never edit files, install dependencies, fix failures",
+    "Never edit files, fix failures",
     "Stop after the first failed step",
     "PASS or FAIL",
     "overall result",
@@ -125,16 +106,7 @@ test("prompts include exact steps in order and TLH rules without supervisor word
 
   const steps = ["npm ci", "npm run typecheck && echo 'a  b'", "node --test test/x.test.mjs"];
   const user = buildUserPrompt({ steps, context: "ctx here" }, "/repo");
-  const positions = steps.map((step, i) => user.indexOf(`${i + 1}. ${step}`));
-  assert.ok(
-    positions.every((p) => p >= 0),
-    "all steps present verbatim and numbered",
-  );
-  assert.deepEqual(
-    [...positions].sort((a, b) => a - b),
-    positions,
-  );
-  assert.match(user, /ctx here/);
+  assert.deepEqual(JSON.parse(user), { steps, context: "ctx here", cwd: "/repo" });
 });
 
 test("thinking defaults to low and is clamped to model capabilities", async () => {

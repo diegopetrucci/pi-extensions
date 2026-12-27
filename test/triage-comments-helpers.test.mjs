@@ -210,7 +210,13 @@ test("triage-comments inline filter renumbers displayed comments without a pre-f
   assert.equal(filtered.comments.length, 1);
   assert.equal(filtered.comments[0].id, "kept");
   assert.equal(filtered.comments[0].displayNumber, 1);
-  assert.equal(filtered.comments[0].metadata.displayNumber, 1);
+  assert.equal(
+    (await loadTriageTestUtils()).buildCommandPayload(filtered.comments, {
+      source: "pr",
+      totalDisplayed: filtered.comments.length,
+    }).comments[0].metadata.displayNumber,
+    1,
+  );
   assert.equal(filtered.comments[0].metadata.preFilterDisplayNumber, undefined);
   assert.equal(filtered.comments[0].metadata.source, "pull_request_review_comment");
 });

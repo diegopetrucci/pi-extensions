@@ -1,15 +1,22 @@
+import { isObjectLike } from "./object-guards.ts";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { scriptJson } from "./inline-script.ts";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { windowsReportOpenCommand } from "./windows-report-open.ts";
+import { reportOpenCommands } from "./windows-report-open.ts";
 import {
   CONFIG_DIR_NAME,
   type ExtensionAPI,
   type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
+import { normalizeSessionProjection } from "./session-projection.ts";
+import { isVirtualModel, isKnownContextWindow as isKnownPositiveNumber } from "./model-window.ts";
 
-const IMAGE_TOKEN_ESTIMATE = 1200;
+import {
+  IMAGE_TOKEN_ESTIMATE,
+  estimateTokensForText as estimateTextTokens,
+} from "./token-estimate.ts";
 const DETAIL_TEXT_LIMIT = 16_000;
 const PREVIEW_TEXT_LIMIT = 700;
 const COMPACTION_SUMMARY_PREFIX =
@@ -357,11 +364,6 @@ function formatTokens(tokens: number | null | undefined): string {
   return `${(rounded / 1_000_000).toFixed(1)}M`;
 }
 
-function estimateTextTokens(text: string): number {
-  if (!text) return 0;
-  return Math.max(1, Math.ceil(text.length / 4));
-}
-
 function makeDetail(text: string, redact: boolean): string {
   if (redact) return text ? `[redacted ${text.length.toLocaleString()} characters]` : "";
   if (text.length <= DETAIL_TEXT_LIMIT) return text;
@@ -385,20 +387,10 @@ function safeJson(value: unknown): string {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function isKnownPositiveNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
-}
+const isRecord = isObjectLike;
 
 function isKnownNonNegativeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function isVirtualModel(model: unknown): boolean {
-  return isRecord(model) && model.api === "pi-virtual";
 }
 
 function getContentBlocks(content: unknown): MinimalContentBlock[] {
@@ -525,7 +517,9 @@ function addImageSegment(
     toolName?: string;
     toolCallId?: string;
     excluded?: boolean;
+    displayOnly?: boolean;
     turn?: number;
+    note?: string;
     mimeType?: string;
   },
 ): void {
@@ -541,9 +535,15 @@ function addImageSegment(
     toolName: base.toolName,
     toolCallId: base.toolCallId,
     excluded: base.excluded,
-    note: base.mimeType
-      ? `Image block (${base.mimeType}); token count is a conservative estimate.`
-      : "Image block; token count is a conservative estimate.",
+    displayOnly: base.displayOnly,
+    note: [
+      base.mimeType
+        ? `Image block (${base.mimeType}); token count is a conservative estimate.`
+        : "Image block; token count is a conservative estimate.",
+      base.note,
+    ]
+      .filter(Boolean)
+      .join(" "),
     text: base.mimeType ? `[image: ${base.mimeType}]` : "[image]",
   });
 }
@@ -636,7 +636,7 @@ function analyzeToolResult(
   const entryId = entry?.id;
   const toolName = message.toolName ?? "tool";
   const blocks = getContentBlocks(message.content);
-  const nestedNote = nestedCallsNote(message);
+  let nestedNote = nestedCallsNote(message);
   for (const block of blocks) {
     if (block.type === "text" && typeof block.text === "string") {
       const noteParts: string[] = [];
@@ -648,7 +648,10 @@ function analyzeToolResult(
         if (typeof message.details.fullOutputError === "string")
           noteParts.push(`Full output not saved: ${message.details.fullOutputError}`);
       }
-      if (nestedNote) noteParts.push(nestedNote);
+      if (nestedNote && block.text) {
+        noteParts.push(nestedNote);
+        nestedNote = undefined;
+      }
       addTextSegment(state, "toolResults", `Tool result: ${toolName}`, block.text, {
         source: "tool-result",
         role: "toolResult",
@@ -667,7 +670,9 @@ function analyzeToolResult(
         toolName,
         toolCallId: message.toolCallId,
         mimeType: block.mimeType ?? block.source?.mediaType,
+        note: nestedNote,
       });
+      nestedNote = undefined;
     }
   }
 }
@@ -745,6 +750,7 @@ function analyzeCustomMessage(
         {
           source: "custom-message",
           role: "custom",
+          displayOnly: message.display === false,
           entryId: entry?.id,
           timestamp,
           mimeType: block.mimeType ?? block.source?.mediaType,
@@ -863,20 +869,6 @@ function collectCurrentContextEntries(branchEntries: MinimalEntry[]): MinimalEnt
   return result;
 }
 
-function isProjectionSourceEntry(value: unknown): value is MinimalEntry {
-  return (
-    isRecord(value) &&
-    typeof value.type === "string" &&
-    value.type.length > 0 &&
-    typeof value.id === "string" &&
-    value.id.length > 0
-  );
-}
-
-function isProjectionMessage(value: unknown): value is MinimalMessage {
-  return isRecord(value) && typeof value.role === "string" && value.role.length > 0;
-}
-
 function resolveSessionProjection(
   ctx: ExtensionCommandContext,
 ): MinimalSessionProjection | undefined {
@@ -887,32 +879,7 @@ function resolveSessionProjection(
   if (typeof buildProjection !== "function") return undefined;
 
   const projection = safeCall(() => buildProjection.call(sessionManager));
-  if (!isRecord(projection) || !Array.isArray(projection.entries)) return undefined;
-
-  const entries: MinimalProjectionEntry[] = [];
-  for (const candidate of projection.entries) {
-    if (
-      !isRecord(candidate) ||
-      !isProjectionSourceEntry(candidate.sourceEntry) ||
-      !Array.isArray(candidate.messages)
-    )
-      return undefined;
-    if (!candidate.messages.every(isProjectionMessage)) return undefined;
-    entries.push({
-      sourceEntry: candidate.sourceEntry,
-      messages: candidate.messages,
-    });
-  }
-  // `entries` is the provenance-bearing canonical projection. Keep validating
-  // the optional flattened field for compatibility, but derive the list used by
-  // the report from entries so a stale/invented flattened list cannot reintroduce
-  // omitted history or nested metadata as transcript messages.
-  if (
-    "messages" in projection &&
-    (!Array.isArray(projection.messages) || !projection.messages.every(isProjectionMessage))
-  )
-    return undefined;
-  return { entries };
+  return normalizeSessionProjection(projection) as MinimalSessionProjection | undefined;
 }
 
 function resolveCurrentContextEntries(
@@ -1059,7 +1026,7 @@ function finalizeDataset(
     authoritativeTokens != null && visibleRawTokens > authoritativeTokens && visibleRawTokens > 0
       ? authoritativeTokens / visibleRawTokens
       : 1;
-  const displayTotal = authoritativeTokens ?? visibleRawTokens;
+  const displayTotal = Math.round(authoritativeTokens ?? visibleRawTokens);
 
   const byCategory = new Map<CategoryId, { tokens: number; segments: number }>();
   for (const segment of visibleSegments) {
@@ -1069,15 +1036,14 @@ function finalizeDataset(
     byCategory.set(segment.category, current);
   }
   if (providerDeltaTokens > 0) {
-    byCategory.set("providerDelta", { tokens: providerDeltaTokens, segments: 1 });
+    byCategory.set("providerDelta", { tokens: providerDeltaTokens, segments: 0 });
   }
 
   const categories = (Object.keys(CATEGORY_META) as CategoryId[])
     .map((categoryId) => {
       const current = byCategory.get(categoryId) ?? { tokens: 0, segments: 0 };
       const rawTokens = current.tokens;
-      const displayTokens =
-        categoryId === "providerDelta" ? rawTokens : Math.round(rawTokens * reconciliationScale);
+      const displayTokens = Math.floor(rawTokens * reconciliationScale);
       const meta = CATEGORY_META[categoryId];
       return {
         id: categoryId,
@@ -1086,18 +1052,29 @@ function finalizeDataset(
         description: meta.description,
         tokens: Math.round(rawTokens),
         displayTokens,
-        percent: displayTotal > 0 ? (displayTokens / displayTotal) * 100 : 0,
+        percent: 0,
         segments: current.segments,
       };
     })
-    .filter((stat) => stat.tokens > 0 || stat.displayTokens > 0)
-    .sort((a, b) => b.displayTokens - a.displayTokens);
+    .filter((stat) => stat.tokens > 0);
+
+  // Split leftover tokens by largest fractional remainder, with category order breaking ties.
+  const remaining = displayTotal - categories.reduce((sum, c) => sum + c.displayTokens, 0);
+  if (remaining > 0) {
+    const fraction = (c: CategoryStat) => c.tokens * reconciliationScale - c.displayTokens;
+    const ranked = [...categories].sort((a, b) => fraction(b) - fraction(a));
+    for (const category of ranked.slice(0, remaining)) category.displayTokens++;
+  }
+  for (const category of categories) {
+    category.percent = displayTotal > 0 ? (category.displayTokens / displayTotal) * 100 : 0;
+  }
+  categories.sort((a, b) => b.displayTokens - a.displayTokens);
 
   return {
     id,
     segments,
     stats: {
-      tokens: Math.round(displayTotal),
+      tokens: displayTotal,
       excludedTokens: Math.round(excludedTokens),
       providerDeltaTokens,
       estimatorOverageTokens,
@@ -1291,9 +1268,7 @@ function buildOpenReportCommand(
   url: string,
   env: NodeJS.ProcessEnv = process.env,
 ): { command: string; args: string[]; cwd?: string } {
-  if (platform === "darwin") return { command: "open", args: [url] };
-  if (platform === "win32") return windowsReportOpenCommand(url, env);
-  return { command: "xdg-open", args: [url] };
+  return reportOpenCommands(url, platform, env, "none")[0];
 }
 
 async function openReport(
@@ -1332,15 +1307,6 @@ function notify(
 
 function writeReport(data: ReportData, filePath: string): void {
   writeFileSync(filePath, buildHtml(data), { encoding: "utf8", mode: 0o600 });
-}
-
-function scriptJson(data: ReportData): string {
-  return JSON.stringify(data)
-    .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
 }
 
 function buildHtml(data: ReportData): string {
@@ -1554,6 +1520,7 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		dataset: data.options.defaultDataset || 'current',
 		category: '',
 		search: '',
+		exact: null,
 		sort: 'tokens',
 	};
 	const $ = (id) => document.getElementById(id);
@@ -1578,9 +1545,30 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		return node;
 	};
 	const dataset = () => data.datasets[state.dataset];
-	function setDataset(id) { state.dataset = id; render(); }
-	function setCategory(id) { state.category = id; $('category-filter').value = id; renderSegments(); }
-	function setSearch(text) { state.search = text; $('search').value = text; renderSegments(); }
+	function setDataset(id) {
+		if (id !== state.dataset && state.exact) {
+			state.exact = null;
+			state.search = $('search').value = '';
+		}
+		state.dataset = id;
+		render();
+	}
+	function setCategory(id) {
+		state.category = id;
+		$('category-filter').value = id;
+		for (const item of $('legend').children) {
+			if (!item.value) continue;
+			const active = item.value === id;
+			item.className = active ? 'legend-item active' : 'legend-item';
+			item.setAttribute('aria-pressed', String(active));
+		}
+		renderSegments();
+	}
+	function filterBy(field, key) {
+		state.exact = { field, key };
+		state.search = $('search').value = field === 'turn' ? 'turn:' + key : key;
+		renderSegments();
+	}
 	function meta(category) { return data.categoryMeta[category] || data.categoryMeta.providerDelta; }
 	function renderCards(ds) {
 		const cards = $('cards'); cards.replaceChildren();
@@ -1592,7 +1580,7 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 			? (routedModel ? 'virtual selection → latest routed physical response' : 'virtual selection; routed physical model unavailable')
 			: (data.model.thinkingLevel ? 'thinking: ' + data.model.thinkingLevel : '');
 		const cardData = [
-			['Context used', usage.tokens == null ? fmt(ds.stats.tokens) : fmt(usage.tokens), usage.percent == null ? 'Footer percent is currently unknown.' : pct(usage.percent) + ' of ' + fmt(usage.contextWindow) + ' tokens'],
+			['Context used', fmt(usage.tokens ?? data.datasets.current.stats.tokens), usage.tokens == null ? 'Estimated from the current context.' : usage.percent == null ? 'Footer percent is currently unknown.' : pct(usage.percent) + ' of ' + fmt(usage.contextWindow) + ' tokens'],
 			['Dataset total', fmt(ds.stats.tokens), ds.id === 'current' ? 'Reconciled to pi footer when available.' : 'Full branch is shown as raw local estimates.'],
 			['Biggest bucket', ds.stats.categories[0]?.label || '—', ds.stats.categories[0] ? fmt(ds.stats.categories[0].displayTokens) + ' tokens' : 'No context-bearing entries found.'],
 			['Model', model, modelHint],
@@ -1605,9 +1593,8 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 			]));
 		}
 	}
-	function renderDonut(ds) {
+	function renderDonut(ds, total) {
 		const cats = ds.stats.categories.filter(c => c.displayTokens > 0);
-		const total = cats.reduce((sum, c) => sum + c.displayTokens, 0) || 1;
 		let cursor = 0;
 		const stops = cats.map((c) => {
 			const start = cursor;
@@ -1620,16 +1607,16 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		$('donut-caption').textContent = ds.id === 'current' ? 'current context' : 'estimated tokens';
 		const legend = $('legend'); legend.replaceChildren();
 		for (const c of cats) {
-			legend.append(el('button', { class: 'legend-item' + (state.category === c.id ? ' active' : ''), onclick: () => setCategory(c.id) }, [
+			const action = c.segments ? { value: c.id, onclick: () => setCategory(c.id) } : {};
+			legend.append(el(c.segments ? 'button' : 'div', { class: 'legend-item', ...action }, [
 				el('span', { class: 'swatch', style: 'background:' + c.color + '; color:' + c.color }),
 				el('span', {}, [el('span', { class: 'legend-label', text: c.label }), el('span', { class: 'legend-desc', text: c.description })]),
 				el('span', { class: 'legend-value', text: fmt(c.displayTokens) + ' · ' + pct(c.percent) }),
 			]));
 		}
 	}
-	function renderStack(ds) {
+	function renderStack(ds, total) {
 		const stack = $('stack'); stack.replaceChildren();
-		const total = ds.stats.categories.reduce((sum, c) => sum + c.displayTokens, 0) || 1;
 		for (const c of ds.stats.categories.filter(c => c.displayTokens > 0)) {
 			const span = el('span', { title: c.label + ': ' + fmt(c.displayTokens), style: 'width:' + Math.max(0.4, (c.displayTokens / total) * 100) + '%; background:' + c.color });
 			stack.append(span);
@@ -1638,13 +1625,13 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		for (const note of data.notes) notes.append(el('div', { class: 'note', text: note }));
 		if (ds.stats.excludedTokens > 0) notes.append(el('div', { class: 'note', text: fmt(ds.stats.excludedTokens) + ' estimated tokens are session-only/excluded entries and are not counted in the visible chart.' }));
 	}
-	function renderAggregate(containerId, stats, searchPrefix) {
+	function renderAggregate(containerId, stats, field) {
 		const box = $(containerId); box.replaceChildren();
 		if (!stats.length) { box.append(el('div', { class: 'empty', text: 'No data in this dataset.' })); return; }
 		for (const item of stats) {
 			box.append(el('div', { class: 'list-item' }, [
 				el('div', {}, [el('strong', { text: item.label }), el('div', { class: 'kicker', text: item.segments + ' segment(s) · ' + pct(item.percent) })]),
-				el('div', {}, [el('div', { class: 'token', text: fmt(item.tokens) }), el('button', { text: 'filter', onclick: () => setSearch(searchPrefix ? searchPrefix + item.key : item.key) })]),
+				el('div', {}, [el('div', { class: 'token', text: fmt(item.tokens) }), el('button', { text: 'filter', onclick: () => filterBy(field, item.key) })]),
 			]));
 		}
 	}
@@ -1655,7 +1642,7 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 			const m = meta(segment.category);
 			box.append(el('div', { class: 'list-item' }, [
 				el('div', {}, [el('strong', { text: segment.label }), el('div', { class: 'kicker', text: m.label + ' · ' + (segment.preview || 'No preview') })]),
-				el('div', {}, [el('div', { class: 'token', text: fmt(segment.tokens) }), el('button', { text: 'filter', onclick: () => setSearch(segment.id) })]),
+				el('div', {}, [el('div', { class: 'token', text: fmt(segment.tokens) }), el('button', { text: 'filter', onclick: () => filterBy('id', segment.id) })]),
 			]));
 		}
 	}
@@ -1663,12 +1650,17 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		const select = $('category-filter');
 		const selected = select.value;
 		select.replaceChildren(el('option', { value: '', text: 'All categories' }));
-		for (const c of ds.stats.categories) select.append(el('option', { value: c.id, text: c.label }));
-		select.value = selected && ds.stats.categories.some(c => c.id === selected) ? selected : '';
+		const available = ds.stats.categories.filter(c => c.segments > 0);
+		for (const c of available) select.append(el('option', { value: c.id, text: c.label }));
+		select.value = selected && available.some(c => c.id === selected) ? selected : '';
 		state.category = select.value;
 	}
 	function segmentMatches(segment) {
 		if (state.category && segment.category !== state.category) return false;
+		if (state.exact) {
+			const { field, key } = state.exact;
+			return !segment.excluded && segment[field] != null && String(segment[field]) === key;
+		}
 		const q = state.search.trim().toLowerCase();
 		if (!q) return true;
 		return [segment.id, 'turn:' + segment.turn, segment.label, segment.source, segment.role, segment.toolName, segment.path, segment.command, segment.preview, segment.detail, segment.note, segment.entryId]
@@ -1716,21 +1708,22 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		$('dataset-current').classList.toggle('active', state.dataset === 'current');
 		$('dataset-full').classList.toggle('active', state.dataset === 'full');
 		renderCards(ds);
-		renderDonut(ds);
-		renderStack(ds);
-		renderAggregate('top-tools', ds.stats.topTools, '');
-		renderAggregate('top-paths', ds.stats.topPaths, '');
-		renderAggregate('top-turns', ds.stats.topTurns, 'turn:');
+		const chartTotal = ds.stats.categories.reduce((sum,c) => sum + Math.max(0,c.displayTokens), 0) || 1;
+		renderDonut(ds, chartTotal);
+		renderStack(ds, chartTotal);
+		renderAggregate('top-tools', ds.stats.topTools, 'toolName');
+		renderAggregate('top-paths', ds.stats.topPaths, 'path');
+		renderAggregate('top-turns', ds.stats.topTurns, 'turn');
 		renderTopSegments(ds);
 		renderFilters(ds);
-		renderSegments();
+		setCategory(state.category);
 	}
 	$('dataset-current').addEventListener('click', () => setDataset('current'));
 	$('dataset-full').addEventListener('click', () => setDataset('full'));
-	$('search').addEventListener('input', (event) => { state.search = event.target.value; renderSegments(); });
-	$('category-filter').addEventListener('change', (event) => { state.category = event.target.value; renderSegments(); });
+	$('search').addEventListener('input', (event) => { state.exact = null; state.search = event.target.value; renderSegments(); });
+	$('category-filter').addEventListener('change', (event) => setCategory(event.target.value));
 	$('sort').addEventListener('change', (event) => { state.sort = event.target.value; renderSegments(); });
-	$('clear-filter').addEventListener('click', () => { state.category = ''; state.search = ''; $('search').value = ''; $('category-filter').value = ''; renderSegments(); });
+	$('clear-filter').addEventListener('click', () => { state.exact = null; state.search = ''; $('search').value = ''; setCategory(''); });
 	render();
 })();
 </script>
@@ -1739,6 +1732,7 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 }
 
 export const __testing = {
+  buildHtml,
   analyzeEntries,
   buildOpenReportCommand,
   buildReportData,

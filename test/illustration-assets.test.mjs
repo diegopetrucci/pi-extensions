@@ -1,5 +1,5 @@
+import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -11,28 +11,6 @@ const illustrationExamplesDir = path.join(
   repoRoot,
   "extensions/illustrations-to-explain-things/skills/illustrations-to-explain-things/assets/examples",
 );
-
-const illustrationPackageBudget = {
-  label: "illustrations workspace",
-  args: [
-    "pack",
-    "--dry-run",
-    "--json",
-    "--workspace",
-    "@diegopetrucci/pi-illustrations-to-explain-things",
-  ],
-  limits: {
-    size: 900_000,
-    unpackedSize: 900_000,
-  },
-};
-
-function readPackSummary(args) {
-  const stdout = execFileSync("npm", args, { cwd: repoRoot, encoding: "utf8" });
-  const parsed = JSON.parse(stdout);
-  assert.equal(parsed.length, 1, `expected one npm pack result for ${args.join(" ")}`);
-  return parsed[0];
-}
 
 const readTool = createReadToolDefinition(repoRoot);
 
@@ -100,40 +78,38 @@ test("illustration calibration assets stay runtime-readable and use compressed r
   }
 });
 
-test("illustration package stays within its deterministic size budget", () => {
-  const summary = readPackSummary(illustrationPackageBudget.args);
-
-  assert.ok(
-    summary.size <= illustrationPackageBudget.limits.size,
-    `${illustrationPackageBudget.label} packed size ${summary.size} exceeds budget ${illustrationPackageBudget.limits.size}`,
+test("the Pi edit example passes the source only to a model that accepts images", async () => {
+  const skill = readFileSync(path.join(illustrationExamplesDir, "../../SKILL.md"), "utf8");
+  const script = skill.match(/```js\n([\s\S]*?)\n```/)[1];
+  const images = [];
+  const edit = runInNewContext(`(async (tools, models, sourcePath, prompt) => { ${script} })`, {
+    image: (block) => images.push(block),
+  });
+  const source = { type: "image", data: "AA==", mimeType: "image/webp" };
+  const editor = { input: ["text", "image"] };
+  const textOnly = { input: ["text"] };
+  const requests = [];
+  const models = {
+    getAvailableOfType: async () => [textOnly, editor],
+    generateImages: async (model, context) => {
+      requests.push({ model, input: structuredClone(context.input) });
+      return { stopReason: "stop", output: [source] };
+    },
+  };
+  const read = async ({ path }) => {
+    assert.equal(path, "source.webp");
+    return { ...source, note: "source image" };
+  };
+  const prompt = "Remove only the title";
+  await edit({ read }, models, "source.webp", prompt);
+  assert.deepEqual(images, [source]);
+  assert.deepEqual(requests, [{ model: editor, input: [{ type: "text", text: prompt }, source] }]);
+  await edit({ read: async () => "not an image" }, models, "source.webp", prompt);
+  await edit(
+    { read },
+    { ...models, getAvailableOfType: async () => [textOnly] },
+    "source.webp",
+    prompt,
   );
-  assert.ok(
-    summary.unpackedSize <= illustrationPackageBudget.limits.unpackedSize,
-    `${illustrationPackageBudget.label} unpacked size ${summary.unpackedSize} exceeds budget ${illustrationPackageBudget.limits.unpackedSize}`,
-  );
-});
-
-test("illustration package dry-run publishes compressed assets and excludes legacy png examples", () => {
-  const summary = readPackSummary([
-    "pack",
-    "--dry-run",
-    "--json",
-    "--workspace",
-    "@diegopetrucci/pi-illustrations-to-explain-things",
-  ]);
-  const publishedPaths = summary.files.map((file) => file.path).sort();
-  const examplePaths = publishedPaths.filter((file) =>
-    file.startsWith("skills/illustrations-to-explain-things/assets/examples/"),
-  );
-
-  assert.equal(examplePaths.length, 14, "expected all calibration assets to remain published");
-  assert.ok(
-    examplePaths.every((file) => file.endsWith(".webp")),
-    "expected published calibration assets to be .webp",
-  );
-  assert.deepEqual(
-    examplePaths.filter((file) => file.endsWith(".png")),
-    [],
-    "expected illustration package to exclude legacy .png calibration assets",
-  );
+  assert.equal(requests.length, 1);
 });

@@ -8,6 +8,7 @@ export interface LastAssistantMessageSection {
   index: number;
   startLine: number;
   endLine: number;
+  lineRange: string;
   preview: string;
 }
 
@@ -17,7 +18,7 @@ export interface LastAssistantMessageData {
 }
 
 export type LastAssistantMessageLookupResult =
-  | { ok: true; data: LastAssistantMessageData }
+  | { ok: true; entryId: string; data: LastAssistantMessageData }
   | { ok: false; code: "missing" | "incomplete" | "empty"; message: string };
 
 export interface AnnotateLastMessageInlineComment {

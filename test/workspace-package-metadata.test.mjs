@@ -17,8 +17,10 @@ function toPosix(filePath) {
   return filePath.split(path.sep).join("/");
 }
 
-const expectedNodeEngine = ">=22.19.0 <26 || >=26.15.1";
-const expectedCiNodeVersions = ["22.19.0", "24", "26.15.1"];
+const minimumNode24 = "24.24.0";
+const minimumNode26 = "26.15.1";
+const expectedNodeEngine = `^${minimumNode24} || >=${minimumNode26}`;
+const expectedCiNodeVersions = [minimumNode24, minimumNode26];
 const documentedNonExecutableWorkspacePackages = new Set(["illustrations-to-explain-things"]);
 // Packages skipped by the executable-entry import. Must stay exactly the non-executable workspace set.
 const executableEntryImportExclusions = documentedNonExecutableWorkspacePackages;
@@ -119,7 +121,13 @@ test("workspace package manifests keep directory, publish, runtime, and Node met
 
     assert.equal(manifest.name, getExpectedPackageName(packageDir));
     assert.match(manifest.version, /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
-    assert.equal(manifest.repository?.directory, `extensions/${packageDir}`);
+    assert.deepEqual(manifest.repository, {
+      ...readJson("package.json").repository,
+      directory: "extensions/" + packageDir,
+    });
+    assert.equal(manifest.license, packageDir === "review" ? "Apache-2.0" : "MIT", manifest.name);
+    assert.ok(manifest.description?.trim(), manifest.name);
+    assert.ok(manifest.keywords?.includes("pi-package"), manifest.name);
     assert.deepEqual(manifest.publishConfig, { access: "public" });
     assert.deepEqual(manifest.engines, { node: expectedNodeEngine });
     assert.ok(Array.isArray(manifest.files), `${packageDir} should declare published files`);
@@ -177,7 +185,28 @@ test("root package uses the tracked strict tsconfig and the shared Node minimum"
   assert.ok(Array.isArray(tsconfig.exclude) && tsconfig.exclude.includes(".tickets"));
 });
 
-test("CI validates the minimum runtime, Node 24, and the patched Node 26 minimum", () => {
+test("the lockfile records the shared Node requirement for every local package", () => {
+  const { packages } = readJson("package-lock.json");
+  const workspaces = getWorkspacePackageDefs().map(({ manifestPath }) =>
+    path.posix.dirname(manifestPath),
+  );
+  for (const key of ["", ...workspaces]) {
+    assert.equal(packages[key]?.engines?.node, expectedNodeEngine, key || "root");
+  }
+});
+
+test("publish and badge workflows use the patched Node 24 version tested in CI", () => {
+  for (const [file, count] of [
+    ["publish.yml", 2],
+    ["download-badge.yml", 1],
+  ]) {
+    const workflow = readText(`.github/workflows/${file}`);
+    const versions = Array.from(workflow.matchAll(/node-version: +(\S+)/g), (match) => match[1]);
+    assert.deepEqual(versions, Array(count).fill(minimumNode24), file);
+  }
+});
+
+test("CI validates the patched Node 24 and 26 minimums", () => {
   const workflow = readText(".github/workflows/ci.yml");
   const nodeVersionMatrix = workflow.match(
     /node-version:[ \t]*\r?\n((?:[ \t]+-[ \t]*[^\r\n]*(?:\r?\n|$))+)/u,

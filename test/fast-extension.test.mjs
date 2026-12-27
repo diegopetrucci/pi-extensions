@@ -90,6 +90,9 @@ function createContext({ cwd, model, trusted = true, hasUI = true, oauth = false
       },
     },
     modelRegistry: {
+      hasConfiguredAuth() {
+        return true;
+      },
       isUsingOAuth(currentModel) {
         oauthCalls.push(currentModel);
         return oauth;
@@ -1383,4 +1386,57 @@ test("gpt-6.3-astra is Fast-eligible on Codex and direct API", async (t) => {
       service_tier: tier,
     });
   }
+});
+
+test("ultrafast verifies configured auth at activation and before each request", async (t) => {
+  const { agentDir, projectDir } = setupTempDirs(t);
+  setAgentDir(t, agentDir);
+  const harness = createExtensionHarness();
+  (await loadExtension("extensions/fast/index.ts"))(harness.pi);
+  const { ctx, statuses, notifications } = createContext({
+    cwd: projectDir,
+    model: ultrafastModel(),
+    oauth: false,
+  });
+  let configured = false;
+  ctx.modelRegistry.hasConfiguredAuth = (model) => configured && model === ctx.model;
+  await getHandler(harness, "session_start")({}, ctx);
+  const command = getCommand(harness, "ultrafast");
+  const request = () =>
+    getHandler(harness, "before_provider_request")({ payload: { model: ctx.model.id } }, ctx);
+  await command.handler("", ctx);
+  assert.equal(statuses.at(-1)?.value, undefined);
+  assert.match(notifications.at(-1).message, /auth/i);
+  assert.equal(await request(), undefined);
+  configured = true;
+  await command.handler("", ctx);
+  assert.equal((await request()).service_tier, "ultrafast");
+  configured = false;
+  assert.equal(await request(), undefined);
+  assert.match(notifications.at(-1).message, /disabled/);
+  configured = true;
+  assert.equal(await request(), undefined);
+});
+
+test("Ultrafast uses a single auth decision for each command and request", async (t) => {
+  const { projectDir, agentDir } = setupTempDirs(t);
+  setAgentDir(t, agentDir);
+  const harness = createExtensionHarness();
+  (await loadExtension("extensions/fast/index.ts"))(harness.pi);
+  const { ctx, statuses } = createContext({ cwd: projectDir, model: ultrafastModel() });
+  await getHandler(harness, "session_start")({}, ctx);
+  let checks = 0;
+  ctx.modelRegistry.isUsingOAuth = () => {
+    checks++;
+    return false;
+  };
+  await getCommand(harness, "ultrafast").handler("", ctx);
+  assert.equal(checks, 1);
+  const result = await getHandler(harness, "before_provider_request")(
+    { payload: { model: ctx.model.id } },
+    ctx,
+  );
+  assert.equal(checks, 2);
+  assert.equal(result.service_tier, "ultrafast");
+  assert.equal(statuses.at(-1).value, "ultrafast");
 });

@@ -7,16 +7,26 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   CHANGELOG_FILE_NAME,
+  changelogEnabled,
   CHANGELOG_PLACEHOLDER_BULLET,
   formatChangelogHeading,
   parseChangelogEntries,
 } from "./changelog.mjs";
+import { evidenceMarker, readEvidenceMarker, packageEvidence } from "./release-evidence.mjs";
+import { PUBLIC_REGISTRY, REGISTRY_READ_TIMEOUT_MS } from "./release-targets.mjs";
+import { packArgs, singlePackResult } from "./release-pack.mjs";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
-import { discoverPackages, findRoot, isExactNotFound, releaseOrder } from "./release-workspace.mjs";
+import {
+  assertStablePackageVersion,
+  isReleaseVersion,
+  discoverPackages,
+  findRoot,
+  isExactNotFound,
+  releaseOrder,
+} from "./release-workspace.mjs";
 
 const execFileAsync = promisify(execFile);
-export const PUBLIC_REGISTRY = "https://registry.npmjs.org";
-const REGISTRY_READ_TIMEOUT_MS = 60_000;
+export { PUBLIC_REGISTRY };
 
 async function defaultRun(file, args, options = {}) {
   try {
@@ -42,13 +52,13 @@ async function defaultRun(file, args, options = {}) {
   }
 }
 
-const SEMVER_RE = "\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?";
-const TAG_RE = new RegExp(`^v${SEMVER_RE}$`);
-
 /** Previous release ref: explicit input, else latest reachable v* tag, else v<root version>. */
 async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
   if (input.previousTag !== undefined) {
-    if (typeof input.previousTag !== "string" || !TAG_RE.test(input.previousTag))
+    if (
+      typeof input.previousTag !== "string" ||
+      !isReleaseVersion(input.previousTag, { tag: true })
+    )
       throw new Error(`previousTag must look like v<semver>; got ${String(input.previousTag)}`);
     return input.previousTag;
   }
@@ -59,7 +69,7 @@ async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
       { cwd: root, encoding: "utf8" },
     );
     const tag = stdout.trim();
-    if (TAG_RE.test(tag)) return tag;
+    if (isReleaseVersion(tag, { tag: true })) return tag;
   } catch {
     // No git or no reachable tag: fall back to the root manifest version.
   }
@@ -80,15 +90,7 @@ async function readJson(filePath) {
 }
 
 function parsePack(stdout, label) {
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    throw new Error(`Invalid npm pack JSON for ${label}`);
-  }
-  if (!Array.isArray(parsed) || parsed.length !== 1)
-    throw new Error(`Expected one npm pack result for ${label}`);
-  const pack = parsed[0];
+  const pack = singlePackResult(stdout, label);
   return {
     filename: typeof pack.filename === "string" ? pack.filename : null,
     shasum: pack.shasum,
@@ -107,15 +109,7 @@ async function checked(run, file, args, options, label) {
 
 async function packArtifact(pkg, run, destination, spec) {
   await mkdir(destination, { recursive: true });
-  const args = ["pack"];
-  if (spec) args.push(spec);
-  args.push(
-    "--json",
-    "--ignore-scripts",
-    "--pack-destination",
-    destination,
-    `--registry=${PUBLIC_REGISTRY}`,
-  );
+  const args = packArgs(destination, PUBLIC_REGISTRY, spec);
   const result = await checked(
     run,
     "npm",
@@ -206,13 +200,9 @@ function packageLines(ordered, versions) {
   return ordered.map((pkg) => `- \`${pkg.name}@${versions[pkg.name]}\``).join("\n");
 }
 
-function packageEvidence(ordered, versions) {
-  return JSON.stringify(ordered.map((pkg) => [pkg.name, versions[pkg.name]]));
-}
-
 function scaffolds(version, ordered, versions, previousTag, bodyPath) {
   const packages = packageLines(ordered, versions);
-  const marker = `<!-- prepare-release:packages ${packageEvidence(ordered, versions)} -->`;
+  const marker = evidenceMarker(ordered, versions);
   return new Map([
     [
       `release-notes-v${version}.md`,
@@ -228,7 +218,7 @@ function scaffolds(version, ordered, versions, previousTag, bodyPath) {
     ],
     [
       `publish-checklist-v${version}.md`,
-      `# Publish checklist — v${version}\n\n## Target package versions\n\n${ordered.map((pkg) => `- [ ] \`${pkg.name}@${versions[pkg.name]}\``).join("\n")}\n\n## Validation evidence\n\n- [ ] record completed checks here\n- [ ] replace changelog placeholders in each package CHANGELOG.md\n- [ ] confirm no staged files\n\n## Agent-safe follow-up actions\n\n- [ ] run \`npm run release:contributors -- --from ${previousTag} --to HEAD "${bodyPath}"\` and fix any missing credits before committing and tagging\n- [ ] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- [ ] tag the release outside this tool\n- [ ] push the branch and tag outside this tool\n- [ ] after tagging, re-run \`npm run release:contributors -- --from ${previousTag} --to v${version} "${bodyPath}"\` as final verification before dispatching publish.yml\n- [ ] create the GitHub release outside this tool\n\n## Authorized trusted OIDC release actions\n\n- [ ] with an explicit user release request, run \`scripts/publish-release.mjs v${version} --dry-run\` and review the exact tag, body, package, and tarball evidence\n- [ ] dispatch the trusted \`publish.yml\` workflow only when the authenticated GitHub identity is permitted, from verified \`main\`, with the exact release tag in both \`release_tag\` and \`confirmation\` fields\n- [ ] inspect the verified package plan and confirm the audited contributor evidence and exact public-body/package evidence before approval\n- [ ] approve the protected \`npm-release\` environment deployment only with an eligible authenticated GitHub identity; required reviewers and the \`main\` deployment-branch restriction remain enforced and must never be bypassed or disabled; because the repository has a single maintainer, \`npm-release\` has \`prevent_self_review\` off, so record which identity dispatched and which approved, and note any self-approval explicitly in the release checklist\n- [ ] if GitHub rejects the identity's dispatch or approval, escalate to an eligible human; never bypass or disable protection\n- [ ] let the workflow publish through npm OIDC only; never run local \`npm publish\` or use legacy npm token/OTP credentials\n- [ ] after verified workflow publication success, wait five minutes before post-publish registry/package-page or npm-install verification\n\n${marker}\n`,
+      `# Publish checklist — v${version}\n\n## Target package versions\n\n${ordered.map((pkg) => `- [ ] \`${pkg.name}@${versions[pkg.name]}\``).join("\n")}\n\n## Validation evidence\n\n- [ ] record completed checks here\n- [ ] replace changelog placeholders in each package CHANGELOG.md\n- [ ] confirm no staged files\n\n## Agent-safe follow-up actions\n\n- [ ] run \`npm run release:contributors -- --from ${previousTag} --to HEAD "${bodyPath}"\` and fix any missing credits before committing and tagging\n- [ ] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- [ ] tag the release outside this tool\n- [ ] push the branch and tag outside this tool\n- [ ] after tagging, re-run \`npm run release:contributors -- --from ${previousTag} --to v${version} "${bodyPath}"\` as final verification before dispatching publish.yml\n- [ ] create the GitHub release outside this tool\n\n## Authorized trusted OIDC release actions\n\n- [ ] with an explicit user release request, run \`scripts/publish-release.mjs v${version} --dry-run\` and review the exact tag, body, package, and tarball evidence\n- [ ] before dispatch, confirm on npmjs.com that each selected package's \`publish.yml\` / \`npm-release\` trusted publisher shows Active. \`npm trust list\` cannot show expiry (see [#268](https://github.com/diegopetrucci/pi-extensions/issues/268)). If this check is skipped, record the maintainer's explicit waiver for this release.\n- [ ] dispatch the trusted \`publish.yml\` workflow only when the authenticated GitHub identity is permitted, from verified \`main\`, with the exact release tag in both \`release_tag\` and \`confirmation\` fields\n- [ ] inspect the verified package plan and confirm the audited contributor evidence and exact public-body/package evidence before approval\n- [ ] approve the protected \`npm-release\` environment deployment only with an eligible authenticated GitHub identity; required reviewers and the \`main\` deployment-branch restriction remain enforced and must never be bypassed or disabled; because the repository has a single maintainer, \`npm-release\` has \`prevent_self_review\` off, so record which identity dispatched and which approved, and note any self-approval explicitly in the release checklist\n- [ ] if GitHub rejects the identity's dispatch or approval, escalate to an eligible human; never bypass or disable protection\n- [ ] let the workflow publish through npm OIDC only; never run local \`npm publish\` or use legacy npm token/OTP credentials\n- [ ] after verified workflow publication success, wait five minutes before post-publish registry/package-page or npm-install verification\n\n${marker}\n`,
     ],
   ]);
 }
@@ -236,10 +226,10 @@ function scaffolds(version, ordered, versions, previousTag, bodyPath) {
 async function validateExistingDocument(filePath, expectedEvidence) {
   if (!(await exists(filePath))) return;
   const content = await readFile(filePath, "utf8");
-  const match = content.match(/<!-- prepare-release:packages (\[[^\n]*\]) -->/);
-  if (!match)
+  const raw = readEvidenceMarker(content);
+  if (!raw)
     throw new Error(`Existing release document lacks managed package evidence: ${filePath}`);
-  if (match[1] !== expectedEvidence)
+  if (raw !== expectedEvidence)
     throw new Error(`Existing release document has stale package evidence: ${filePath}`);
 }
 
@@ -258,10 +248,6 @@ async function restoreSnapshots(snapshots) {
       await writeFile(filePath, content);
     }
   }
-}
-
-function changelogEnabled(pkg) {
-  return Array.isArray(pkg.manifest.files) && pkg.manifest.files.includes(CHANGELOG_FILE_NAME);
 }
 
 /** Returns the new changelog content, or null when the target heading already exists. */
@@ -312,8 +298,10 @@ export async function prepareRelease({
   if (!inputPath) throw new Error("An explicit JSON input path is required");
   const root = await findRoot(cwd);
   const input = await readJson(path.resolve(cwd, inputPath));
-  if (!input || typeof input.versions !== "object" || Array.isArray(input.versions))
+  if (!input?.versions || typeof input.versions !== "object" || Array.isArray(input.versions))
     throw new Error("Input must contain a versions object");
+  if (input.releaseVersion !== undefined && !isReleaseVersion(input.releaseVersion))
+    throw new Error("Input releaseVersion must be an exact version string");
   const allPackages = await discoverPackages(root);
   const known = new Set(allPackages.map((pkg) => pkg.name));
   for (const name of Object.keys(input.versions))
@@ -321,11 +309,15 @@ export async function prepareRelease({
   const inspected = [];
   for (const pkg of allPackages) inspected.push(await inspectPackage(pkg, run));
   const changed = inspected.filter((pkg) => pkg.changed);
+  const unselectedMarkers = Object.keys(input.fleetMarkers ?? {}).filter(
+    (name) => !changed.some((pkg) => pkg.name === name),
+  );
+  if (unselectedMarkers.length)
+    throw new Error(`fleetMarkers contains unselected packages: ${unselectedMarkers.join(", ")}`);
   if (changed.length === 0) throw new Error("No changed packages were detected");
   for (const pkg of changed) {
     const target = input.versions[pkg.name];
-    if (typeof target !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target))
-      throw new Error(`Changed package ${pkg.name} needs an exact target version`);
+    assertStablePackageVersion(pkg.name, target);
     await assertTargetUnpublished(pkg, target, run);
   }
   const selected = releaseOrder(changed);
@@ -341,7 +333,7 @@ export async function prepareRelease({
     );
   }
   const releaseVersion = input.releaseVersion ?? rootTargetVersion;
-  if (!releaseVersion || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(releaseVersion))
+  if (releaseVersion === undefined)
     throw new Error("Input needs an exact releaseVersion when the root package is unchanged");
   const docsDir = path.resolve(root, input.docsDir ?? "docs");
   const scaffoldEntries = [
@@ -374,20 +366,13 @@ export async function prepareRelease({
   const date = new Date(now).toISOString().slice(0, 10);
   const changelogPlans = new Map();
   for (const pkg of selected) {
-    if (!changelogEnabled(pkg)) {
+    if (!changelogEnabled(pkg.manifest)) {
       changelogPlans.set(pkg.name, {
         action: "skip",
         filePath: null,
         content: null,
       });
       continue;
-    }
-    // Changelog headings carry only x.y.z (as Pi parses them) and CI requires the newest entry
-    // to equal the package version, so prerelease targets cannot be scaffolded.
-    if (!/^\d+\.\d+\.\d+$/.test(input.versions[pkg.name])) {
-      throw new Error(
-        `Changelog-enabled package ${pkg.name} requires a plain x.y.z target version; got ${input.versions[pkg.name]}`,
-      );
     }
     const filePath = path.join(pkg.root, CHANGELOG_FILE_NAME);
     if (!(await exists(filePath))) throw new Error(`Missing ${CHANGELOG_FILE_NAME}: ${filePath}`);
@@ -498,14 +483,15 @@ Input JSON (explicit path required):
   }
 }
 
-- versions: required; exact target version for every changed package. Unknown
+- versions: required; stable x.y.z target for every changed package. Unknown
   package names and already-published versions are rejected.
 - releaseVersion: optional when the changed root package is selected (derived
   from its target, or must equal it); required when the root is unchanged.
 - previousTag: optional v<semver> ref used as the checklist's contributor-audit
   --from. Default: latest reachable v* tag (git describe, excluding the release
   tag), else v<root manifest version>.
-- fleetMarkers: optional; only applied in --write mode.
+- fleetMarkers: optional; only for packages selected by artifact changes.
+  Markers do not select packages and are only applied in --write mode.
 - docsDir: optional; release-document directory (default "docs").`;
 
 function parseArgs(argv) {

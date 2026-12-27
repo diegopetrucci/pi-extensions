@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, relative, resolve, sep } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExecResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type {
   ChangeStatus,
   ReviewCommitInfo,
@@ -9,8 +9,10 @@ import type {
   ReviewFileComparison,
   ReviewFileContents,
   ReviewFileKind,
+  ReviewWindowData,
   ReviewScope,
 } from "./types.js";
+import { currentBranchName } from "./git-references.ts";
 
 interface ChangedPath {
   status: ChangeStatus;
@@ -32,23 +34,49 @@ interface WorkingTreeStatusInfo {
 
 const GIT_COMMAND_TIMEOUT_MS = 30_000;
 
-const WORKING_TREE_COMMIT_SHA = "__tlh_working_tree__";
-const WORKING_TREE_COMMIT_SHORT_SHA = "WT";
-const WORKING_TREE_COMMIT_SUBJECT = "Uncommitted changes";
+const WORKING_TREE_COMMIT: Readonly<ReviewCommitInfo> = Object.freeze({
+  sha: "__tlh_working_tree__",
+  shortSha: "WT",
+  subject: "Uncommitted changes",
+  authorName: "",
+  authorDate: "",
+  kind: "working-tree",
+});
 
 export function isWorkingTreeCommitSha(sha: string): boolean {
-  return sha === WORKING_TREE_COMMIT_SHA;
+  return sha === WORKING_TREE_COMMIT.sha;
 }
 
-function createWorkingTreeCommitInfo(): ReviewCommitInfo {
-  return {
-    sha: WORKING_TREE_COMMIT_SHA,
-    shortSha: WORKING_TREE_COMMIT_SHORT_SHA,
-    subject: WORKING_TREE_COMMIT_SUBJECT,
-    authorName: "",
-    authorDate: "",
-    kind: "working-tree",
-  };
+async function runReviewCommand(
+  pi: ExtensionAPI,
+  cwd: string,
+  command: "git" | "bash",
+  args: string[],
+  label = `${command} ${args.join(" ")}`,
+): Promise<ExecResult> {
+  const result = await pi.exec(command, args, { cwd, timeout: GIT_COMMAND_TIMEOUT_MS });
+  if (result.truncated) {
+    throw new Error(`${label} output was truncated`);
+  }
+  if (result.killed) {
+    throw new Error(`${label} timed out after ${GIT_COMMAND_TIMEOUT_MS / 1000}s`);
+  }
+  return result;
+}
+
+async function runRequiredCommand(
+  pi: ExtensionAPI,
+  repoRoot: string,
+  command: "git" | "bash",
+  args: string[],
+  label = `${command} ${args[0]}`,
+): Promise<string> {
+  const result = await runReviewCommand(pi, repoRoot, command, args, label);
+  if (result.code !== 0) {
+    const detail = result.stderr.trim().slice(0, 1000);
+    throw new Error(`${label} exited with ${result.code}${detail ? `: ${detail}` : ""}`);
+  }
+  return result.stdout;
 }
 
 async function runGitAllowFailure(
@@ -56,77 +84,37 @@ async function runGitAllowFailure(
   repoRoot: string,
   args: string[],
 ): Promise<string> {
-  const result = await pi.exec("git", args, { cwd: repoRoot, timeout: GIT_COMMAND_TIMEOUT_MS });
-  if (result.killed) {
-    throw new Error(`git ${args.join(" ")} timed out after ${GIT_COMMAND_TIMEOUT_MS / 1000}s`);
-  }
-  if (result.code !== 0) {
-    return "";
-  }
-  return result.stdout;
-}
-
-async function runBashAllowFailure(
-  pi: ExtensionAPI,
-  repoRoot: string,
-  script: string,
-): Promise<string> {
-  const result = await pi.exec("bash", ["-lc", script], {
-    cwd: repoRoot,
-    timeout: GIT_COMMAND_TIMEOUT_MS,
-  });
-  if (result.killed) {
-    throw new Error(
-      `bash (git working-tree snapshot) timed out after ${GIT_COMMAND_TIMEOUT_MS / 1000}s`,
-    );
-  }
-  if (result.code !== 0) {
-    return "";
-  }
-  return result.stdout;
+  const result = await runReviewCommand(pi, repoRoot, "git", args);
+  return result.code === 0 ? result.stdout : "";
 }
 
 async function getRepoRoot(pi: ExtensionAPI, cwd: string): Promise<string> {
-  const result = await pi.exec("git", ["rev-parse", "--show-toplevel"], {
-    cwd,
-    timeout: GIT_COMMAND_TIMEOUT_MS,
-  });
-  if (result.killed) {
-    throw new Error(
-      `git rev-parse --show-toplevel timed out after ${GIT_COMMAND_TIMEOUT_MS / 1000}s`,
-    );
-  }
+  const result = await runReviewCommand(pi, cwd, "git", ["rev-parse", "--show-toplevel"]);
   if (result.code !== 0) {
     throw new Error("Not inside a git repository.");
   }
-  return result.stdout.trim();
+  return result.stdout.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
 }
 
 async function hasHead(pi: ExtensionAPI, repoRoot: string): Promise<boolean> {
-  const result = await pi.exec("git", ["rev-parse", "--verify", "HEAD"], {
-    cwd: repoRoot,
-    timeout: GIT_COMMAND_TIMEOUT_MS,
-  });
-  return !result.killed && result.code === 0;
+  const result = await runReviewCommand(pi, repoRoot, "git", ["rev-parse", "--verify", "HEAD"]);
+  return result.code === 0;
 }
 
-async function currentBranch(pi: ExtensionAPI, repoRoot: string): Promise<string> {
-  const result = await pi.exec("git", ["branch", "--show-current"], {
-    cwd: repoRoot,
-    timeout: GIT_COMMAND_TIMEOUT_MS,
-  });
-  return !result.killed && result.code === 0 ? result.stdout.trim() || "HEAD" : "HEAD";
-}
+async function getReviewUpstreamRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
+  const branch = await currentBranchName((args) => runGitAllowFailure(pi, repoRoot, args));
+  if (!branch) return null;
 
-async function getUpstreamRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
+  // Both remote and branch names can contain slashes. Let Git identify the tracked branch.
+  const localRef = `refs/heads/${branch}`;
   const output = await runGitAllowFailure(pi, repoRoot, [
-    "rev-parse",
-    "--abbrev-ref",
-    "--symbolic-full-name",
-    "@{upstream}",
+    "for-each-ref",
+    "--format=%(upstream:short)%00%(upstream:remoteref)",
+    "--",
+    localRef,
   ]);
-  const value = output.trim();
-  return value.length > 0 ? value : null;
+  const [upstream, remoteRef] = output.trimEnd().split("\0");
+  return upstream && remoteRef !== localRef ? upstream : null;
 }
 
 async function getOriginHeadRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
@@ -139,18 +127,10 @@ async function getOriginHeadRef(pi: ExtensionAPI, repoRoot: string): Promise<str
   return value.length > 0 ? value : null;
 }
 
-function isSameBranchRef(ref: string, branch: string): boolean {
-  if (!branch || branch === "HEAD") return false;
-  return ref === branch || ref.endsWith(`/${branch}`);
-}
-
 async function findReviewBase(pi: ExtensionAPI, repoRoot: string): Promise<ReviewBaseInfo | null> {
-  const branch = await currentBranch(pi, repoRoot);
   const candidates: string[] = [];
-  const upstreamRef = await getUpstreamRef(pi, repoRoot);
-  if (upstreamRef && !isSameBranchRef(upstreamRef, branch)) {
-    candidates.push(upstreamRef);
-  }
+  const upstreamRef = await getReviewUpstreamRef(pi, repoRoot);
+  if (upstreamRef) candidates.push(upstreamRef);
 
   const originHeadRef = await getOriginHeadRef(pi, repoRoot);
   if (originHeadRef) {
@@ -193,10 +173,14 @@ function parseNameStatusZ(output: string): ChangedPath[] {
         changes.push({ status: "renamed", oldPath, newPath });
       }
       index += 3;
-    } else if (code === "M") {
+    } else if (code === "M" || code === "T") {
       const filePath = tokens[index + 1] ?? null;
       if (filePath != null && filePath.length > 0) {
-        changes.push({ status: "modified", oldPath: filePath, newPath: filePath });
+        changes.push({
+          status: code === "T" ? "type-changed" : "modified",
+          oldPath: filePath,
+          newPath: filePath,
+        });
       }
       index += 2;
     } else if (code === "A") {
@@ -260,7 +244,7 @@ async function getWorkingTreeStatusInfo(
   pi: ExtensionAPI,
   repoRoot: string,
 ): Promise<WorkingTreeStatusInfo> {
-  const output = await runGitAllowFailure(pi, repoRoot, [
+  const output = await runRequiredCommand(pi, repoRoot, "git", [
     "status",
     "--porcelain=1",
     "--untracked-files=all",
@@ -269,11 +253,15 @@ async function getWorkingTreeStatusInfo(
   return parseStatusPorcelainZ(output);
 }
 
+function displayPathPart(path: string): string {
+  return path.includes("->") || path.includes('"') ? JSON.stringify(path) : path;
+}
+
 function toDisplayPath(change: ChangedPath): string {
   if (change.status === "renamed") {
-    return `${change.oldPath ?? ""} -> ${change.newPath ?? ""}`;
+    return `${displayPathPart(change.oldPath ?? "")} -> ${displayPathPart(change.newPath ?? "")}`;
   }
-  return change.newPath ?? change.oldPath ?? "(unknown)";
+  return displayPathPart(change.newPath ?? change.oldPath ?? "(unknown)");
 }
 
 function toComparison(change: ChangedPath): ReviewFileComparison {
@@ -282,25 +270,11 @@ function toComparison(change: ChangedPath): ReviewFileComparison {
     oldPath: change.oldPath,
     newPath: change.newPath,
     displayPath: toDisplayPath(change),
-    hasOriginal: change.oldPath != null,
-    hasModified: change.newPath != null,
   };
-}
-
-function buildBranchFileId(
-  path: string,
-  hasWorkingTreeFile: boolean,
-  gitDiff: ReviewFileComparison,
-): string {
-  return ["branch", path, hasWorkingTreeFile ? "working" : "gone", gitDiff.displayPath].join("::");
 }
 
 function buildSnapshotFileId(path: string, hasWorkingTreeFile: boolean): string {
   return ["snapshot", path, hasWorkingTreeFile ? "working" : "head"].join("::");
-}
-
-function buildCommitFileId(sha: string, comparison: ReviewFileComparison): string {
-  return ["commit", sha, comparison.displayPath].join("::");
 }
 
 async function getRevisionContent(
@@ -309,14 +283,46 @@ async function getRevisionContent(
   revision: string,
   path: string,
 ): Promise<string> {
-  const result = await pi.exec("git", ["show", "--end-of-options", `${revision}:${path}`], {
-    cwd: repoRoot,
-    timeout: GIT_COMMAND_TIMEOUT_MS,
-  });
-  if (result.killed || result.code !== 0) {
-    return "";
-  }
-  return result.stdout;
+  return runRequiredCommand(pi, repoRoot, "git", [
+    "show",
+    "--end-of-options",
+    `${revision}:${path}`,
+  ]);
+}
+
+async function getRevisionEntry(
+  pi: ExtensionAPI,
+  repoRoot: string,
+  revision: string,
+  path: string,
+): Promise<{ mode: string; type: string; id: string } | null> {
+  const entry = await runRequiredCommand(pi, repoRoot, "git", [
+    "ls-tree",
+    "-z",
+    "--end-of-options",
+    revision,
+    "--",
+    `:(literal)${path}`,
+  ]);
+  if (!entry) return null;
+  const object = /^([0-7]+) (blob|commit|tree) ([0-9a-f]+)\t/.exec(entry);
+  if (!object) throw new Error(`Unexpected git ls-tree output for ${path}`);
+  const [, mode, type, id] = object;
+  return { mode, type, id };
+}
+
+async function getHeadSnapshot(
+  pi: ExtensionAPI,
+  repoRoot: string,
+  path: string,
+): Promise<string | null> {
+  // A local deletion still has a HEAD blob. A committed deletion may have none.
+  const entry = await getRevisionEntry(pi, repoRoot, "HEAD", path);
+  if (!entry) return null;
+  const { type, id } = entry;
+  if (type === "commit") return `Subproject commit ${id}\n`;
+  if (type === "tree") return "[directory in HEAD]\n";
+  return runRequiredCommand(pi, repoRoot, "git", ["cat-file", "blob", id]);
 }
 
 const WORKING_TREE_SYMLINK_CONTENT = "[working tree symlink omitted for safety]\n";
@@ -339,12 +345,8 @@ function inspectWorkingTreePath(repoRoot: string, path: string): WorkingTreeEntr
   let currentPath = repoBase;
   for (let index = 0; index < parts.length; index += 1) {
     currentPath = resolve(currentPath, parts[index]);
-    let stat;
-    try {
-      stat = lstatSync(currentPath);
-    } catch {
-      return { kind: "missing" };
-    }
+    const stat = lstatSync(currentPath, { throwIfNoEntry: false });
+    if (!stat) return { kind: "missing" };
     const isFinal = index === parts.length - 1;
     if (stat.isSymbolicLink()) {
       return isFinal ? { kind: "symlink" } : { kind: "unsafe" };
@@ -363,47 +365,14 @@ function inspectWorkingTreePath(repoRoot: string, path: string): WorkingTreeEntr
 async function getWorkingTreeContent(repoRoot: string, path: string): Promise<string> {
   const entry = inspectWorkingTreePath(repoRoot, path);
   if (entry.kind === "symlink") return WORKING_TREE_SYMLINK_CONTENT;
-  if (entry.kind !== "file") return "";
-  try {
-    return await readFile(entry.absolutePath, "utf8");
-  } catch {
-    return "";
+  if (entry.kind !== "file") {
+    throw new Error(`Cannot read ${path} in the working tree. Refresh the review.`);
   }
-}
-
-async function getWorkingTreeBytes(repoRoot: string, path: string): Promise<Buffer | null> {
-  const entry = inspectWorkingTreePath(repoRoot, path);
-  if (entry.kind !== "file") return null;
-  try {
-    return await readFile(entry.absolutePath);
-  } catch {
-    return null;
-  }
+  return readFile(entry.absolutePath, "utf8");
 }
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-async function getRevisionBytes(
-  pi: ExtensionAPI,
-  repoRoot: string,
-  revision: string,
-  path: string,
-): Promise<Buffer | null> {
-  const spec = shellQuote(`${revision}:${path}`);
-  const result = await pi.exec(
-    "bash",
-    ["-lc", `git show --end-of-options ${spec} | base64 | tr -d '\\n'`],
-    { cwd: repoRoot, timeout: GIT_COMMAND_TIMEOUT_MS },
-  );
-  if (result.killed || result.code !== 0) return null;
-  const encoded = (result.stdout ?? "").trim();
-  try {
-    return Buffer.from(encoded, "base64");
-  } catch {
-    return null;
-  }
 }
 
 const imageMimeTypes = new Map<string, string>([
@@ -463,23 +432,21 @@ function isIncludedReviewPath(path: string): boolean {
   return fileName.length > 0;
 }
 
-function bufferToDataUrl(buffer: Buffer, mimeType: string): string {
+function bufferToDataUrl(buffer: Buffer, mimeType: string): string | null {
+  if (buffer.length === 0) return null;
   return `data:${mimeType};base64,${buffer.toString("base64")}`;
 }
 
-function toReviewFile(
-  change: ChangedPath,
-  options: { id: string; worktreeStatus: ChangeStatus | null; hasWorkingTreeFile: boolean },
-): ReviewFile {
+function toReviewFile(change: ChangedPath, commitSha: string | null): ReviewFile {
+  const usesWorkingTree = commitSha === null || isWorkingTreeCommitSha(commitSha);
   const comparison = toComparison(change);
   const path = change.newPath ?? change.oldPath ?? comparison.displayPath;
   const meta = classifyFilePath(path);
   return {
-    id: options.id,
+    id: JSON.stringify([commitSha, change.oldPath, change.newPath]),
     path,
-    worktreeStatus: options.worktreeStatus,
-    hasWorkingTreeFile: options.hasWorkingTreeFile,
-    inGitDiff: true,
+    worktreeStatus: usesWorkingTree ? change.status : null,
+    hasWorkingTreeFile: usesWorkingTree && change.newPath != null,
     gitDiff: comparison,
     kind: meta.kind,
     mimeType: meta.mimeType,
@@ -495,9 +462,9 @@ async function loadBinarySideFromWorkingTree(
   const entry = inspectWorkingTreePath(repoRoot, path);
   if (entry.kind === "symlink") return { exists: true, previewUrl: null };
   if (entry.kind !== "file") return { exists: false, previewUrl: null };
-  const bytes = await getWorkingTreeBytes(repoRoot, path);
-  if (bytes == null) return { exists: false, previewUrl: null };
-  return { exists: true, previewUrl: mimeType ? bufferToDataUrl(bytes, mimeType) : null };
+  if (!mimeType) return { exists: true, previewUrl: null };
+  const bytes = await readFile(entry.absolutePath);
+  return { exists: true, previewUrl: bufferToDataUrl(bytes, mimeType) };
 }
 
 async function loadBinarySideFromRevision(
@@ -508,9 +475,26 @@ async function loadBinarySideFromRevision(
   mimeType: string | null,
 ): Promise<{ exists: boolean; previewUrl: string | null }> {
   if (path == null) return { exists: false, previewUrl: null };
-  const bytes = await getRevisionBytes(pi, repoRoot, revision, path);
-  if (bytes == null) return { exists: false, previewUrl: null };
-  return { exists: true, previewUrl: mimeType ? bufferToDataUrl(bytes, mimeType) : null };
+  if (!mimeType) {
+    const result = await runReviewCommand(pi, repoRoot, "git", [
+      "cat-file",
+      "-e",
+      "--end-of-options",
+      `${revision}:${path}`,
+    ]);
+    return { exists: result.code === 0, previewUrl: null };
+  }
+  const entry = await getRevisionEntry(pi, repoRoot, revision, path);
+  if (!entry) return { exists: false, previewUrl: null };
+  if (entry.type !== "blob" || entry.mode === "120000") return { exists: true, previewUrl: null };
+  const encoded = await runRequiredCommand(
+    pi,
+    repoRoot,
+    "bash",
+    ["-lc", `set -o pipefail; git cat-file blob ${entry.id} | base64`],
+    `Image preview for ${revision}:${path}`,
+  );
+  return { exists: true, previewUrl: bufferToDataUrl(Buffer.from(encoded, "base64"), mimeType) };
 }
 
 function mergeChangedPaths(...groups: ChangedPath[][]): ChangedPath[] {
@@ -546,7 +530,7 @@ async function getTrackedBranchReviewChanges(
   branchComparisonBase: string,
 ): Promise<ChangedPath[]> {
   return parseNameStatusZ(
-    await runGitAllowFailure(pi, repoRoot, [
+    await runRequiredCommand(pi, repoRoot, "git", [
       "diff",
       "--find-renames",
       "-M",
@@ -581,7 +565,13 @@ async function getWorkingTreeSnapshotChanges(
       ? `git diff --cached --find-renames -M --name-status -z ${shellQuote(baseRevision)} --`
       : "git diff --cached --find-renames -M --name-status -z --root --",
   );
-  const output = await runBashAllowFailure(pi, repoRoot, scriptLines.join("\n"));
+  const output = await runRequiredCommand(
+    pi,
+    repoRoot,
+    "bash",
+    ["-lc", scriptLines.join("\n")],
+    "bash (git working-tree snapshot)",
+  );
   return parseNameStatusZ(output);
 }
 
@@ -614,7 +604,7 @@ async function listReviewableRepositoryPaths(
   pi: ExtensionAPI,
   repoRoot: string,
 ): Promise<string[]> {
-  const output = await runGitAllowFailure(pi, repoRoot, [
+  const output = await runRequiredCommand(pi, repoRoot, "git", [
     "ls-files",
     "--cached",
     "--others",
@@ -645,7 +635,6 @@ function toSnapshotReviewFile(repoRoot: string, path: string): ReviewFile {
     path,
     worktreeStatus: null,
     hasWorkingTreeFile: workingTreeFile,
-    inGitDiff: false,
     gitDiff: null,
     kind: meta.kind,
     mimeType: meta.mimeType,
@@ -657,7 +646,7 @@ async function getAllReviewFiles(
   repoRoot: string,
   branchChanges: ChangedPath[],
 ): Promise<{ allFiles: ReviewFile[]; branchFiles: ReviewFile[] }> {
-  const branchFiles = branchChanges.map(toBranchReviewFile);
+  const branchFiles = branchChanges.map((change) => toReviewFile(change, null));
   const branchFilesByPath = new Map(branchFiles.map((file) => [file.path, file]));
   const seenPaths = new Set<string>();
   const allFiles: ReviewFile[] = [];
@@ -681,27 +670,10 @@ function compareReviewFiles(a: ReviewFile, b: ReviewFile): number {
   return a.path.localeCompare(b.path);
 }
 
-function toBranchReviewFile(change: ChangedPath): ReviewFile {
-  const comparison = toComparison(change);
-  const path = change.newPath ?? change.oldPath ?? comparison.displayPath;
-  return toReviewFile(change, {
-    id: buildBranchFileId(path, change.newPath != null, comparison),
-    worktreeStatus: change.status,
-    hasWorkingTreeFile: change.newPath != null,
-  });
-}
-
 export async function getReviewWindowData(
   pi: ExtensionAPI,
   cwd: string,
-): Promise<{
-  repoRoot: string;
-  files: ReviewFile[];
-  commits: ReviewCommitInfo[];
-  branchBaseRef: string | null;
-  branchMergeBaseSha: string | null;
-  repositoryHasHead: boolean;
-}> {
+): Promise<ReviewWindowData> {
   const repoRoot = await getRepoRoot(pi, cwd);
   const repositoryHasHead = await hasHead(pi, repoRoot);
   const reviewBase = repositoryHasHead ? await findReviewBase(pi, repoRoot) : null;
@@ -721,9 +693,7 @@ export async function getReviewWindowData(
   const commits = reviewBase
     ? await listRangeCommits(pi, repoRoot, `${reviewBase.mergeBase}..HEAD`, 100)
     : [];
-  const workingTreeCommit = workingTreeStatus.hasReviewableChanges
-    ? [createWorkingTreeCommitInfo()]
-    : [];
+  const workingTreeCommit = workingTreeStatus.hasReviewableChanges ? [WORKING_TREE_COMMIT] : [];
   const fallbackCommits =
     repositoryHasHead &&
     branchFiles.length === 0 &&
@@ -748,30 +718,22 @@ async function listRangeCommits(
   range: string,
   limit: number,
 ): Promise<ReviewCommitInfo[]> {
-  const sep = "\x1f";
-  const format = ["%H", "%h", "%s", "%an", "%aI"].join(sep);
+  // Use NUL between fields and records. Empty subjects still occupy one field.
+  const columns = ["%H", "%h", "%s", "%an", "%aI"];
   const output = await runGitAllowFailure(pi, repoRoot, [
     "log",
     `-${limit}`,
-    `--format=${format}`,
+    "-z",
+    `--format=${columns.join("%x00")}`,
     range,
   ]);
-  return output
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd())
-    .filter((line) => line.length > 0)
-    .map((line) => {
-      const [sha, shortSha, subject, authorName, authorDate] = line.split(sep);
-      return {
-        sha: sha ?? "",
-        shortSha: shortSha ?? (sha ?? "").slice(0, 7),
-        subject: subject ?? "",
-        authorName: authorName ?? "",
-        authorDate: authorDate ?? "",
-        kind: "commit",
-      } satisfies ReviewCommitInfo;
-    })
-    .filter((commit) => commit.sha.length > 0);
+  const fields = output.split("\0");
+  const commits: ReviewCommitInfo[] = [];
+  for (let i = 0; i + columns.length <= fields.length; i += columns.length) {
+    const [sha, shortSha, subject, authorName, authorDate] = fields.slice(i, i + columns.length);
+    commits.push({ sha, shortSha, subject, authorName, authorDate, kind: "commit" });
+  }
+  return commits;
 }
 
 export async function getCommitFiles(
@@ -784,27 +746,18 @@ export async function getCommitFiles(
     const changes = (await getWorkingTreeReviewChanges(pi, repoRoot, repositoryHasHead)).filter(
       (change) => isIncludedReviewPath(change.newPath ?? change.oldPath ?? ""),
     );
-    return changes
-      .map((change): ReviewFile => {
-        const comparison = toComparison(change);
-        return toReviewFile(change, {
-          id: buildCommitFileId(sha, comparison),
-          worktreeStatus: change.status,
-          hasWorkingTreeFile: change.newPath != null,
-        });
-      })
-      .sort(compareReviewFiles);
+    return changes.map((change) => toReviewFile(change, sha)).sort(compareReviewFiles);
   }
 
   // Compare commits with their first parent so merge commits expose the merge result.
   // Root commits retain the empty-tree comparison used by the previous behavior.
-  const firstParentResult = await pi.exec(
-    "git",
-    ["rev-parse", "--verify", "--end-of-options", `${sha}^1`],
-    { cwd: repoRoot, timeout: GIT_COMMAND_TIMEOUT_MS },
-  );
-  if (firstParentResult.killed) return [];
-  const hasFirstParent = !firstParentResult.killed && firstParentResult.code === 0;
+  const firstParentResult = await runReviewCommand(pi, repoRoot, "git", [
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    `${sha}^1`,
+  ]);
+  const hasFirstParent = firstParentResult.code === 0;
   const gitArgs = hasFirstParent
     ? [
         "diff-tree",
@@ -833,16 +786,7 @@ export async function getCommitFiles(
   const changes = parseNameStatusZ(output).filter((change) =>
     isIncludedReviewPath(change.newPath ?? change.oldPath ?? ""),
   );
-  return changes
-    .map((change): ReviewFile => {
-      const comparison = toComparison(change);
-      return toReviewFile(change, {
-        id: buildCommitFileId(sha, comparison),
-        worktreeStatus: null,
-        hasWorkingTreeFile: false,
-      });
-    })
-    .sort(compareReviewFiles);
+  return changes.map((change) => toReviewFile(change, sha)).sort(compareReviewFiles);
 }
 
 export async function loadReviewFileContents(
@@ -853,7 +797,7 @@ export async function loadReviewFileContents(
   commitSha: string | null = null,
   branchMergeBaseSha: string | null = null,
 ): Promise<ReviewFileContents> {
-  const emptyBinaryContents: ReviewFileContents = {
+  const emptyContents: ReviewFileContents = {
     originalContent: "",
     modifiedContent: "",
     kind: file.kind,
@@ -864,6 +808,15 @@ export async function loadReviewFileContents(
     modifiedPreviewUrl: null,
   };
 
+  if (
+    scope === "all" &&
+    !file.hasWorkingTreeFile &&
+    !branchMergeBaseSha &&
+    !(await hasHead(pi, repoRoot))
+  ) {
+    return emptyContents;
+  }
+
   if (file.kind !== "text") {
     if (scope === "all") {
       const path = file.path;
@@ -871,17 +824,17 @@ export async function loadReviewFileContents(
         ? await loadBinarySideFromWorkingTree(repoRoot, path, file.mimeType)
         : await loadBinarySideFromRevision(pi, repoRoot, "HEAD", path, file.mimeType);
       return {
-        ...emptyBinaryContents,
+        ...emptyContents,
         modifiedExists: modifiedSide.exists,
         modifiedPreviewUrl: modifiedSide.previewUrl,
       };
     }
 
     const comparison = file.gitDiff;
-    if (comparison == null) return emptyBinaryContents;
+    if (comparison == null) return emptyContents;
 
     if (scope === "commits") {
-      if (!commitSha) return emptyBinaryContents;
+      if (!commitSha) return emptyContents;
       if (isWorkingTreeCommitSha(commitSha)) {
         const repositoryHasHead = await hasHead(pi, repoRoot);
         const originalSide = repositoryHasHead
@@ -897,7 +850,7 @@ export async function loadReviewFileContents(
           ? await loadBinarySideFromWorkingTree(repoRoot, comparison.newPath, file.mimeType)
           : { exists: false, previewUrl: null };
         return {
-          ...emptyBinaryContents,
+          ...emptyContents,
           originalExists: originalSide.exists,
           modifiedExists: modifiedSide.exists,
           originalPreviewUrl: originalSide.previewUrl,
@@ -919,7 +872,7 @@ export async function loadReviewFileContents(
         file.mimeType,
       );
       return {
-        ...emptyBinaryContents,
+        ...emptyContents,
         originalExists: originalSide.exists,
         modifiedExists: modifiedSide.exists,
         originalPreviewUrl: originalSide.previewUrl,
@@ -933,7 +886,7 @@ export async function loadReviewFileContents(
         ? await loadBinarySideFromWorkingTree(repoRoot, comparison.newPath, file.mimeType)
         : { exists: false, previewUrl: null };
       return {
-        ...emptyBinaryContents,
+        ...emptyContents,
         originalExists: false,
         modifiedExists: modifiedSide.exists,
         originalPreviewUrl: null,
@@ -951,7 +904,7 @@ export async function loadReviewFileContents(
       ? await loadBinarySideFromWorkingTree(repoRoot, comparison.newPath, file.mimeType)
       : await loadBinarySideFromRevision(pi, repoRoot, "HEAD", comparison.newPath, file.mimeType);
     return {
-      ...emptyBinaryContents,
+      ...emptyContents,
       originalExists: originalSide.exists,
       modifiedExists: modifiedSide.exists,
       originalPreviewUrl: originalSide.previewUrl,
@@ -959,148 +912,50 @@ export async function loadReviewFileContents(
     };
   }
 
+  function textContents(original: string | null, modified: string | null): ReviewFileContents {
+    return {
+      ...emptyContents,
+      originalContent: original ?? "",
+      modifiedContent: modified ?? "",
+      originalExists: original !== null,
+      modifiedExists: modified !== null,
+    };
+  }
+
+  // Git can report a deletion when it cannot traverse a parent directory.
+  if (file.worktreeStatus === "deleted") inspectWorkingTreePath(repoRoot, file.path);
+
   if (scope === "all") {
-    const path = file.path;
-    const workingTreeExists = file.hasWorkingTreeFile ? hasWorkingTreeFile(repoRoot, path) : false;
-    const content = file.hasWorkingTreeFile
-      ? await getWorkingTreeContent(repoRoot, path)
-      : await getRevisionContent(pi, repoRoot, "HEAD", path);
-    const exists = file.hasWorkingTreeFile
-      ? workingTreeExists
-      : content.length > 0 || path.length > 0;
-    return {
-      originalContent: content,
-      modifiedContent: content,
-      kind: file.kind,
-      mimeType: file.mimeType,
-      originalExists: exists,
-      modifiedExists: exists,
-      originalPreviewUrl: null,
-      modifiedPreviewUrl: null,
-    };
+    if (file.hasWorkingTreeFile) {
+      const content = await getWorkingTreeContent(repoRoot, file.path);
+      return textContents(content, content);
+    }
+    const content = await getHeadSnapshot(pi, repoRoot, file.path);
+    return textContents(content, content);
   }
 
-  const comparison = file.gitDiff;
-  if (comparison == null) {
-    return {
-      originalContent: "",
-      modifiedContent: "",
-      kind: file.kind,
-      mimeType: file.mimeType,
-      originalExists: false,
-      modifiedExists: false,
-      originalPreviewUrl: null,
-      modifiedPreviewUrl: null,
-    };
-  }
-
+  if (!file.gitDiff) return emptyContents;
+  const { oldPath, newPath } = file.gitDiff;
+  let base = branchMergeBaseSha;
   if (scope === "commits") {
-    if (!commitSha) {
-      return {
-        originalContent: "",
-        modifiedContent: "",
-        kind: file.kind,
-        mimeType: file.mimeType,
-        originalExists: false,
-        modifiedExists: false,
-        originalPreviewUrl: null,
-        modifiedPreviewUrl: null,
-      };
+    if (!commitSha) return emptyContents;
+    if (!isWorkingTreeCommitSha(commitSha)) {
+      return textContents(
+        oldPath == null ? null : await getRevisionContent(pi, repoRoot, `${commitSha}^`, oldPath),
+        newPath == null ? null : await getRevisionContent(pi, repoRoot, commitSha, newPath),
+      );
     }
-    if (isWorkingTreeCommitSha(commitSha)) {
-      const repositoryHasHead = await hasHead(pi, repoRoot);
-      const originalContent =
-        repositoryHasHead && comparison.oldPath != null
-          ? await getRevisionContent(pi, repoRoot, "HEAD", comparison.oldPath)
-          : "";
-      const modifiedExists =
-        comparison.newPath != null && file.hasWorkingTreeFile
-          ? hasWorkingTreeFile(repoRoot, comparison.newPath)
-          : false;
-      const modifiedContent =
-        comparison.newPath == null
-          ? ""
-          : file.hasWorkingTreeFile
-            ? await getWorkingTreeContent(repoRoot, comparison.newPath)
-            : "";
-      return {
-        originalContent,
-        modifiedContent,
-        kind: file.kind,
-        mimeType: file.mimeType,
-        originalExists: repositoryHasHead && comparison.oldPath != null,
-        modifiedExists,
-        originalPreviewUrl: null,
-        modifiedPreviewUrl: null,
-      };
-    }
-    const originalContent =
-      comparison.oldPath == null
-        ? ""
-        : await getRevisionContent(pi, repoRoot, `${commitSha}^`, comparison.oldPath);
-    const modifiedContent =
-      comparison.newPath == null
-        ? ""
-        : await getRevisionContent(pi, repoRoot, commitSha, comparison.newPath);
-    return {
-      originalContent,
-      modifiedContent,
-      kind: file.kind,
-      mimeType: file.mimeType,
-      originalExists: comparison.oldPath != null,
-      modifiedExists: comparison.newPath != null,
-      originalPreviewUrl: null,
-      modifiedPreviewUrl: null,
-    };
+    base = (await hasHead(pi, repoRoot)) ? "HEAD" : null;
   }
 
-  if (!branchMergeBaseSha) {
-    const modifiedExists =
-      comparison.newPath != null && file.hasWorkingTreeFile
-        ? hasWorkingTreeFile(repoRoot, comparison.newPath)
-        : false;
-    const modifiedContent =
-      comparison.newPath == null
-        ? ""
-        : file.hasWorkingTreeFile
-          ? await getWorkingTreeContent(repoRoot, comparison.newPath)
-          : "";
-    return {
-      originalContent: "",
-      modifiedContent,
-      kind: file.kind,
-      mimeType: file.mimeType,
-      originalExists: false,
-      modifiedExists,
-      originalPreviewUrl: null,
-      modifiedPreviewUrl: null,
-    };
+  const original =
+    base && oldPath != null ? await getRevisionContent(pi, repoRoot, base, oldPath) : null;
+  let modified: string | null = null;
+  if (newPath != null) {
+    if (file.hasWorkingTreeFile) modified = await getWorkingTreeContent(repoRoot, newPath);
+    else if (scope === "branch" && base) modified = await getHeadSnapshot(pi, repoRoot, newPath);
   }
-
-  const originalContent =
-    comparison.oldPath == null
-      ? ""
-      : await getRevisionContent(pi, repoRoot, branchMergeBaseSha, comparison.oldPath);
-  const modifiedExists =
-    comparison.newPath != null && file.hasWorkingTreeFile
-      ? hasWorkingTreeFile(repoRoot, comparison.newPath)
-      : false;
-  const modifiedContent =
-    comparison.newPath == null
-      ? ""
-      : file.hasWorkingTreeFile
-        ? await getWorkingTreeContent(repoRoot, comparison.newPath)
-        : await getRevisionContent(pi, repoRoot, "HEAD", comparison.newPath);
-  return {
-    originalContent,
-    modifiedContent,
-    kind: file.kind,
-    mimeType: file.mimeType,
-    originalExists: comparison.oldPath != null,
-    modifiedExists,
-    originalPreviewUrl: null,
-    modifiedPreviewUrl: null,
-  };
+  return textContents(original, modified);
 }
 
 export const __testing = {

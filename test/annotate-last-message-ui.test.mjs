@@ -19,7 +19,7 @@ after(async () => {
 await mkdir(compiledExtensionDir, { recursive: true });
 await writeFile(path.join(compiledExtensionDir, "package.json"), '{"type":"module"}\n');
 
-for (const sourceName of ["theme", "ui"]) {
+for (const sourceName of ["theme", "inline-script", "ui"]) {
   const sourcePath = path.join(sourceExtensionDir, `${sourceName}.ts`);
   const source = await readFile(sourcePath, "utf8");
   const result = ts.transpileModule(source, {
@@ -71,6 +71,7 @@ test("annotation HTML replaces placeholders in one pass without corrupting inlin
         index: 0,
         startLine: 1,
         endLine: 1,
+        lineRange: "line 1",
         preview: scriptText,
       },
     ],

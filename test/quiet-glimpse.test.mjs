@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -54,10 +55,69 @@ async function waitFor(predicate, timeoutMs = 2_000) {
   }
 }
 
+async function openWithChild(openQuietGlimpse) {
+  const processes = channel("child_process");
+  let child;
+  const capture = ({ process }) => {
+    child = process;
+  };
+  processes.subscribe(capture);
+  try {
+    const window = await openQuietGlimpse("fixture");
+    return { window, child };
+  } finally {
+    processes.unsubscribe(capture);
+  }
+}
+
 for (const [name, source] of [
   ["annotate-git-diff", "extensions/annotate-git-diff/quiet-glimpse.ts"],
   ["annotate-last-message", "extensions/annotate-last-message/quiet-glimpse.ts"],
 ]) {
+  test(`${name} decodes a multibyte diagnostic across pipe reads`, async () => {
+    const host = path.join(tempRoot, `${name}-utf8.mjs`);
+    await writeFile(
+      host,
+      `
+      const diagnostic = Buffer.from("café");
+      process.stderr.write(diagnostic.subarray(0, -1));
+      process.stdin.once("data", () => {
+        process.stderr.write(diagnostic.subarray(-1));
+        process.stdin.destroy();
+        process.exitCode = 1;
+      });
+    `,
+    );
+    const { openQuietGlimpse } = await compileQuietGlimpse(source, name + "-utf8", host);
+    const { window, child } = await openWithChild(openQuietGlimpse);
+    child.stderr.once("data", () => window.send("continue"));
+    await waitFor(() => window.closed);
+    assert.equal(window.failure?.message, "café");
+  });
+
+  test(`${name} drains a final message and diagnostic before reporting abnormal exit`, async () => {
+    const host = path.join(tempRoot, `${name}-drain.mjs`);
+    await writeFile(
+      host,
+      `
+      console.log(JSON.stringify({ type: "message", data: {type:"submit"} }));
+      console.error("native failure");
+      process.exitCode = 7;
+    `,
+    );
+    const { openQuietGlimpse } = await compileQuietGlimpse(source, name + "-drain", host);
+    const { window, child } = await openWithChild(openQuietGlimpse);
+    // Hold both pipes until Node flushes them on process exit.
+    child.stdout.pause();
+    child.stderr.pause();
+    const events = [];
+    window.on("message", (data) => events.push(data.type));
+    window.on("error", (error) => events.push(error.message));
+    window.on("closed", () => events.push("closed"));
+    await waitFor(() => events.includes("closed"));
+    assert.deepEqual(events, ["submit", "native failure", "closed"]);
+  });
+
   test(
     `${name} ignores non-object protocol lines and keeps native failures non-fatal`,
     { concurrency: false },

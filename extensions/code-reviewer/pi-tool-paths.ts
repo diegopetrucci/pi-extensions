@@ -243,3 +243,60 @@ export async function resolveExistingDirectory(
   }
   return matches.values().next().value;
 }
+
+/**
+ * Resolve a subagent `cwd` param against the host cwd. Missing params keep the host cwd.
+ * Ambiguous or non-directory requests fail closed as Invalid parameters.
+ */
+export async function resolveRunCwd(baseCwd: string, requested: unknown): Promise<string> {
+  const base = path.resolve(baseCwd);
+  if (requested === undefined) return base;
+  if (typeof requested !== "string" || !requested.trim())
+    throw new Error("Invalid parameters: expected cwd to be a non-empty string when provided.");
+  let resolved: string | undefined;
+  try {
+    resolved = await resolveExistingDirectory(requested, base);
+  } catch (error) {
+    throw new Error(
+      `Invalid parameters: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!resolved) {
+    let shown = requested;
+    try {
+      shown = resolveToCwd(requested, base);
+    } catch {
+      // keep the raw string when resolution itself fails
+    }
+    throw new Error(`Invalid parameters: cwd is not an existing directory: ${shown}`);
+  }
+  return resolved;
+}
+
+/** Return the first escaping path. Each caller chooses its own allowed roots. */
+export async function firstOutsideToolPath(
+  tool: string,
+  raw: string,
+  cwd: string,
+  allowed: (candidate: string) => boolean,
+): Promise<string | undefined> {
+  const { strict, fallbacks } = toolPathCandidates(tool, raw, cwd);
+  for (const candidate of strict) {
+    const resolved = await resolveThroughSymlinks(candidate);
+    if (!allowed(resolved)) return resolved;
+  }
+  for (const variant of fallbacks) {
+    // Spelling variants can rewrite the checkout itself. Pi only uses these when present.
+    if (
+      !allowed(variant) &&
+      !(await lstat(variant).then(
+        () => true,
+        () => false,
+      ))
+    )
+      continue;
+    const resolved = await resolveThroughSymlinks(variant);
+    if (!allowed(resolved)) return resolved;
+  }
+  return undefined;
+}
