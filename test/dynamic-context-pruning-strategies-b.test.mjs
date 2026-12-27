@@ -755,3 +755,29 @@ test("pipeline via cwd: relative reads against the same session cwd are recogniz
   const r1Result = result.messages.find((m) => m.role === "toolResult" && m.toolCallId === "r1");
   assert.ok(r1Result.content[0].text.includes("pruned by dynamic-context-pruning"));
 });
+
+async function checkIncompleteReread(cwd, laterArgs) {
+  const read = createReadToolDefinition(cwd);
+  const earlierArgs = { path: "a.txt" };
+  await writeFile(path.join(cwd, "a.txt"), "a line of text\n".repeat(530) + "LAST_LINE");
+  const earlier = await read.execute("earlier", earlierArgs);
+  const later = await read.execute("later", laterArgs);
+  assert.ok(!toolResultText(later).includes("LAST_LINE"));
+  const result = runDynamicContextPruningPipeline({
+    messages: sdkReadMessages(earlierArgs, earlier, laterArgs, later),
+    cwd,
+    config: noProtectionPruningConfig(),
+    persistedDecisions: [],
+    knownIdempotencyKeys: new Set(),
+  });
+  assert.match(toolResultText(result.messages[2]), /LAST_LINE/);
+}
+
+test("zero and negative counts do not supersede a complete read", async (t) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "dcp-count-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  for (const limit of [0, -1]) await checkIncompleteReread(cwd, { path: "a.txt", limit });
+  for (const limit of [0, -1, 1.5, "2", NaN, Infinity])
+    assert.equal(computeFileReadRange({ limit }), undefined);
+  assert.equal(computeFileReadRange({ offset: Number.MAX_SAFE_INTEGER, limit: 10 }), undefined);
+});

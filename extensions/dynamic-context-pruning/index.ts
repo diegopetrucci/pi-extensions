@@ -1779,20 +1779,17 @@ export interface FileReadRange {
 }
 
 /** Compute a read's line range from its `offset`/`limit` args (see pi's `read` tool: 1-indexed offset, line-count limit). */
-export function computeFileReadRange(args: Record<string, unknown> | undefined): FileReadRange {
-  const offsetRaw = args?.offset;
-  const limitRaw = args?.limit;
-  const offset =
-    typeof offsetRaw === "number" && Number.isFinite(offsetRaw) && offsetRaw > 0
-      ? offsetRaw
-      : undefined;
-  const limit =
-    typeof limitRaw === "number" && Number.isFinite(limitRaw) && limitRaw > 0
-      ? limitRaw
-      : undefined;
-  const start = offset ?? 1;
-  const end = limit !== undefined ? lastReadLine(start, limit) : undefined;
-  return { start, end };
+export function computeFileReadRange(
+  args: Record<string, unknown> | undefined,
+): FileReadRange | undefined {
+  const start = args?.offset === undefined ? 1 : args.offset;
+  const limit = args?.limit;
+  // A supplied but unusable count gives no proof of coverage, even on a successful read.
+  if (typeof start !== "number" || !Number.isSafeInteger(start) || start < 1) return undefined;
+  if (limit === undefined) return { start, end: undefined };
+  if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1) return undefined;
+  const end = lastReadLine(start, limit);
+  return Number.isSafeInteger(end) ? { start, end } : undefined;
 }
 
 /**
@@ -1817,6 +1814,7 @@ function computeDeliveredFileReadRange(
   resultMessage: MinimalToolResultMessage,
 ): FileReadRange | undefined {
   const requestedRange = computeFileReadRange(args);
+  if (!requestedRange) return undefined;
   const details = resultMessage.details;
   if (!isRecord(details) || !("truncation" in details)) return requestedRange;
 
