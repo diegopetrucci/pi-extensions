@@ -17,6 +17,7 @@ import {
   getAutoSelectableModels,
   isModelInScope,
   findAvailableModel,
+  modelKey,
 } from "./model-scope.ts";
 import {
   type ThinkingLevel,
@@ -806,7 +807,7 @@ async function buildLibrarianCandidates(
   const seen = new Set<string>();
   const push = (model: any, details: LibrarianModelDetails) => {
     if (!model) return;
-    const key = `${model.provider}/${model.id}`.toLowerCase();
+    const key = modelKey(model);
     if (seen.has(key)) return;
     seen.add(key);
     candidates.push({ model, details });

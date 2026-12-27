@@ -11,6 +11,7 @@ import {
   getAutoSelectableModels,
   isModelInScope,
   findAvailableModel,
+  modelKey,
 } from "./model-scope.ts";
 import {
   type UsageStats,
@@ -818,7 +819,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
         });
         const pushAttempt = (candidate: ContrarianSelection | undefined) => {
           if (!candidate) return;
-          const key = `${candidate.provider}/${candidate.modelId}`.toLowerCase();
+          const key = modelKey({ provider: candidate.provider, id: candidate.modelId });
           if (seen.has(key)) return;
           seen.add(key);
           attempts.push(candidate);

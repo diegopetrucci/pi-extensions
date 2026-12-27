@@ -11,6 +11,7 @@ import {
   getAutoSelectableModels,
   isModelInScope,
   findAvailableModel,
+  modelKey,
 } from "./model-scope.ts";
 import {
   type UsageStats,
@@ -813,7 +814,7 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
         });
         const pushAttempt = (candidate: OracleSelection | undefined) => {
           if (!candidate) return;
-          const key = `${candidate.provider}/${candidate.modelId}`.toLowerCase();
+          const key = modelKey({ provider: candidate.provider, id: candidate.modelId });
           if (seen.has(key)) return;
           seen.add(key);
           attempts.push(candidate);
