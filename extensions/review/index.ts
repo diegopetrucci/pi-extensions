@@ -8,6 +8,7 @@
  * blocking-findings parser, and /end-review handoff modes.
  */
 
+import { classifyAssistantStop } from "./subagent-completion.ts";
 import type {
   ExecResult,
   ExtensionAPI,
@@ -881,19 +882,19 @@ function completedLoopTurn(
     return;
   }
 
-  if (snapshot.stopReason === "aborted") {
-    ctx.ui.notify(`Loop fixing stopped: ${pass} was aborted.`, "warning");
-    return;
-  }
-
-  if (snapshot.stopReason === "error") {
-    ctx.ui.notify(`Loop fixing stopped: ${pass} failed with an error.`, "error");
-    return;
-  }
-
-  if (snapshot.stopReason === "length") {
+  const completion = classifyAssistantStop(snapshot.stopReason);
+  if (completion.kind === "failed") {
+    const aborted = completion.stopReason === "aborted";
     ctx.ui.notify(
-      `Loop fixing stopped: ${pass} output was truncated (stopReason=length).`,
+      `Loop fixing stopped: ${pass} ${aborted ? "was aborted" : "failed with an error"}.`,
+      aborted ? "warning" : "error",
+    );
+    return;
+  }
+  if (completion.kind === "incomplete") {
+    const reason = completion.stopReason === "length" ? "output was truncated" : completion.reason;
+    ctx.ui.notify(
+      `Loop fixing stopped: ${pass} ${reason} (stopReason=${completion.stopReason}).`,
       "warning",
     );
     return;

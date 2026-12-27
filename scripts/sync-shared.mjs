@@ -350,7 +350,7 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/windows-report-open/windows-report-open.ts",
     destination: "extensions/token-report/windows-report-open.ts",
   }),
-  ...[...SDK_ROLES, "oracle", "contrarian"].map((role) =>
+  ...[...SDK_ROLES, "oracle", "contrarian", "review"].map((role) =>
     Object.freeze({
       source: "shared/subagent-answer/subagent-completion.ts",
       destination: `extensions/${role}/subagent-completion.ts`,
