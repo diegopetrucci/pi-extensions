@@ -236,6 +236,16 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/child-usage.ts`,
     }),
   ),
+  ...["oracle", "contrarian"].flatMap((role) => [
+    Object.freeze({
+      source: "shared/subagent-thinking/cli-preferences.ts",
+      destination: `extensions/${role}/cli-preferences.ts`,
+    }),
+    Object.freeze({
+      source: "shared/child-usage/cli-attempts.ts",
+      destination: `extensions/${role}/cli-attempts.ts`,
+    }),
+  ]),
   ...["oracle", "contrarian"].map((role) =>
     Object.freeze({
       source: "shared/child-usage/cli-usage.ts",
