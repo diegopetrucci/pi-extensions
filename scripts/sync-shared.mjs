@@ -111,11 +111,13 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/footer/git-status.ts",
     destination: "extensions/minimal-footer/git-status.ts",
   }),
-  ...["review", "annotate-git-diff", "triage-comments"].map((role) =>
-    Object.freeze({
-      source: "shared/git-references/git-references.ts",
-      destination: `extensions/${role}/git-references.ts`,
-    }),
+  ...["review", "annotate-git-diff", "triage-comments"].flatMap((role) =>
+    ["git-references", "command-interruption"].map((name) =>
+      Object.freeze({
+        source: `shared/${name}/${name}.ts`,
+        destination: `extensions/${role}/${name}.ts`,
+      }),
+    ),
   ),
   ...[
     "agent-workflow-audit",

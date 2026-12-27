@@ -27,6 +27,7 @@ import {
 } from "@earendil-works/pi-tui";
 import path from "node:path";
 import { promises as fs } from "node:fs";
+import { commandInterruption } from "./command-interruption.ts";
 import { pullRequestNumber, currentBranchName } from "./git-references.ts";
 import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 
@@ -519,41 +520,23 @@ async function loadProjectReviewGuidelines(cwd: string): Promise<string | null> 
   }
 }
 
+async function optionalGitOutput(pi: ExtensionAPI, args: string[]): Promise<string> {
+  const result = await pi.exec("git", args, { timeout: GIT_GH_COMMAND_TIMEOUT_MS });
+  return !commandInterruption(result) && result.code === 0 ? result.stdout.trim() : "";
+}
+
 async function getMergeBase(pi: ExtensionAPI, branch: string): Promise<string | null> {
   try {
-    const {
-      stdout: upstream,
-      code: upstreamCode,
-      killed: upstreamKilled,
-    } = await pi.exec("git", ["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], {
-      timeout: GIT_GH_COMMAND_TIMEOUT_MS,
-    });
-
-    if (!upstreamKilled && upstreamCode === 0 && upstream.trim()) {
-      const {
-        stdout: mergeBase,
-        code,
-        killed,
-      } = await pi.exec("git", ["merge-base", "HEAD", upstream.trim()], {
-        timeout: GIT_GH_COMMAND_TIMEOUT_MS,
-      });
-      if (!killed && code === 0 && mergeBase.trim()) {
-        return mergeBase.trim();
-      }
+    const upstream = await optionalGitOutput(pi, [
+      "rev-parse",
+      "--abbrev-ref",
+      `${branch}@{upstream}`,
+    ]);
+    if (upstream) {
+      const mergeBase = await optionalGitOutput(pi, ["merge-base", "HEAD", upstream]);
+      if (mergeBase) return mergeBase;
     }
-
-    const {
-      stdout: mergeBase,
-      code,
-      killed,
-    } = await pi.exec("git", ["merge-base", "HEAD", branch], {
-      timeout: GIT_GH_COMMAND_TIMEOUT_MS,
-    });
-    if (!killed && code === 0 && mergeBase.trim()) {
-      return mergeBase.trim();
-    }
-
-    return null;
+    return (await optionalGitOutput(pi, ["merge-base", "HEAD", branch])) || null;
   } catch {
     return null;
   }
@@ -562,17 +545,20 @@ async function getMergeBase(pi: ExtensionAPI, branch: string): Promise<string | 
 type CommandInterruption = "exceeded its output limit" | "timed out";
 type GitReadFailure = CommandInterruption | "failed";
 
-function commandInterruption(result: ExecResult): CommandInterruption | undefined {
-  // Pi sets killed for both output limits and timeouts.
-  if (result.truncated) return "exceeded its output limit";
-  if (result.killed) return "timed out";
+function interruptionMessage(result: ExecResult): CommandInterruption | undefined {
+  switch (commandInterruption(result)) {
+    case "truncated":
+      return "exceeded its output limit";
+    case "killed":
+      return "timed out";
+  }
 }
 
 async function listLocalBranches(pi: ExtensionAPI): Promise<string[] | GitReadFailure> {
   const result = await pi.exec("git", ["branch", "--format=%(refname:short)"], {
     timeout: GIT_GH_COMMAND_TIMEOUT_MS,
   });
-  const interruption = commandInterruption(result);
+  const interruption = interruptionMessage(result);
   if (interruption) return interruption;
   if (result.code !== 0) return "failed";
   return result.stdout
@@ -593,7 +579,7 @@ async function getRecentCommits(
   const result = await pi.exec("git", ["log", `--oneline`, `-n`, `${limit}`], {
     timeout: GIT_GH_COMMAND_TIMEOUT_MS,
   });
-  const interruption = commandInterruption(result);
+  const interruption = interruptionMessage(result);
   if (interruption) return interruption;
   const { stdout, stderr, code } = result;
   // A repository with no commits yet exits non-zero; that is an empty list, not a failure.
@@ -616,7 +602,7 @@ async function readGitStatus(
   const result = await pi.exec("git", ["status", "--porcelain"], {
     timeout: GIT_GH_COMMAND_TIMEOUT_MS,
   });
-  const interruption = commandInterruption(result);
+  const interruption = interruptionMessage(result);
   if (interruption || result.code !== 0) return { error: interruption ?? "failed" };
   const entries = result.stdout.split("\n").filter((line) => line.trim());
   return { dirty: entries.length > 0, tracked: entries.some((line) => !line.startsWith("??")) };
@@ -656,7 +642,7 @@ async function getPrInfo(
     { timeout: GIT_GH_COMMAND_TIMEOUT_MS },
   );
 
-  const interruption = commandInterruption(result);
+  const interruption = interruptionMessage(result);
   if (interruption) return interruption;
   if (result.code !== 0) return null;
 
@@ -689,7 +675,7 @@ async function checkoutPullRequest(
     const result = await pi.exec("gh", ["repo", "view", "--json", "url", "--jq", ".url"], {
       timeout: GIT_GH_COMMAND_TIMEOUT_MS,
     });
-    const interruption = commandInterruption(result);
+    const interruption = interruptionMessage(result);
     const currentRepo = result.stdout.trim();
     if (interruption || result.code !== 0 || !currentRepo) {
       ctx.ui.notify(
@@ -735,24 +721,21 @@ async function checkoutPullRequest(
   }
 
   ctx.ui.notify(`Checking out PR #${prNumber}...`, "info");
-  const { stdout, stderr, code, killed, truncated } = await pi.exec(
-    "gh",
-    ["pr", "checkout", prRef],
-    {
-      timeout: PR_CHECKOUT_TIMEOUT_MS,
-    },
-  );
-  if (truncated) {
-    ctx.ui.notify(
-      "gh pr checkout exceeded its output limit. Check the working tree before retrying.",
-      "error",
-    );
-    return null;
+  const checkout = await pi.exec("gh", ["pr", "checkout", prRef], {
+    timeout: PR_CHECKOUT_TIMEOUT_MS,
+  });
+  switch (commandInterruption(checkout)) {
+    case "truncated":
+      ctx.ui.notify(
+        "gh pr checkout exceeded its output limit. Check the working tree before retrying.",
+        "error",
+      );
+      return null;
+    case "killed":
+      ctx.ui.notify("gh pr checkout timed out; check the working tree before retrying.", "error");
+      return null;
   }
-  if (killed) {
-    ctx.ui.notify("gh pr checkout timed out; check the working tree before retrying.", "error");
-    return null;
-  }
+  const { stdout, stderr, code } = checkout;
   if (code !== 0) {
     ctx.ui.notify(`Failed to checkout PR: ${stderr || stdout || "Failed to checkout PR"}`, "error");
     return null;
@@ -768,23 +751,12 @@ async function checkoutPullRequest(
 }
 
 function getCurrentBranch(pi: ExtensionAPI) {
-  return currentBranchName(async (args) => {
-    const { stdout, code, killed } = await pi.exec("git", args, {
-      timeout: GIT_GH_COMMAND_TIMEOUT_MS,
-    });
-    return !killed && code === 0 ? stdout : "";
-  });
+  return currentBranchName((args) => optionalGitOutput(pi, args));
 }
 
 async function getDefaultBranch(pi: ExtensionAPI): Promise<string> {
-  const { stdout, code, killed } = await pi.exec(
-    "git",
-    ["symbolic-ref", "refs/remotes/origin/HEAD", "--short"],
-    { timeout: GIT_GH_COMMAND_TIMEOUT_MS },
-  );
-  if (!killed && code === 0 && stdout.trim()) {
-    return stdout.trim().replace("origin/", "");
-  }
+  const head = await optionalGitOutput(pi, ["symbolic-ref", "refs/remotes/origin/HEAD", "--short"]);
+  if (head) return head.replace("origin/", "");
 
   const branches = await getLocalBranches(pi);
   if (branches.includes("main")) return "main";
@@ -1793,7 +1765,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
       const repoCheck = await pi.exec("git", ["rev-parse", "--git-dir"], {
         timeout: GIT_GH_COMMAND_TIMEOUT_MS,
       });
-      const interruption = commandInterruption(repoCheck);
+      const interruption = interruptionMessage(repoCheck);
       if (interruption || repoCheck.code !== 0) {
         ctx.ui.notify(
           interruption ? `git rev-parse ${interruption}` : "Not a git repository",

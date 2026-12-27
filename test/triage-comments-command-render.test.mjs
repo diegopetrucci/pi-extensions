@@ -184,6 +184,35 @@ test("triage-comments command completes arguments and handles help, no-UI, and c
   assert.deepEqual(harness.execCalls, []);
 });
 
+for (const [truncated, reason] of [
+  [true, "exceeded its output limit"],
+  [false, "timed out or was cancelled"],
+]) {
+  test(`triage-comments reports when fetching review comments ${reason}`, async () => {
+    const harness = createExtensionHarness({
+      execImpl(command, args) {
+        if (command === "gh" && args[0] === "api") {
+          return { code: 143, stdout: "[[", stderr: "", killed: true, truncated };
+        }
+        const stdout =
+          args[0] === "pr"
+            ? JSON.stringify({ number: 7, url: "https://github.com/acme/widgets/pull/7" })
+            : "";
+        return { code: 0, stdout, stderr: "" };
+      },
+    });
+    triageCommentsExtension(harness.pi);
+    const { ctx, notifications } = createCommandContext();
+    await getCommand(harness, "triage-comments").handler("pr 7", ctx);
+
+    assert.deepEqual(notifications.at(-1), {
+      message: `Fetching review comments with gh ${reason}.`,
+      level: "error",
+    });
+    assert.deepEqual(harness.sentUserMessages, []);
+  });
+}
+
 test("triage-comments filters late REST replies by thread and keeps unmatched replies visible", async () => {
   const firstPage = Array.from({ length: 100 }, (_, i) => ({
     id: i + 1,
