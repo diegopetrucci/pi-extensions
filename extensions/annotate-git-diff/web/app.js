@@ -659,11 +659,14 @@ function buildTree(files) {
   return collapseTreeNode(root, true);
 }
 
+function cachePrefix(scope, commitSha = null) {
+  return scope === "commits"
+    ? `${scope}:${commitSha ?? state.selectedCommitSha ?? ""}:`
+    : `${scope}:`;
+}
+
 function cacheKey(scope, fileId, commitSha = null) {
-  if (scope === "commits") {
-    return `commits:${commitSha ?? state.selectedCommitSha ?? ""}:${fileId}`;
-  }
-  return `${scope}:${fileId}`;
+  return cachePrefix(scope, commitSha) + fileId;
 }
 
 function saveCurrentScrollPosition() {
@@ -861,14 +864,14 @@ function clearFileRequestStateByPrefixes(prefixes) {
 }
 
 function clearCommitScopedState(sha) {
-  clearFileRequestStateByPrefixes([`commits:${sha}:`]);
+  clearFileRequestStateByPrefixes([cachePrefix("commits", sha)]);
 }
 
 function clearRefreshableFileState() {
-  const prefixes = ["branch:", "all:"];
+  const prefixes = [cachePrefix("branch"), cachePrefix("all")];
   for (const commit of reviewData.commits) {
     if (commit.kind === "working-tree") {
-      prefixes.push(`commits:${commit.sha}:`);
+      prefixes.push(cachePrefix("commits", commit.sha));
     }
   }
   clearFileRequestStateByPrefixes(prefixes);
@@ -921,7 +924,7 @@ function clearWorkingTreeCommitState() {
 
 function clearCommitScopedErrors(sha) {
   for (const key of Object.keys(state.fileErrors)) {
-    if (key.startsWith(`commits:${sha}:`)) delete state.fileErrors[key];
+    if (key.startsWith(cachePrefix("commits", sha))) delete state.fileErrors[key];
   }
 }
 
@@ -940,8 +943,9 @@ function reconcileCommitState(nextCommits) {
     ...Object.keys(state.fileErrors),
     ...Object.keys(state.pendingRequestIds),
   ]) {
-    if (!key.startsWith("commits:")) continue;
-    const rest = key.slice("commits:".length);
+    const prefix = "commits:";
+    if (!key.startsWith(prefix)) continue;
+    const rest = key.slice(prefix.length);
     const separator = rest.indexOf(":");
     if (separator > 0) knownShas.add(rest.slice(0, separator));
   }
