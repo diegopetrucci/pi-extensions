@@ -181,3 +181,18 @@ export function isExactNotFound(result) {
     /(?:^\s*|\b(?:http(?:\/[\d.]+)?|status(?:\s*code)?|code|error|err!|get|head)["']?[\s:=]+["']?)(?!404\b)[45]\d\d\b(?!\.\d)/im;
   return (hasOnly404Codes || hasOnlyTargetCodes) && !conflictingStatus.test(output);
 }
+
+/** Preserve Git's ancestry ordering while skipping nonrelease tags matched by its glob. */
+export async function describeReleaseTag(git, { ref = "HEAD", firstParent = false, exclude } = {}) {
+  const args = ["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*.[0-9]*.[0-9]*"];
+  if (firstParent) args.push("--first-parent");
+  if (exclude) args.push("--exclude", exclude);
+  const skipped = new Set();
+  for (;;) {
+    const tag = (await git([...args, ref])).trim();
+    if (isReleaseVersion(tag, { tag: true })) return tag;
+    if (!tag || skipped.has(tag)) throw new Error("No reachable release tag");
+    skipped.add(tag);
+    args.push("--exclude", tag);
+  }
+}
