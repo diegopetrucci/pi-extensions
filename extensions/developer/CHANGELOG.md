@@ -2,6 +2,15 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.4] - 2026-12-27
+
+- Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
+- A reply cut off at the output limit, or one that ends on a tool call, is now an error instead of a finished answer.
+- The turn and time limits now cover the whole run, including setup and retries, and cancelling during setup stops it.
+- Run details count every tool call, not only the recent ones. The progress preview shows only the current message.
+- `write` and `edit` are refused when the checkout is the filesystem root.
+- A cancelled run stays cancelled when a last reply still arrives. Tokens and costs are added up from their parts when the provider gives no total.
+
 ## [0.1.3] - 2026-12-22
 
 - The write/edit guard now fails closed across Pi versions.

@@ -2,6 +2,13 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.24] - 2026-12-27
+
+- Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
+- Dangerous commands after an empty quoted argument (`''`) are no longer missed.
+- Prompts name the file exactly as requested, with control characters escaped.
+- `write` and `edit` paths that can't be resolved, and `file:` URLs of other machines, are blocked without asking.
+
 ## [0.1.23] - 2026-12-22
 
 - Protected-path confirmation now covers both the Pi 1.11 as-written path and the older resolution, so `@.env` and Unicode-space spellings still require confirmation.

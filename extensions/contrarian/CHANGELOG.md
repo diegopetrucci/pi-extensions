@@ -2,6 +2,17 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.30] - 2026-12-27
+
+- Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
+- A child process ended by a signal is now reported as an error, not as an answer.
+- A reply cut off at the output limit, or one that ends on a tool call, is now an error instead of a finished answer.
+- Only a model-availability error leads to a retry with another model, which can be the session's own even when you chose one.
+- An unreadable or malformed preferences file is left alone. Tool calls and preference changes stop, with a message, until you repair it and reload Pi. Before, it was ignored.
+- Works when Pi is embedded in another program: the installed Pi CLI is started. Progress shows while the answer is still coming in.
+- Model ladders refreshed for Pi 1.12.0: Claude Opus 5.6 and Sonnet 5.6 rank directly above their 5.5 counterparts on `amazon-bedrock`, `github-copilot` and `radius`. From an Anthropic session, Bedrock's GPT-6.3 Astra is now preferred over 6.2. The removed Kimi K2.7 Code entries for Vercel AI Gateway are dropped.
+- Automatic model ranking no longer takes snapshot dates, or sizes such as 70B and 128K, for version numbers.
+
 ## [0.1.29] - 2026-12-22
 
 - Refreshed the model ladders for Pi 1.11.0: Claude Opus 5.6 now ranks directly above Opus 5.5 on `anthropic`, `opencode`, `openrouter` and `vercel-ai-gateway`, and Sonnet 5.6 above Sonnet 5.5 on `anthropic` and `vercel-ai-gateway`. Both are also ranked in the generic fallback list. Opus 5.6 is now the top pick on `anthropic`, `opencode`, `openrouter` and `vercel-ai-gateway`.

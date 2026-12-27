@@ -2,6 +2,17 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.22] - 2026-12-27
+
+- **Security:** its `gh api` check missed write methods in grouped flags (`-iXDELETE`) and flags placed before `api`. It now allows only GET and HEAD.
+- Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
+- A reply cut off at the output limit, or one that ends on a tool call, is now an error instead of a finished answer.
+- The turn and 12-minute limits of the audit's subagent now include its setup, and cancelling during setup stops the audit once the current setup step ends. Collecting usage after a timeout can take up to ten seconds more.
+- Run details count every tool call, not only the recent ones.
+- Reports say when the Git status before or after the audit is missing, instead of comparing with nothing.
+- `help` inside focus notes is kept as part of the notes, and empty command segments are refused.
+- File reads work when the audited checkout is the filesystem root.
+
 ## [0.1.21] - 2026-12-22
 
 - Read-only path guards now handle Pi 1.11's path reading: Pi 1.11 reads paths as written, without stripping a leading `@` or mapping Unicode spaces, and also tries spelling variants. The guards check both the Pi 1.11 and older Pi interpretations and block the read if either leaves the checkout. Symlinks are resolved the way the filesystem follows them.

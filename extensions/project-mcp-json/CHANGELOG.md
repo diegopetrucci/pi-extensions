@@ -2,6 +2,13 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.9] - 2026-12-27
+
+- Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
+- A command or URL that is empty after variables are filled in is skipped with a warning.
+- A server whose OAuth callback port isn't a whole number from 1 to 65535 is skipped with a warning.
+- A server with an environment variable or header named `__proto__` is skipped with a warning, because Pi can silently drop it.
+
 ## [0.1.8] - 2026-12-23
 
 - Loads `pi-mcp-adapter` servers from `.mcp.json`. `disabled: true` servers are not registered; `auth: "oauth"` and `auth: false` are accepted (other `auth` values are still skipped with a warning); `lifecycle`, `idleTimeout`, `searchKeywords`, `debug`, `trace` and `directTools` are dropped with one warning per server; `requestTimeoutMs` maps to `timeout` in seconds.
