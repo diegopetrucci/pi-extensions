@@ -1,13 +1,101 @@
 import assert from "node:assert/strict";
-import fs, { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
 
-const minimalFooterModule = await extensionRuntimeLoader("minimal-footer")();
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const moduleCache = new Map();
+const transpileRoot = await mkdtemp(path.join(repoRoot, ".tmp-minimal-footer-config-render-"));
+
+after(async () => {
+  await rm(transpileRoot, { recursive: true, force: true });
+});
+
+function resolveRelativeTsImport(fromFile, specifier) {
+  const basePath = path.resolve(path.dirname(fromFile), specifier);
+  const candidates = specifier.endsWith(".ts")
+    ? [basePath]
+    : [`${basePath}.ts`, path.join(basePath, "index.ts")];
+
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+
+  throw new Error(`Could not resolve local TypeScript import ${specifier} from ${fromFile}`);
+}
+
+function rewriteRelativeImportSpecifiers(outputText, specifiers) {
+  let rewritten = outputText;
+  for (const specifier of specifiers) {
+    const replacement = specifier.endsWith(".ts")
+      ? `${specifier.slice(0, -3)}.mjs`
+      : `${specifier}.mjs`;
+    rewritten = rewritten.replaceAll(`"${specifier}"`, `"${replacement}"`);
+    rewritten = rewritten.replaceAll(`'${specifier}'`, `'${replacement}'`);
+  }
+  return rewritten;
+}
+
+async function transpileTsModule(absolutePath, seen = new Set()) {
+  if (seen.has(absolutePath)) return;
+  seen.add(absolutePath);
+
+  const relativePath = path.relative(repoRoot, absolutePath);
+  const outputPath = path.join(transpileRoot, relativePath).replace(/\.ts$/, ".mjs");
+  const sourceText = await readFile(absolutePath, "utf8");
+  const relativeSpecifiers = [];
+
+  for (const importedFile of ts.preProcessFile(sourceText, true, true).importedFiles) {
+    const specifier = importedFile.fileName;
+    if (!specifier.startsWith("./") && !specifier.startsWith("../")) continue;
+    relativeSpecifiers.push(specifier);
+    await transpileTsModule(resolveRelativeTsImport(absolutePath, specifier), seen);
+  }
+
+  const transpiled = ts.transpileModule(sourceText, {
+    fileName: absolutePath,
+    compilerOptions: {
+      module: ts.ModuleKind.ES2022,
+      target: ts.ScriptTarget.ES2022,
+    },
+    reportDiagnostics: true,
+  });
+
+  const diagnostics = transpiled.diagnostics ?? [];
+  assert.equal(
+    diagnostics.length,
+    0,
+    diagnostics
+      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))
+      .join("\n"),
+  );
+
+  await mkdir(path.dirname(outputPath), { recursive: true });
+  await writeFile(
+    outputPath,
+    rewriteRelativeImportSpecifiers(transpiled.outputText, relativeSpecifiers),
+  );
+}
+
+async function importTsModule(relativePath) {
+  const absolutePath = path.join(repoRoot, relativePath);
+  const cached = moduleCache.get(absolutePath);
+  if (cached) return cached;
+
+  await transpileTsModule(absolutePath);
+  const outputPath = path.join(transpileRoot, relativePath).replace(/\.ts$/, ".mjs");
+  const loaded = await import(pathToFileURL(outputPath).href);
+  moduleCache.set(absolutePath, loaded);
+  return loaded;
+}
+
+const minimalFooterModule = await importTsModule("extensions/minimal-footer/index.ts");
 const minimalFooterExtension = minimalFooterModule.default;
 const { loadConfig, renderFooterLines } = minimalFooterModule.__testing;
 

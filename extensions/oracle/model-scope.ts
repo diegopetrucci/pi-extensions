@@ -9,8 +9,8 @@ export type ModelSelectionContext<M extends ModelIdentity> = Scope & {
   modelRegistry: { getAvailable(): M[] | Promise<M[]> };
 };
 
-export function modelKey(model: ModelIdentity): string {
-  return JSON.stringify([model.provider.toLowerCase(), model.id.toLowerCase()]);
+function modelKey(model: ModelIdentity): string {
+  return `${model.provider}/${model.id}`.toLowerCase();
 }
 
 export function hasModelScope(ctx: Scope): boolean {

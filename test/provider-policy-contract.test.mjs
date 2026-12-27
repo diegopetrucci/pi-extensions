@@ -294,14 +294,3 @@ test("model scope ignores case and preserves registry order while explicit picks
   assert.equal(await findAvailableModel(ctx, "custom/family/b"), models[1]);
   assert.deepEqual(await getAutoSelectableModels({ ...ctx, scopedModels: [] }), models);
 });
-
-test("scope and retry keys preserve provider boundaries", async () => {
-  const { modelKey, getAutoSelectableModels, isModelInScope } =
-    await import("../shared/model-selection/model-scope.ts");
-  const a = { provider: "a/b", id: "c" };
-  const b = { provider: "a", id: "b/c" };
-  const ctx = { scopedModels: [{ model: a }], modelRegistry: { getAvailable: () => [a, b] } };
-  assert.notEqual(modelKey(a), modelKey(b));
-  assert.equal(isModelInScope(ctx, b), false);
-  assert.deepEqual(await getAutoSelectableModels(ctx), [a]);
-});

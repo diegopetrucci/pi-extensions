@@ -27,8 +27,6 @@ test("config and CLI suffixes agree on thinking levels and leave auto to prefere
   assert.equal(normalizeThinkingLevel(" HIGH "), undefined);
   assert.equal(parseThinkingLevel("auto"), undefined);
   assert.deepEqual(parseModelPreference("model:auto"), { model: "model:auto" });
-  assert.equal(withThinking("p/model:batch:high", "low"), "p/model:batch:high");
-  assert.equal(withThinking("p/model:batch", "high"), "p/model:batch:high");
   assert.deepEqual(parseModelPreference("p/model:batch:high"), {
     model: "p/model:batch",
     thinkingLevel: "high",

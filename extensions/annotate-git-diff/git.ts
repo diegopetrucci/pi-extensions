@@ -13,7 +13,7 @@ import type {
   ReviewScope,
 } from "./types.js";
 import { commandInterruption } from "./command-interruption.ts";
-import { currentBranchName, originHead } from "./git-references.ts";
+import { currentBranchName } from "./git-references.ts";
 
 interface ChangedPath {
   status: ChangeStatus;
@@ -118,12 +118,22 @@ async function getReviewUpstreamRef(pi: ExtensionAPI, repoRoot: string): Promise
   return upstream && remoteRef !== localRef ? upstream : null;
 }
 
+async function getOriginHeadRef(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
+  const output = await runGitAllowFailure(pi, repoRoot, [
+    "symbolic-ref",
+    "refs/remotes/origin/HEAD",
+    "--short",
+  ]);
+  const value = output.trim();
+  return value.length > 0 ? value : null;
+}
+
 async function findReviewBase(pi: ExtensionAPI, repoRoot: string): Promise<ReviewBaseInfo | null> {
   const candidates: string[] = [];
   const upstreamRef = await getReviewUpstreamRef(pi, repoRoot);
   if (upstreamRef) candidates.push(upstreamRef);
 
-  const originHeadRef = (await originHead((args) => runGitAllowFailure(pi, repoRoot, args)))?.ref;
+  const originHeadRef = await getOriginHeadRef(pi, repoRoot);
   if (originHeadRef) {
     candidates.push(originHeadRef);
   }

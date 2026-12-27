@@ -18,8 +18,6 @@
   },
   "files": [
     "index.ts",
-    "read-range.ts",
-    "child-usage.ts",
     "subagent-tool-calls.ts",
     "checkout-path-guard.ts",
     "subagent-mcp.ts",

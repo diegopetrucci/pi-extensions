@@ -1,4 +1,3 @@
-import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { isModelAvailabilityError } from "./model-errors.ts";
 import { formatExpandHint } from "./expand-hint.ts";
 import {
@@ -17,7 +16,6 @@ import {
   getAutoSelectableModels,
   isModelInScope,
   findAvailableModel,
-  modelKey,
 } from "./model-scope.ts";
 import {
   type ThinkingLevel,
@@ -807,7 +805,7 @@ async function buildLibrarianCandidates(
   const seen = new Set<string>();
   const push = (model: any, details: LibrarianModelDetails) => {
     if (!model) return;
-    const key = modelKey(model);
+    const key = `${model.provider}/${model.id}`.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
     candidates.push({ model, details });
@@ -1172,8 +1170,11 @@ function formatToolCall(call: ToolCall): string {
   const args =
     call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
   if (call.name === "read") {
-    const readPath = filePathArgument(args) ?? "";
-    const range = formatReadLineRange(args);
+    const readPath = typeof args.path === "string" ? args.path : "";
+    const offset = typeof args.offset === "number" ? args.offset : undefined;
+    const limit = typeof args.limit === "number" ? args.limit : undefined;
+    const range =
+      offset || limit ? `:${offset ?? 1}${limit ? `-${(offset ?? 1) + limit - 1}` : ""}` : "";
     return `read ${readPath}${range}`.trim();
   }
   if (call.name === "bash") {

@@ -17,7 +17,6 @@
   },
   "files": [
     "index.ts",
-    "object-guards.ts",
     "report.ts",
     "builtin-tools.ts",
     "windows-report-open.ts",

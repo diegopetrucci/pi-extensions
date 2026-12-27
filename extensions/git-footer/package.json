@@ -17,8 +17,6 @@
   },
   "files": [
     "index.ts",
-    "timer-limits.ts",
-    "git-references.ts",
     "git-status.ts",
     "project-trust.ts",
     "README.md",

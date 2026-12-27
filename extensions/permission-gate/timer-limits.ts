@@ -1,4 +1,4 @@
-// Generated copy of shared/footer/timer-limits.ts.
+// Generated copy of shared/timer-limits/timer-limits.ts.
 // Edit the canonical source, then run `npm run sync:shared`.
 // Do not edit this package-local copy directly.
 // Larger delays overflow Node timers and can fire almost immediately.

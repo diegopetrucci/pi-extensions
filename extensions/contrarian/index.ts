@@ -1,5 +1,3 @@
-import { registerCliPreferences, notifyCommand } from "./cli-preferences.ts";
-import { cliAttempts, formatDuration, formatUsage } from "./cli-attempts.ts";
 import { formatExpandHint } from "./expand-hint.ts";
 import { classifyAssistantStop } from "./subagent-completion.ts";
 import { renderCollapsedText, runPiChild } from "./subagent-cli.ts";
@@ -13,7 +11,6 @@ import {
   getAutoSelectableModels,
   isModelInScope,
   findAvailableModel,
-  modelKey,
 } from "./model-scope.ts";
 import {
   type UsageStats,
@@ -21,6 +18,7 @@ import {
   mergeUsageStats,
   usageStatsToToolUsage,
   addUsageStats,
+  usageSnapshot,
 } from "./cli-usage.ts";
 import { PROVIDER_MODEL_PREFERENCES, FRONTIER_PREFERENCES } from "./model-preferences.ts";
 import { type ModelPreferences, orderModels, reviewCandidateGroups } from "./model-ranking.ts";
@@ -28,6 +26,10 @@ import {
   type ThinkingLevel,
   type ThinkingLevelMap,
   THINKING_LEVELS,
+  readModelDefaults,
+  serializeModelDefaults,
+  unsavedPreferenceWarning,
+  parseThinkingLevel,
   parseModelPreference,
   withThinking,
   resolveThinking,
@@ -36,12 +38,14 @@ import {
 } from "./subagent-thinking.ts";
 import { spawn } from "node:child_process";
 
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { Usage } from "@earendil-works/pi-ai";
 import {
   getAgentDir,
   getMarkdownTheme,
+  type AgentToolResult,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
@@ -101,6 +105,11 @@ interface ContrarianUiRun {
   startedAt: number;
   selection?: ContrarianSelection;
   preview?: string;
+}
+
+interface ContrarianPreferences {
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
 }
 
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "high";
@@ -164,6 +173,82 @@ function getContrarianConfigPath(): string {
   return path.join(getAgentDir(), "extensions", CONTRARIAN_CONFIG_FILE);
 }
 
+async function readContrarianPreferences(): Promise<ContrarianPreferences> {
+  try {
+    const raw = await fs.readFile(getContrarianConfigPath(), "utf8");
+    const parsed = JSON.parse(raw) as {
+      model?: unknown;
+      defaultModel?: unknown;
+      thinkingLevel?: unknown;
+      defaultThinkingLevel?: unknown;
+    };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Expected a JSON object.");
+    }
+    for (const key of ["model", "defaultModel"] as const) {
+      if (parsed[key] !== undefined && !parseModelPreference(parsed[key]).model)
+        throw new Error(`Invalid ${key}.`);
+    }
+    for (const key of ["thinkingLevel", "defaultThinkingLevel"] as const) {
+      if (parsed[key] !== undefined && !parseThinkingLevel(parsed[key]))
+        throw new Error(`Invalid ${key}.`);
+    }
+    return {
+      ...readModelDefaults(parsed),
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+}
+
+async function writeContrarianPreferences(preferences: ContrarianPreferences): Promise<void> {
+  const configPath = getContrarianConfigPath();
+  const config = {
+    ...serializeModelDefaults(preferences),
+  };
+  await fs.mkdir(path.dirname(configPath), { recursive: true });
+  await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+}
+
+function formatContrarianPreferences(preferences: ContrarianPreferences): string {
+  const model = preferences.model ?? "auto";
+  const thinkingLevel = preferences.thinkingLevel ?? "auto";
+  return `Contrarian defaults: model=${model}, thinkingLevel=${thinkingLevel}. Config: ${getContrarianConfigPath()}`;
+}
+
+function notifyCommand(ctx: any, message: string, kind = "info"): void {
+  if (ctx.hasUI && ctx.ui) ctx.ui.notify(message, kind);
+  else if (kind === "error") console.error(message);
+  else console.log(message);
+}
+
+function formatTokens(count: number): string {
+  if (count < 1000) return count.toString();
+  if (count < 10000) return `${(count / 1000).toFixed(1)}k`;
+  if (count < 1000000) return `${Math.round(count / 1000)}k`;
+  return `${(count / 1000000).toFixed(1)}M`;
+}
+
+function formatDuration(durationMs: number): string {
+  if (durationMs < 1000) return `${durationMs}ms`;
+  if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`;
+  return `${(durationMs / 60_000).toFixed(1)}m`;
+}
+
+function formatUsage(stats: UsageStats): string {
+  const parts: string[] = [];
+  if (stats.turns) parts.push(`${stats.turns} turn${stats.turns === 1 ? "" : "s"}`);
+  if (stats.input) parts.push(`↑${formatTokens(stats.input)}`);
+  if (stats.output) parts.push(`↓${formatTokens(stats.output)}`);
+  if (stats.cacheRead) parts.push(`R${formatTokens(stats.cacheRead)}`);
+  if (stats.cacheWrite) parts.push(`W${formatTokens(stats.cacheWrite)}`);
+  if (stats.reasoning) parts.push(`T${formatTokens(stats.reasoning)}`);
+  if (stats.cost) parts.push(`$${stats.cost.toFixed(4)}`);
+  if (stats.contextTokens) parts.push(`ctx:${formatTokens(stats.contextTokens)}`);
+  return parts.join(" ");
+}
+
 function formatContrarianModelError(
   stopReason: "error" | "aborted",
   errorMessage: string | undefined,
@@ -215,6 +300,16 @@ function buildSessionFallbackSelection(
     thinkingLevelOverride,
     `Used the current session model ${model.provider}/${model.id} as a final fallback.`,
   );
+}
+
+function withFallbackReason(
+  selection: ContrarianSelection,
+  previous: ContrarianSelection,
+): ContrarianSelection {
+  return {
+    ...selection,
+    selectionReason: `${selection.selectionReason} (Fell back from ${previous.modelRef} after a model-availability error.)`,
+  };
 }
 
 const selectionReasons = {
@@ -456,16 +551,185 @@ export default function contrarianExtension(pi: ExtensionAPI) {
 function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDeps = {}) {
   const spawnImpl = deps.spawnImpl ?? spawn;
   const activeRuns = new Map<string, ContrarianUiRun>();
-  const settings = registerCliPreferences(pi, "Contrarian", getContrarianConfigPath, (ctx) => {
+  let preferences: ContrarianPreferences = {};
+  let preferenceError: string | undefined;
+  let processOnly = false;
+
+  pi.on("session_start", async (_event, ctx) => {
+    preferenceError = undefined;
+    processOnly = false;
+    try {
+      preferences = await readContrarianPreferences();
+    } catch (error) {
+      const detail =
+        error instanceof SyntaxError
+          ? "Invalid JSON."
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      const message = `Could not read Contrarian preferences at ${getContrarianConfigPath()}: ${detail} Fix the configuration and reload.`;
+      // A non-directory parent means no file can exist. Keep process-only settings usable.
+      processOnly = (error as NodeJS.ErrnoException).code === "ENOTDIR";
+      if (processOnly) preferences = {};
+      else preferenceError = message;
+      notifyCommand(ctx, message, "error");
+    }
     activeRuns.clear();
     updateContrarianUi(ctx, activeRuns);
+  });
+
+  pi.registerCommand("contrarian", {
+    description:
+      "Configure Contrarian default model and thinking level for future contrarian tool calls",
+    getArgumentCompletions: (prefix) => {
+      // Pi replaces the entire argument prefix, including the action and trailing space.
+      const [action, query, extra] = prefix.trimStart().toLowerCase().split(/\s+/);
+      if (extra !== undefined) return null;
+      let values: readonly string[];
+      if (query === undefined) values = ["status", "model", "thinking", "clear"];
+      else if (action === "thinking") values = ["auto", ...THINKING_LEVELS];
+      else if (action === "clear") values = ["all", "model", "thinking"];
+      else if (action === "model") values = ["auto"];
+      else return null;
+
+      const matches = values.filter((value) => value.startsWith(query ?? action));
+      return matches.length > 0
+        ? matches.map((label) => ({
+            label,
+            value: query === undefined ? label : `${action} ${label}`,
+          }))
+        : null;
+    },
+    handler: async (args, ctx) => {
+      if (preferenceError) return notifyCommand(ctx, preferenceError, "error");
+      const raw = args.trim();
+      const tokens = raw ? raw.split(/\s+/) : [];
+      const [command = "status", ...rest] = tokens;
+      const action = command.toLowerCase();
+      const configPath = getContrarianConfigPath();
+
+      const save = async (next: ContrarianPreferences): Promise<string | undefined> => {
+        preferences = next;
+        if (processOnly)
+          return `Preference changed for this process, but could not save ${configPath}. Fix the configuration directory and reload.`;
+        try {
+          await writeContrarianPreferences(preferences);
+          return undefined;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return unsavedPreferenceWarning(configPath, message);
+        }
+      };
+
+      if (action === "status" || action === "show") {
+        notifyCommand(ctx, formatContrarianPreferences(preferences));
+        return;
+      }
+
+      if (action === "model") {
+        const model = rest.join(" ").trim();
+        const normalizedModelAction = model.toLowerCase();
+        if (!model) {
+          notifyCommand(ctx, "Usage: /contrarian model <provider/model|auto>", "warning");
+          return;
+        }
+        if (
+          normalizedModelAction === "auto" ||
+          normalizedModelAction === "clear" ||
+          normalizedModelAction === "default"
+        ) {
+          const warning = await save({ ...preferences, model: undefined });
+          notifyCommand(
+            ctx,
+            `Contrarian default model cleared; future contrarian calls will auto-select. ${warning ?? formatContrarianPreferences(preferences)}`,
+            warning ? "warning" : "info",
+          );
+          return;
+        }
+        const parsedModel = parseModelPreference(model);
+        const next = {
+          ...preferences,
+          model: parsedModel.model,
+          thinkingLevel: parsedModel.thinkingLevel ?? preferences.thinkingLevel,
+        };
+        const warning = await save(next);
+        notifyCommand(
+          ctx,
+          `Contrarian default model set to ${parsedModel.model}. ${warning ?? formatContrarianPreferences(preferences)}`,
+          warning ? "warning" : "info",
+        );
+        return;
+      }
+
+      if (action === "thinking" || action === "think" || action === "thinking-level") {
+        const value = rest[0]?.trim().toLowerCase();
+        if (!value) {
+          notifyCommand(
+            ctx,
+            `Usage: /contrarian thinking ${THINKING_LEVELS.join(" | ")} | auto`,
+            "warning",
+          );
+          return;
+        }
+        if (value === "auto" || value === "clear" || value === "default") {
+          const warning = await save({ ...preferences, thinkingLevel: undefined });
+          notifyCommand(
+            ctx,
+            `Contrarian default thinking level cleared; future contrarian calls will use built-in defaults. ${warning ?? formatContrarianPreferences(preferences)}`,
+            warning ? "warning" : "info",
+          );
+          return;
+        }
+        const thinkingLevel = parseThinkingLevel(value);
+        if (!thinkingLevel) {
+          notifyCommand(
+            ctx,
+            `Usage: /contrarian thinking ${THINKING_LEVELS.join(" | ")} | auto`,
+            "warning",
+          );
+          return;
+        }
+        const warning = await save({ ...preferences, thinkingLevel });
+        notifyCommand(
+          ctx,
+          `Contrarian default thinking level set to ${thinkingLevel}. ${warning ?? formatContrarianPreferences(preferences)}`,
+          warning ? "warning" : "info",
+        );
+        return;
+      }
+
+      if (action === "clear" || action === "reset") {
+        const target = rest[0]?.trim().toLowerCase() || "all";
+        let next: ContrarianPreferences;
+        if (target === "all") next = {};
+        else if (target === "model") next = { ...preferences, model: undefined };
+        else if (target === "thinking" || target === "thinking-level")
+          next = { ...preferences, thinkingLevel: undefined };
+        else {
+          notifyCommand(ctx, "Usage: /contrarian clear [all|model|thinking]", "warning");
+          return;
+        }
+        const warning = await save(next);
+        notifyCommand(
+          ctx,
+          `Contrarian defaults cleared (${target}). ${warning ?? formatContrarianPreferences(preferences)}`,
+          warning ? "warning" : "info",
+        );
+        return;
+      }
+
+      notifyCommand(
+        ctx,
+        `Usage: /contrarian status | model <provider/model|auto> | thinking <${THINKING_LEVELS.join("|")}|auto> | clear [all|model|thinking]`,
+        "warning",
+      );
+    },
   });
 
   pi.registerCommand("contrarian-model", {
     description: "Show which model the contrarian would use right now",
     handler: async (_args, ctx) => {
-      if (settings.error) return notifyCommand(ctx, settings.error, "error");
-      const preferences = settings.current;
+      if (preferenceError) return notifyCommand(ctx, preferenceError, "error");
       const defaultModel = parseModelPreference(preferences.model);
       if (defaultModel.model) {
         const matched = await findAvailableModel(ctx, defaultModel.model);
@@ -525,7 +789,15 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
       const task = typeof rawTask === "string" ? rawTask.trim() : "";
       if (!task) throw new Error("Invalid parameters: expected task to be a non-empty string.");
 
-      const { configuredModel, configuredThinkingLevel, explicitModel } = settings.resolve(params);
+      if (preferenceError) throw new Error(preferenceError);
+      const explicitModel = parseModelPreference(params.model);
+      const defaultModel = parseModelPreference(preferences.model);
+      const configuredModel = explicitModel.model ?? defaultModel.model;
+      const configuredThinkingLevel =
+        params.thinkingLevel ??
+        explicitModel.thinkingLevel ??
+        preferences.thinkingLevel ??
+        defaultModel.thinkingLevel;
       const uiRun: ContrarianUiRun = {
         task,
         includeBash: params.includeBash ?? false,
@@ -534,10 +806,23 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
       activeRuns.set(toolCallId, uiRun);
       try {
         updateContrarianUi(ctx, activeRuns);
-        const { pushAttempt, finalizeResult, run } = cliAttempts<
-          ContrarianSelection,
-          ContrarianDetails
-        >(modelKey);
+        const attempts: ContrarianSelection[] = [];
+        const seen = new Set<string>();
+        const aggregateUsage = createEmptyUsage();
+        const finalizeResult = (result: {
+          content: Array<{ type: "text"; text: string }>;
+          details: ContrarianDetails;
+        }): AgentToolResult<ContrarianDetails> => ({
+          ...result,
+          ...usageSnapshot(result.details, aggregateUsage),
+        });
+        const pushAttempt = (candidate: ContrarianSelection | undefined) => {
+          if (!candidate) return;
+          const key = `${candidate.provider}/${candidate.modelId}`.toLowerCase();
+          if (seen.has(key)) return;
+          seen.add(key);
+          attempts.push(candidate);
+        };
 
         if (configuredModel) {
           const modelRef = configuredModel;
@@ -605,10 +890,15 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
           onUpdate?.(partial);
         };
 
-        return await run(signal, (attempt) => {
+        for (let index = 0; ; index++) {
+          const previous = index > 0 ? attempts[index - 1] : undefined;
+          const attempt = previous
+            ? withFallbackReason(attempts[index], previous)
+            : attempts[index];
           uiRun.selection = attempt;
           updateContrarianUi(ctx, activeRuns);
-          return runContrarian(
+
+          const result = await runContrarian(
             attempt,
             { ...params, task },
             signal,
@@ -616,7 +906,23 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
             ctx.cwd,
             spawnImpl,
           );
-        });
+          mergeUsageStats(aggregateUsage, result.details.usage);
+          if (result.ok) {
+            return finalizeResult({
+              content: [{ type: "text", text: result.output }],
+              details: result.details,
+            });
+          }
+
+          const canFallBack =
+            index < attempts.length - 1 && result.modelUnavailable && !signal?.aborted;
+          if (!canFallBack) {
+            return finalizeResult({
+              content: [{ type: "text", text: result.error }],
+              details: result.details,
+            });
+          }
+        }
       } finally {
         activeRuns.delete(toolCallId);
         updateContrarianUi(ctx, activeRuns);

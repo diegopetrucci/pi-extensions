@@ -8,7 +8,6 @@
  * blocking-findings parser, and /end-review handoff modes.
  */
 
-import { classifyAssistantStop } from "./subagent-completion.ts";
 import type {
   ExecResult,
   ExtensionAPI,
@@ -29,7 +28,7 @@ import {
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { commandInterruption } from "./command-interruption.ts";
-import { pullRequestNumber, currentBranchName, originHead } from "./git-references.ts";
+import { pullRequestNumber, currentBranchName } from "./git-references.ts";
 import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 
 const GIT_GH_COMMAND_TIMEOUT_MS = 30_000;
@@ -756,8 +755,8 @@ function getCurrentBranch(pi: ExtensionAPI) {
 }
 
 async function getDefaultBranch(pi: ExtensionAPI): Promise<string> {
-  const head = await originHead((args) => optionalGitOutput(pi, args));
-  if (head) return head.branch;
+  const head = await optionalGitOutput(pi, ["symbolic-ref", "refs/remotes/origin/HEAD", "--short"]);
+  if (head) return head.replace("origin/", "");
 
   const branches = await getLocalBranches(pi);
   if (branches.includes("main")) return "main";
@@ -882,19 +881,19 @@ function completedLoopTurn(
     return;
   }
 
-  const completion = classifyAssistantStop(snapshot.stopReason);
-  if (completion.kind === "failed") {
-    const aborted = completion.stopReason === "aborted";
-    ctx.ui.notify(
-      `Loop fixing stopped: ${pass} ${aborted ? "was aborted" : "failed with an error"}.`,
-      aborted ? "warning" : "error",
-    );
+  if (snapshot.stopReason === "aborted") {
+    ctx.ui.notify(`Loop fixing stopped: ${pass} was aborted.`, "warning");
     return;
   }
-  if (completion.kind === "incomplete") {
-    const reason = completion.stopReason === "length" ? "output was truncated" : completion.reason;
+
+  if (snapshot.stopReason === "error") {
+    ctx.ui.notify(`Loop fixing stopped: ${pass} failed with an error.`, "error");
+    return;
+  }
+
+  if (snapshot.stopReason === "length") {
     ctx.ui.notify(
-      `Loop fixing stopped: ${pass} ${reason} (stopReason=${completion.stopReason}).`,
+      `Loop fixing stopped: ${pass} output was truncated (stopReason=length).`,
       "warning",
     );
     return;

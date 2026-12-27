@@ -17,7 +17,6 @@
   },
   "files": [
     "index.ts",
-    "object-guards.ts",
     "fast.example.json",
     "project-trust.ts",
     "config-layers.ts",

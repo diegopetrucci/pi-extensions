@@ -16,7 +16,6 @@
   },
   "files": [
     "project-trust.ts",
-    "git-references.ts",
     "config-layers.ts",
     "index.ts",
     "git-status.ts",
