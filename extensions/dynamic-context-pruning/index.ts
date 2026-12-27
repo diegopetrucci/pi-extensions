@@ -4,7 +4,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { IMAGE_TOKEN_ESTIMATE, estimateTokensForText } from "./token-estimate.ts";
 import { normalizeSessionProjection as validateProjection } from "./session-projection.ts";
-import { lastReadLine } from "./read-range.ts";
+import { filePathArgument, lastReadLine } from "./read-range.ts";
 
 import {
   getAgentDir,
@@ -1753,7 +1753,7 @@ export function extractFileOpPathArg(
   args: Record<string, unknown> | undefined,
 ): string | undefined {
   if (!args || typeof args !== "object") return undefined;
-  const raw = (args.path ?? args.file_path ?? args.filePath) as unknown;
+  const raw = filePathArgument(args);
   return typeof raw === "string" && raw.trim().length > 0 ? raw : undefined;
 }
 

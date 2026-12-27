@@ -586,3 +586,13 @@ test("quiet resolver prefers host-injected keyHint and falls back to the import"
   assert.doesNotMatch(fallback.render(200)[1], /CUSTOM\+X/);
   assert.match(fallback.render(200)[1], /to expand/);
 });
+
+test("Pi path wins over historical aliases in tool previews", () => {
+  const canonical = formatQuietCallLine("read", { path: "new.txt" }, theme);
+  for (const args of [
+    { path: "new.txt", file_path: "old.txt" },
+    { file_path: "new.txt" },
+    { filePath: "new.txt" },
+  ])
+    assert.equal(formatQuietCallLine("read", args, theme), canonical);
+});

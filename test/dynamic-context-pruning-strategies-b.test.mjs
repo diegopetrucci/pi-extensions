@@ -153,6 +153,7 @@ test("extractFileOpPathArg reads the common arg names defensively", () => {
   assert.equal(extractFileOpPathArg({ path: "a.txt" }), "a.txt");
   assert.equal(extractFileOpPathArg({ file_path: "b.txt" }), "b.txt");
   assert.equal(extractFileOpPathArg({ filePath: "c.txt" }), "c.txt");
+  assert.equal(extractFileOpPathArg({ path: "new", file_path: "old" }), "new");
   assert.equal(extractFileOpPathArg({}), undefined);
   assert.equal(extractFileOpPathArg(undefined), undefined);
 });

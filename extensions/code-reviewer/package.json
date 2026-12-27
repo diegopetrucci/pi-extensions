@@ -17,6 +17,7 @@
   },
   "files": [
     "model-errors.ts",
+    "read-range.ts",
     "index.ts",
     "model-ranking.ts",
     "model-preferences.ts",

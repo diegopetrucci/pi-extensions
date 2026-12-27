@@ -18,6 +18,7 @@
   },
   "files": [
     "expand-hint.ts",
+    "read-range.ts",
     "index.ts",
     "subagent-tool-calls.ts",
     "checkout-path-guard.ts",

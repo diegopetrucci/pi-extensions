@@ -1,7 +1,7 @@
 import { BUILTIN_TOOL_NAMES, type BuiltinToolName } from "./builtin-tools.ts";
 import { homedir } from "node:os";
 import { sep } from "node:path";
-import { lastReadLine } from "./read-range.ts";
+import { filePathArgument, lastReadLine } from "./read-range.ts";
 
 import {
   keyHint,
@@ -130,17 +130,6 @@ function asRecord(args: unknown): Record<string, unknown> | undefined {
   return args && typeof args === "object" ? (args as Record<string, unknown>) : undefined;
 }
 
-function firstStringArg(args: unknown, names: string[]): string | null {
-  const record = asRecord(args);
-  if (!record) return "";
-  for (const name of names) {
-    if (Object.prototype.hasOwnProperty.call(record, name)) {
-      return str(record[name]);
-    }
-  }
-  return "";
-}
-
 function numberArg(args: unknown, name: string): number | undefined {
   const value = asRecord(args)?.[name];
   return typeof value === "number" ? value : undefined;
@@ -167,7 +156,8 @@ function formatToolTitle(toolName: string, theme: RenderTheme): string {
 }
 
 function formatPathArg(args: unknown, theme: RenderTheme, placeholder = "..."): string {
-  const path = firstStringArg(args, ["file_path", "path"]);
+  const value = filePathArgument(asRecord(args));
+  const path = value === null ? null : str(value);
   if (path === null) return invalidArgText(theme);
   return path ? theme.fg("accent", shortenPath(path)) : theme.fg("toolOutput", placeholder);
 }
