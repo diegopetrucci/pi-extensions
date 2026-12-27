@@ -1,8 +1,13 @@
+import {
+  inspectionGuard,
+  MAX_RUN_MS,
+  MAX_TURNS,
+  READ_ONLY_TOOL_NAMES,
+} from "./inspection-guard.ts";
 import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { formatExpandHint } from "./expand-hint.ts";
 import {
   classifyRunFailure,
-  createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -30,7 +35,6 @@ import type {
   ExecResult,
   ExtensionAPI,
   ExtensionCommandContext,
-  ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
@@ -45,10 +49,7 @@ import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 
 const MAX_COMMENTS = 50;
-const MAX_TURNS = 8;
-const MAX_RUN_MS = 8 * 60 * 1000;
 const FINAL_USAGE_WAIT_MS = 1000;
-const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const COLLAPSED_PREVIEW_LINES = 18;
 const GH_COMMAND_TIMEOUT_MS = 30_000;
 const GH_PR_METADATA_FIELDS = "number,title,url,headRefName,headRefOid,baseRefName,baseRefOid";
@@ -82,7 +83,6 @@ const TRIAGE_COMMAND_USAGE =
 const IMPLEMENTATION_NOTE =
   "Do not implement changes from this triage automatically; ask the parent/user which option to take before implementation.";
 
-const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
 const { getBlockedBashReason, guardBashCommand, buildSafeGitCommand } =
   createReadOnlyBash("Triage bash");
 
@@ -345,59 +345,12 @@ function ensureImplementationNote(text: string): string {
 
 const inspectFinalAssistant = createFinalAssistantInspector("triage_comments");
 
-function createTriageRuntimeGuardExtension(options: {
-  cwd: string;
-  turnsUsed?: () => number;
-  maxTurns: number;
-}): ExtensionFactory {
-  return (pi) => {
-    const turn = createTurnGuard(options);
-
-    pi.on("turn_start", async (event) => {
-      turn.start(event.turnIndex);
-    });
-
-    pi.on("tool_call", async (event) => {
-      if (!READ_ONLY_TOOL_NAMES.has(event.toolName) && !isSubagentMcpTool(event.toolName)) {
-        return {
-          block: true,
-          reason: `triage_comments exposes read-only built-in tools and MCP tools; ${event.toolName} is not allowed.`,
-        };
-      }
-
-      if (turn.isFinal()) {
-        return {
-          block: true,
-          reason: `Tool use is disabled on final triage_comments turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
-        };
-      }
-
-      const pathReason = await checkInspectionPath(options.cwd, event.toolName, event.input);
-      if (pathReason) return { block: true, reason: pathReason };
-
-      if (event.toolName === "bash") {
-        const input = event.input as { command?: unknown; timeout?: unknown };
-        if (typeof input.timeout !== "number") input.timeout = DEFAULT_BASH_TIMEOUT_SECONDS;
-        const command = typeof input.command === "string" ? input.command : "";
-        const guarded = await guardBashCommand(command, options.cwd);
-        if (guarded.reason !== undefined) return { block: true, reason: guarded.reason };
-        input.command = guarded.command;
-      }
-
-      return undefined;
-    });
-
-    pi.on("tool_result", async (event) => ({
-      content: [
-        ...(event.content ?? []),
-        {
-          type: "text",
-          text: `\n\n[triage_comments turn budget] turn ${turn.label()}`,
-        },
-      ],
-    }));
-  };
-}
+const createTriageRuntimeGuardExtension = inspectionGuard({
+  role: "triage_comments",
+  isSubagentMcpTool,
+  checkInspectionPath,
+  guardBashCommand,
+});
 
 function formatToolCall(call: ToolCall): string {
   const args =

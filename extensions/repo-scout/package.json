@@ -17,6 +17,7 @@
   },
   "files": [
     "index.ts",
+    "inspection-guard.ts",
     "read-range.ts",
     "subagent-thinking.ts",
     "subagent-tool-calls.ts",

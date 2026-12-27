@@ -1,8 +1,13 @@
+import {
+  inspectionGuard,
+  MAX_RUN_MS,
+  MAX_TURNS,
+  READ_ONLY_TOOL_NAMES,
+} from "./inspection-guard.ts";
 import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { isModelAvailabilityError } from "./model-errors.ts";
 import {
   classifyRunFailure,
-  createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -42,7 +47,7 @@ import {
 } from "./subagent-mcp.ts";
 import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
 
-import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   DefaultResourceLoader,
   SessionManager,
@@ -54,9 +59,6 @@ import { Type } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
-const MAX_TURNS = 8;
-const MAX_RUN_MS = 8 * 60 * 1000;
-const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const DEFAULT_THINKING_LEVEL = "high";
 
 const AZURE_MODEL_PREFERENCES = [
@@ -325,7 +327,6 @@ const modelPreferences: ModelPreferences = {
   versionSeparators: "dots-dashes-underscores",
 };
 
-const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
 const { getBlockedBashReason, guardBashCommand, buildSafeGitCommand } =
   createReadOnlyBash("Code Reviewer bash");
 
@@ -419,59 +420,12 @@ function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLev
 
 const inspectFinalAssistant = createFinalAssistantInspector("code_reviewer");
 
-function createCodeReviewerRuntimeGuardExtension(options: {
-  cwd: string;
-  turnsUsed?: () => number;
-  maxTurns: number;
-}): ExtensionFactory {
-  return (pi) => {
-    const turn = createTurnGuard(options);
-
-    pi.on("turn_start", async (event) => {
-      turn.start(event.turnIndex);
-    });
-
-    pi.on("tool_call", async (event) => {
-      if (!READ_ONLY_TOOL_NAMES.has(event.toolName) && !isSubagentMcpTool(event.toolName)) {
-        return {
-          block: true,
-          reason: `code_reviewer exposes read-only built-in tools and MCP tools; ${event.toolName} is not allowed.`,
-        };
-      }
-
-      if (turn.isFinal()) {
-        return {
-          block: true,
-          reason: `Tool use is disabled on final code_reviewer turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
-        };
-      }
-
-      const pathReason = await checkInspectionPath(options.cwd, event.toolName, event.input);
-      if (pathReason) return { block: true, reason: pathReason };
-
-      if (event.toolName === "bash") {
-        const input = event.input as { command?: unknown; timeout?: unknown };
-        if (typeof input.timeout !== "number") input.timeout = DEFAULT_BASH_TIMEOUT_SECONDS;
-        const command = typeof input.command === "string" ? input.command : "";
-        const guarded = await guardBashCommand(command, options.cwd);
-        if (guarded.reason !== undefined) return { block: true, reason: guarded.reason };
-        input.command = guarded.command;
-      }
-
-      return undefined;
-    });
-
-    pi.on("tool_result", async (event) => ({
-      content: [
-        ...(event.content ?? []),
-        {
-          type: "text",
-          text: `\n\n[code_reviewer turn budget] turn ${turn.label()}`,
-        },
-      ],
-    }));
-  };
-}
+const createCodeReviewerRuntimeGuardExtension = inspectionGuard({
+  role: "code_reviewer",
+  isSubagentMcpTool,
+  checkInspectionPath,
+  guardBashCommand,
+});
 
 function buildSystemPrompt(options: {
   cwd: string;

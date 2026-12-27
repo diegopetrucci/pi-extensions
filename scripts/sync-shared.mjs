@@ -364,6 +364,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/subagent-completion.ts`,
     }),
   ),
+  ...["code-reviewer", "diff-summarizer", "repo-scout", "triage-comments"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-runtime/inspection-guard.ts",
+      destination: `extensions/${role}/inspection-guard.ts`,
+    }),
+  ),
   ...SDK_ROLES.flatMap((role) =>
     ["subagent-answer", "subagent-runtime", "subagent-tool-calls"].map((helper) =>
       Object.freeze({
