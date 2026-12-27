@@ -62,7 +62,8 @@ export function mergeUsageStats(target: UsageStats, source: UsageStats | undefin
     target.costFromProvider = (target.costFromProvider ?? true) && source.costFromProvider;
   }
   target.turns += source.turns;
-  target.contextTokens = source.contextTokens || target.contextTokens;
+  // Only assistant turns replace the last context size, which may be zero.
+  if (source.turns > 0) target.contextTokens = source.contextTokens;
   return target;
 }
 
@@ -104,8 +105,9 @@ export function addUsageStats(
     costCacheWrite: cost.cacheWrite,
     costFromProvider: cost.totalFromProvider === true,
     turns: options.countTurn ? 1 : 0,
-    contextTokens: options.updateContextTokens ? usage.totalTokens : 0,
+    contextTokens: target.contextTokens,
   });
+  if (options.updateContextTokens) target.contextTokens = usage.totalTokens;
 }
 export function usageSnapshot<T extends { usage: UsageStats }>(details: T, aggregate: UsageStats) {
   const usage = cloneUsageStats(aggregate);

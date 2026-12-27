@@ -199,3 +199,20 @@ test("CLI and audit preserve components, explicit zeros and billing provenance",
     }
   }
 });
+
+test("the last assistant context may be zero, even across attempts", async () => {
+  const cli = await import("../shared/child-usage/cli-usage.ts");
+  const stats = cli.createEmptyUsage();
+  const opts = { countTurn: true, updateContextTokens: true };
+  cli.addUsageStats(stats, { totalTokens: 120 }, opts);
+  cli.addUsageStats(stats, { totalTokens: 8 });
+  const next = cli.createEmptyUsage();
+  cli.mergeUsageStats(stats, next);
+  assert.equal(stats.contextTokens, 120);
+  cli.addUsageStats(next, { totalTokens: 0 }, opts);
+  cli.mergeUsageStats(stats, next);
+  assert.equal(stats.contextTokens, 0);
+  cli.addUsageStats(stats, { totalTokens: 30 }, opts);
+  cli.addUsageStats(stats, { totalTokens: 0 }, opts);
+  assert.equal(stats.contextTokens, 0);
+});
