@@ -29,7 +29,7 @@ import {
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { commandInterruption } from "./command-interruption.ts";
-import { pullRequestNumber, currentBranchName } from "./git-references.ts";
+import { pullRequestNumber, currentBranchName, originHead } from "./git-references.ts";
 import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 
 const GIT_GH_COMMAND_TIMEOUT_MS = 30_000;
@@ -756,8 +756,8 @@ function getCurrentBranch(pi: ExtensionAPI) {
 }
 
 async function getDefaultBranch(pi: ExtensionAPI): Promise<string> {
-  const head = await optionalGitOutput(pi, ["symbolic-ref", "refs/remotes/origin/HEAD", "--short"]);
-  if (head) return head.replace("origin/", "");
+  const head = await originHead((args) => optionalGitOutput(pi, args));
+  if (head) return head.branch;
 
   const branches = await getLocalBranches(pi);
   if (branches.includes("main")) return "main";
