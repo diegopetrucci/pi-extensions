@@ -225,16 +225,7 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/pi-tool-paths/pi-tool-paths.ts",
     destination: "extensions/web-scout/pi-tool-paths.ts",
   }),
-  ...[
-    "code-reviewer",
-    "developer",
-    "diff-summarizer",
-    "librarian",
-    "repo-scout",
-    "test-runner",
-    "triage-comments",
-    "web-scout",
-  ].map((role) =>
+  ...[...SDK_ROLES, "oracle", "contrarian"].map((role) =>
     Object.freeze({
       source: "shared/child-usage/child-usage.ts",
       destination: `extensions/${role}/child-usage.ts`,
@@ -242,7 +233,7 @@ export const SYNC_PAIRS = Object.freeze([
   ),
   ...["oracle", "contrarian"].map((role) =>
     Object.freeze({
-      source: "shared/cli-usage/cli-usage.ts",
+      source: "shared/child-usage/cli-usage.ts",
       destination: `extensions/${role}/cli-usage.ts`,
     }),
   ),

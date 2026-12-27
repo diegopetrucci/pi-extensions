@@ -1,3 +1,4 @@
+import { addUsage, createEmptyUsage } from "./child-usage.ts";
 import {
   SAFE_GIT_GLOBAL_FLAGS,
   READ_ONLY_GH_API_METHODS,
@@ -1204,23 +1205,7 @@ function updateAuditUi(
   ctx.ui.setWidget(WIDGET_ID, lines, { placement: "belowEditor" });
 }
 
-type UsageRecord = {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cacheWrite1h?: number;
-  reasoning?: number;
-  totalTokens: number;
-  cost: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    total: number;
-    totalFromProvider?: boolean;
-  };
-};
+type UsageRecord = ReturnType<typeof createEmptyUsage>;
 
 // Test seam: lets tests substitute the child session factory and run timeout.
 const runtimeOverrides: {
@@ -1229,9 +1214,6 @@ const runtimeOverrides: {
   settleWaitMs: number;
 } = { createAgentSession, maxRunMs: MAX_RUN_MS, settleWaitMs: 10_000 };
 
-const num = (value: unknown): number =>
-  typeof value === "number" && Number.isFinite(value) ? value : 0;
-
 // Accumulates child-session usage per provider/model and reports it to the parent session once.
 function createUsageRecorder(fallback?: { provider?: string; model?: string }) {
   const totals = new Map<string, { provider: string; model: string; usage: UsageRecord }>();
@@ -1239,46 +1221,13 @@ function createUsageRecorder(fallback?: { provider?: string; model?: string }) {
 
   function add(provider: string | undefined, model: string | undefined, raw: unknown): void {
     if (!provider || !model || !raw || typeof raw !== "object") return;
-    const u = raw as Record<string, any>;
     const key = `${provider}\u0000${model}`;
     let entry = totals.get(key);
     if (!entry) {
-      entry = {
-        provider,
-        model,
-        usage: {
-          input: 0,
-          output: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 0,
-          cost: {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            total: 0,
-            totalFromProvider: true,
-          },
-        },
-      };
+      entry = { provider, model, usage: createEmptyUsage() };
       totals.set(key, entry);
     }
-    const t = entry.usage;
-    t.input += num(u.input);
-    t.output += num(u.output);
-    t.cacheRead += num(u.cacheRead);
-    t.cacheWrite += num(u.cacheWrite);
-    if (u.cacheWrite1h !== undefined) t.cacheWrite1h = (t.cacheWrite1h ?? 0) + num(u.cacheWrite1h);
-    if (u.reasoning !== undefined) t.reasoning = (t.reasoning ?? 0) + num(u.reasoning);
-    t.totalTokens += num(u.totalTokens);
-    t.cost.input += num(u.cost?.input);
-    t.cost.output += num(u.cost?.output);
-    t.cost.cacheRead += num(u.cost?.cacheRead);
-    t.cost.cacheWrite += num(u.cost?.cacheWrite);
-    t.cost.total += num(u.cost?.total);
-    // A model total is provider-billed only if every contributing record is.
-    if (u.cost?.totalFromProvider !== true) delete t.cost.totalFromProvider;
+    addUsage(entry.usage, raw as UsageRecord);
   }
 
   return {

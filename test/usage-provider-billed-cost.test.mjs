@@ -166,3 +166,36 @@ test("only assistant completions and compactions contribute SDK tool spend", asy
   assert.equal(total.cost.total, 2);
   assert.equal(total.totalTokens, 6);
 });
+
+test("CLI and audit preserve components, explicit zeros and billing provenance", async () => {
+  const cli = await import("../shared/child-usage/cli-usage.ts");
+  const { createUsageRecorder } = await loadExtensionTestUtils("agent-workflow-audit");
+  const partial = {
+    input: 12,
+    output: 4,
+    cacheRead: 2,
+    cost: { input: 0.12, output: 0.08, totalFromProvider: true },
+  };
+  const zero = { input: 1, totalTokens: 0, cost: { input: 1, total: 0, totalFromProvider: true } };
+  for (const [usage, tokens, cost, billed] of [
+    [partial, 18, 0.2, undefined],
+    [{ cost: { input: 0.25 } }, 0, 0.25, undefined],
+    [zero, 0, 0, true],
+  ]) {
+    const stats = cli.createEmptyUsage();
+    cli.addUsageStats(stats, usage);
+    const recorder = createUsageRecorder();
+    recorder.handleEvent({
+      type: "message_end",
+      message: { role: "assistant", provider: "p", model: "m", usage },
+    });
+    const records = [];
+    recorder.flush({ appendUsage: (r) => records.push(r.usage) });
+    assert.equal(records.length, 1);
+    for (const u of [cli.usageStatsToToolUsage(stats), ...records]) {
+      assert.equal(u.totalTokens, tokens);
+      assert.equal(u.cost.total, cost);
+      assert.equal(u.cost.totalFromProvider, billed);
+    }
+  }
+});
