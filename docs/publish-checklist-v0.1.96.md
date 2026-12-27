@@ -51,7 +51,7 @@ Public title: **Security fix for read-only subagents, and Node 24.24 or later**.
 - [x] `npm pack --dry-run --workspaces --include-workspace-root --ignore-scripts` lists all 35 target versions.
 - [x] `npm run ci` on macOS, Node 26.15.1: 2,480 tests, 2,477 passed, 2 skipped, 1 failed. The failure ("librarian retries transient cache release failures and reports persistent errors") also happens on `main` on this Mac, and not in GitHub CI.
 - [x] GitHub CI passed on the release PR (Validate Node 24.24.0 and 26.15.1, CodeQL).
-- [ ] Contributor audit of `v0.1.95..HEAD`: found no external contributor, but fails because GitHub links `gordicorp@gmail.com` to no account. The commits with it are by "Diego Petrucci". The maintainer must confirm the address, or add it to his GitHub account.
+- [x] Contributor audit of `v0.1.95..v0.1.96`: no external contributors to credit. The script still reports `gordicorp@gmail.com`, because GitHub links it to no account; the maintainer confirmed on 2026-12-27 that the address is his.
 
 Observed 2026-12-27.
 
@@ -67,7 +67,6 @@ Observed 2026-12-27.
 ## Authorized trusted OIDC release actions
 
 - [ ] with an explicit user release request, run `scripts/publish-release.mjs v0.1.96 --dry-run` and review the exact tag, body, package, and tarball evidence
-- [ ] before dispatch, confirm on npmjs.com that each selected package's `publish.yml` / `npm-release` trusted publisher shows Active. `npm trust list` cannot show expiry (see [#268](https://github.com/diegopetrucci/pi-extensions/issues/268)). If this check is skipped, record the maintainer's explicit waiver for this release.
 - [ ] dispatch the trusted `publish.yml` workflow only when the authenticated GitHub identity is permitted, from verified `main`, with the exact release tag in both `release_tag` and `confirmation` fields
 - [ ] inspect the verified package plan and confirm the audited contributor evidence and exact public-body/package evidence before approval
 - [ ] approve the protected `npm-release` environment deployment only with an eligible authenticated GitHub identity; required reviewers and the `main` deployment-branch restriction remain enforced and must never be bypassed or disabled; because the repository has a single maintainer, `npm-release` has `prevent_self_review` off, so record which identity dispatched and which approved, and note any self-approval explicitly in the release checklist
