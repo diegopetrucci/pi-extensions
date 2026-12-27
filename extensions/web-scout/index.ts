@@ -1,4 +1,4 @@
-import { filePathArgument } from "./read-range.ts";
+import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { isNonArrayRecord as isRecord } from "./object-guards.ts";
 import {
   classifyRunFailure,
@@ -500,10 +500,7 @@ function formatToolCall(call: ToolCall): string {
     call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
   if (call.name === "read") {
     const readPath = filePathArgument(args) ?? "";
-    const offset = typeof args.offset === "number" ? args.offset : undefined;
-    const limit = typeof args.limit === "number" ? args.limit : undefined;
-    const range =
-      offset || limit ? `:${offset ?? 1}${limit ? `-${(offset ?? 1) + limit - 1}` : ""}` : "";
+    const range = formatReadLineRange(args);
     return `read ${readPath}${range}`.trim();
   }
   if (call.name === "grep") {

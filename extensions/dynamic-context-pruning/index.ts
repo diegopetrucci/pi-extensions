@@ -1829,7 +1829,7 @@ function computeDeliveredFileReadRange(
   const outputLines = truncation.outputLines;
   if (typeof outputLines !== "number" || !Number.isSafeInteger(outputLines) || outputLines <= 0)
     return undefined;
-  const deliveredEnd = requestedRange.start + outputLines - 1;
+  const deliveredEnd = lastReadLine(requestedRange.start, outputLines);
   if (!Number.isSafeInteger(deliveredEnd)) return undefined;
   return {
     start: requestedRange.start,

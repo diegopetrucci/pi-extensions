@@ -1,7 +1,7 @@
 import { BUILTIN_TOOL_NAMES, type BuiltinToolName } from "./builtin-tools.ts";
 import { homedir } from "node:os";
 import { sep } from "node:path";
-import { filePathArgument, lastReadLine } from "./read-range.ts";
+import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 
 import {
   keyHint,
@@ -162,27 +162,13 @@ function formatPathArg(args: unknown, theme: RenderTheme, placeholder = "..."): 
   return path ? theme.fg("accent", shortenPath(path)) : theme.fg("toolOutput", placeholder);
 }
 
-function parseReadLineNumber(value: unknown): number | undefined {
-  if (typeof value === "string" && value.trim() !== "") value = Number(value);
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function formatReadLineRange(args: unknown, theme: RenderTheme): string {
-  const record = asRecord(args);
-  const offset = record?.offset;
-  const limit = record?.limit;
-  if (offset == null && limit == null) return "";
-  const startLine = offset == null ? 1 : parseReadLineNumber(offset);
-  if (startLine === undefined) return "";
-  if (limit == null) return theme.fg("warning", `:${startLine}`);
-  const count = parseReadLineNumber(limit);
-  if (count === undefined) return "";
-  const endLine = lastReadLine(startLine, count);
-  return theme.fg("warning", `:${startLine}${endLine ? `-${endLine}` : ""}`);
+function formatQuietRange(args: unknown, theme: RenderTheme) {
+  const range = formatReadLineRange(asRecord(args));
+  return range ? theme.fg("warning", range) : "";
 }
 
 function formatQuietReadCall(args: unknown, theme: RenderTheme): string {
-  return `${formatToolTitle("read", theme)} ${formatPathArg(args, theme)}${formatReadLineRange(args, theme)}`;
+  return `${formatToolTitle("read", theme)} ${formatPathArg(args, theme)}${formatQuietRange(args, theme)}`;
 }
 
 function formatQuietBashCall(args: unknown, theme: RenderTheme): string {

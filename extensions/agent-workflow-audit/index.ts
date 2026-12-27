@@ -1,4 +1,4 @@
-import { filePathArgument } from "./read-range.ts";
+import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { addUsage, createEmptyUsage } from "./child-usage.ts";
 import {
   SAFE_GIT_GLOBAL_FLAGS,
@@ -1159,10 +1159,7 @@ function formatToolCall(call: ToolCall): string {
   const args = asRecord(call.args) ?? {};
   if (call.name === "read") {
     const readPath = filePathArgument(args) ?? "";
-    const offset = typeof args.offset === "number" ? args.offset : undefined;
-    const limit = typeof args.limit === "number" ? args.limit : undefined;
-    const range =
-      offset || limit ? `:${offset ?? 1}${limit ? `-${(offset ?? 1) + limit - 1}` : ""}` : "";
+    const range = formatReadLineRange(args);
     return `read ${readPath}${range}`.trim();
   }
   if (call.name === "grep") {
