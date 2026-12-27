@@ -127,3 +127,42 @@ for (const role of ["oracle", "contrarian"]) {
     assert.equal(emit(merged).total, 7);
   });
 }
+
+test("child totals derive missing amounts without adding optional subcategories twice", async () => {
+  const { createEmptyUsage, addUsage } = await import("../shared/child-usage/child-usage.ts");
+  const total = createEmptyUsage();
+  addUsage(total, {
+    input: 2,
+    output: 3,
+    cacheRead: 4,
+    cacheWrite: 1,
+    cacheWrite1h: 1,
+    reasoning: 2,
+    cost: { input: 1, output: 2 },
+  });
+  addUsage(total, {
+    input: 1,
+    totalTokens: 0,
+    cost: { total: 0, input: 2, totalFromProvider: true },
+  });
+  assert.equal(total.totalTokens, 10);
+  assert.equal(total.cost.total, 3);
+  assert.equal(total.cost.totalFromProvider, undefined);
+});
+
+test("only assistant completions and compactions contribute SDK tool spend", async () => {
+  const { createEmptyUsage, addSessionEventUsage } =
+    await import("../shared/child-usage/child-usage.ts");
+  const total = createEmptyUsage(),
+    usage = usageRecord(1, true);
+  for (const event of [
+    { type: "message_end", message: { role: "assistant", usage } },
+    { type: "message_end", message: { role: "toolResult", usage } },
+    { type: "message_update", message: { role: "assistant", usage } },
+    { type: "entry_appended", entry: { type: "usage", kind: "cache_warm", usage } },
+    { type: "compaction_end", result: { usage } },
+  ])
+    addSessionEventUsage(total, event);
+  assert.equal(total.cost.total, 2);
+  assert.equal(total.totalTokens, 6);
+});

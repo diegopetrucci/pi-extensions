@@ -16,6 +16,9 @@
     "directory": "extensions/brrr"
   },
   "files": [
+    "project-trust.ts",
+    "config-layers.ts",
+    "notification-eligibility.ts",
     "index.ts",
     "assistant-message.ts",
     "README.md",

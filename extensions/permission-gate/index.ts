@@ -9,6 +9,7 @@
  */
 
 import * as path from "node:path";
+import { MAX_NODE_TIMER_DELAY_SECONDS as MAX_SHELL_TIMEOUT_SECONDS } from "./timer-limits.ts";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -21,7 +22,6 @@ const dangerousPatterns = [/\bsudo\b/i, /\b(chmod|chown)\b.*777/i];
 const protectedPathSegments = new Set([".git", "node_modules"]);
 const shellCommandSeparators = new Set([";", "&", "&&", "||", "|", "\n", "(", ")", "{", "}"]);
 const safeEnvSuffixes = new Set(["example", "examples", "template", "templates"]);
-const MAX_SHELL_TIMEOUT_SECONDS = 2_147_483_647 / 1000;
 
 type GuardDecision = { block: true; reason: string } | undefined;
 type ConfirmationContext = {

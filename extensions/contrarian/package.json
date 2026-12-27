@@ -16,12 +16,16 @@
     "directory": "extensions/contrarian"
   },
   "files": [
+    "model-errors.ts",
+    "expand-hint.ts",
+    "subagent-cli.ts",
     "index.ts",
     "model-ranking.ts",
     "model-preferences.ts",
     "model-scope.ts",
     "subagent-thinking.ts",
     "subagent-mcp.ts",
+    "cli-usage.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

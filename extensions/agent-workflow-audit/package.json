@@ -27,6 +27,7 @@
     "subagent-answer.ts",
     "subagent-runtime.ts",
     "subagent-project-trust.ts",
+    "git-read-policy.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

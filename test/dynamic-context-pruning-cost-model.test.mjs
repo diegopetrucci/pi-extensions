@@ -643,3 +643,23 @@ test("result savings, snapshots and gate tail follow the same estimator, retaini
     assert.deepEqual(gate.accepted, [decision]);
   }
 });
+
+test("a batch pays for one invalidated suffix while a per-decision estimate prices each suffix", () => {
+  const messages = [
+    { role: "user", content: "one" },
+    { role: "user", content: "two" },
+    { role: "user", content: "three" },
+  ];
+  const gate = { ...defaultConfig().gate, mode: "always-apply", cachedPriceRatio: 0.25 };
+  const candidates = [0, 1].map((position) => ({
+    position,
+    decision: { idempotencyKey: String(position) },
+    tokensRemoved: 10,
+  }));
+  const cost = (items) => evaluateNetBenefitGate(items, messages, gate, "idle", () => 100).cost;
+  const [a, b] = candidates.map((c) => cost([c]));
+  const batch = cost(candidates);
+  assert.equal(batch.penalty, a.penalty);
+  assert.ok(batch.penalty < a.penalty + b.penalty);
+  assert.equal(batch.recurringSaving, a.recurringSaving + b.recurringSaving);
+});

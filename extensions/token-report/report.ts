@@ -7,6 +7,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import {
   analyzeCurrentSessionUsage,
+  cacheTokenCount,
   createUsageTotals,
   type CacheMissEvent,
   type ModelUsage,
@@ -18,7 +19,7 @@ import {
   type UsageTimelineTurn,
   type UsageTotals,
 } from "./tokens-analyzer.ts";
-import { windowsReportOpenCommand } from "./windows-report-open.ts";
+import { reportOpenCommands } from "./windows-report-open.ts";
 
 const TOKENS_COMMAND_HELP = "Usage: /tokens";
 const REPORT_FILE_NAME = "tokens-report.html";
@@ -151,8 +152,7 @@ export function buildTokensReportHtml(
   const primaryLabel = "Primary assistant";
   const coverage = analysis.primaryAssistant.usageCoverage;
   const primaryUsage = getPrimaryUsageBreakdown(analysis);
-  const combinedCacheTotal =
-    analysis.totals.combined.cacheReadTokens + analysis.totals.combined.cacheWriteTokens;
+  const combinedCacheTotal = cacheTokenCount(analysis.totals.combined);
   const cacheTurns = analysis.primaryAssistant.timeline.filter(
     (turn) => turn.usage.cacheReadTokens > 0 || turn.usage.cacheWriteTokens > 0,
   );
@@ -490,7 +490,7 @@ function renderCacheTotalsTable(
   return renderTable(
     ["Bucket", "Cache read", "Cache write", "Cache total", "Share of bucket total"],
     rows.map(([label, usage]) => {
-      const cacheTotal = usage.cacheReadTokens + usage.cacheWriteTokens;
+      const cacheTotal = cacheTokenCount(usage);
       return [
         label,
         formatInteger(usage.cacheReadTokens),
@@ -509,7 +509,7 @@ function renderCacheTimelineTable(turns: UsageTimelineTurn[]): string {
     renderTable(
       ["Turn", "Timestamp", "Model", "Cache read", "Cache write", "Cache share"],
       turns.map((turn) => {
-        const cacheTotal = turn.usage.cacheReadTokens + turn.usage.cacheWriteTokens;
+        const cacheTotal = cacheTokenCount(turn.usage);
         return [
           String(turn.turnIndex),
           turn.timestamp,
@@ -649,17 +649,7 @@ function buildOpenReportCommands(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): OpenCommand[] {
-  switch (platform) {
-    case "win32":
-      return [windowsReportOpenCommand(path, env)];
-    case "darwin":
-      return [{ command: "open", args: [path] }];
-    default:
-      return [
-        { command: "xdg-open", args: [path] },
-        { command: "gio", args: ["open", path] },
-      ];
-  }
+  return reportOpenCommands(path, platform, env, "gio");
 }
 
 function normalizeOpenError(error: unknown): Error {
@@ -709,10 +699,16 @@ type PrimaryUsageBreakdown = {
 function getPrimaryUsageBreakdown(analysis: SessionUsageAnalysis): PrimaryUsageBreakdown {
   const cacheWarmUsage = analysis.primaryAssistant.cacheWarmUsage ?? createUsageTotals();
   const summaryUsage = analysis.primaryAssistant.summaryUsage ?? createUsageTotals();
+  const otherUsage = analysis.primaryAssistant.otherUsage ?? createUsageTotals();
   const assistantTurnUsage =
     analysis.primaryAssistant.assistantTurnUsage ??
-    subtractUsageTotals(subtractUsageTotals(analysis.totals.primary, cacheWarmUsage), summaryUsage);
-  const otherUsage = analysis.primaryAssistant.otherUsage ?? createUsageTotals();
+    subtractUsageTotals(
+      subtractUsageTotals(
+        subtractUsageTotals(analysis.totals.primary, cacheWarmUsage),
+        summaryUsage,
+      ),
+      otherUsage,
+    );
   const otherUsageByKind = analysis.primaryAssistant.otherUsageByKind ?? [];
   const cacheWarmRequestCount =
     analysis.primaryAssistant.cacheWarmRequestCount ?? (hasUsage(cacheWarmUsage) ? 1 : 0);
@@ -813,7 +809,7 @@ function formatCoverage(
 }
 
 function formatCacheUsage(usage: UsageTotals): string {
-  const cacheTotal = usage.cacheReadTokens + usage.cacheWriteTokens;
+  const cacheTotal = cacheTokenCount(usage);
   if (cacheTotal === 0) {
     return "none";
   }

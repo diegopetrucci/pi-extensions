@@ -1,3 +1,4 @@
+import { shouldNotify } from "./notification-eligibility.ts";
 /**
  * Pi brrr Extension
  *
@@ -9,13 +10,13 @@
  * - <cwd>/<pi-config-dir>/brrr.json, when the project is trusted
  */
 
+import { loadConfigLayers } from "./config-layers.ts";
+import type { ProjectConfigContext } from "./project-trust.ts";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { promisify } from "node:util";
 import {
-  CONFIG_DIR_NAME,
-  getAgentDir,
   type ExtensionAPI,
   type ExtensionCommandContext,
   type SessionEntry,
@@ -44,11 +45,6 @@ interface BrrrPayload {
   open_url?: string;
   image_url?: string;
 }
-
-type ProjectConfigContext = {
-  cwd: string;
-  isProjectTrusted?: () => boolean;
-};
 
 const DEFAULT_CONFIG: BrrrConfig = {
   enabled: true,
@@ -98,16 +94,8 @@ function mergeConfig(base: BrrrConfig, overrides: Partial<BrrrConfig>): BrrrConf
   };
 }
 
-function canReadProjectConfig(ctx: ProjectConfigContext): boolean {
-  return typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
-
 function loadConfig(ctx: ProjectConfigContext): BrrrConfig {
-  const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "brrr.json"));
-  const projectConfig = canReadProjectConfig(ctx)
-    ? readConfigFile(join(ctx.cwd, CONFIG_DIR_NAME, "brrr.json"))
-    : {};
-  return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);
+  return loadConfigLayers(ctx, "brrr.json", "cwd", DEFAULT_CONFIG, readConfigFile, mergeConfig);
 }
 
 function resolveWebhook(raw: string): string | undefined {
@@ -264,8 +252,7 @@ export default function brrrExtension(pi: ExtensionAPI) {
 
   pi.on("agent_settled", async (_event, ctx) => {
     const config = loadConfig(ctx);
-    if (!config.enabled) return;
-    if (config.onlyWhenInteractive && !ctx.hasUI) return;
+    if (!shouldNotify(config, ctx.hasUI)) return;
 
     const webhook = resolveWebhook(config.webhook);
     if (!webhook || !isBrrrWebhookUrl(webhook)) return;

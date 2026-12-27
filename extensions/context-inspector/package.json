@@ -20,6 +20,9 @@
     "object-guards.ts",
     "index.ts",
     "windows-report-open.ts",
+    "token-estimate.ts",
+    "session-projection.ts",
+    "model-window.ts",
     "README.md",
     "CHANGELOG.md",
     ".pi-fleet-tested-version"

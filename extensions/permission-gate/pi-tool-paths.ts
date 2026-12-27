@@ -272,3 +272,31 @@ export async function resolveRunCwd(baseCwd: string, requested: unknown): Promis
   }
   return resolved;
 }
+
+/** Return the first escaping path. Each caller chooses its own allowed roots. */
+export async function firstOutsideToolPath(
+  tool: string,
+  raw: string,
+  cwd: string,
+  allowed: (candidate: string) => boolean,
+): Promise<string | undefined> {
+  const { strict, fallbacks } = toolPathCandidates(tool, raw, cwd);
+  for (const candidate of strict) {
+    const resolved = await resolveThroughSymlinks(candidate);
+    if (!allowed(resolved)) return resolved;
+  }
+  for (const variant of fallbacks) {
+    // Spelling variants can rewrite the checkout itself. Pi only uses these when present.
+    if (
+      !allowed(variant) &&
+      !(await lstat(variant).then(
+        () => true,
+        () => false,
+      ))
+    )
+      continue;
+    const resolved = await resolveThroughSymlinks(variant);
+    if (!allowed(resolved)) return resolved;
+  }
+  return undefined;
+}

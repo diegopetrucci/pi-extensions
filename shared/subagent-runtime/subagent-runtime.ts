@@ -270,3 +270,95 @@ export function createSubagentTurnBudget(maxTurns: number) {
       exhausted() && !detail.includes(reason) ? `${reason}. ${detail}` : detail,
   };
 }
+
+type CreateAgentSessionOptions = NonNullable<
+  Parameters<typeof import("@earendil-works/pi-coding-agent").createAgentSession>[0]
+>;
+export function getModelRuntimeOption(ctx: {
+  modelRegistry?: unknown;
+}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
+  const modelRuntime = (
+    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
+  )?.runtime;
+  return modelRuntime ? { modelRuntime } : {};
+}
+
+// Explicit factories and prompts are supplied by the role. Never load ambient resources.
+export function isolatedLoaderOptions(
+  cwd: string,
+  agentDir: string,
+  settingsManager: NonNullable<CreateAgentSessionOptions["settingsManager"]>,
+) {
+  return {
+    cwd,
+    agentDir,
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+  };
+}
+
+// Let MCP close its child connections before disposing the session.
+export async function disposeSubagentSession(
+  session: { extensionRunner?: unknown; dispose(): void } | undefined,
+): Promise<void> {
+  if (!session) return;
+  try {
+    const runner = session.extensionRunner as
+      | {
+          hasHandlers(n: string): boolean;
+          emit(e: { type: string; reason: string }): Promise<unknown>;
+        }
+      | undefined;
+    if (runner?.hasHandlers("session_shutdown")) {
+      await runner.emit({ type: "session_shutdown", reason: "quit" });
+    }
+  } catch {
+    // Shutdown errors must not prevent dispose.
+  }
+  session.dispose();
+}
+
+// Use the run budget across fallback sessions, while respecting the host turn index.
+export function createTurnGuard(options: { maxTurns: number; turnsUsed?: () => number }) {
+  let index = 0;
+  return {
+    start(turnIndex: number) {
+      index = Math.max(turnIndex, options.turnsUsed?.() ?? 0);
+    },
+    isFinal: () => index >= options.maxTurns - 1,
+    label: () => `${Math.min(index + 1, options.maxTurns)}/${options.maxTurns}`,
+  };
+}
+
+export function classifyRunFailure(
+  error: unknown,
+  aborted: boolean,
+): { status: "aborted" | "error"; message: string; error?: string } {
+  const message = aborted ? "Aborted" : error instanceof Error ? error.message : String(error);
+  return {
+    status: aborted ? "aborted" : "error",
+    message,
+    error: aborted ? undefined : message,
+  };
+}
+
+export function createSubagentAbortController(abortChild: () => void, onCallerAbort: () => void) {
+  let callerAborted = false;
+  return {
+    get callerAborted() {
+      return callerAborted;
+    },
+    abortForCleanup() {
+      abortChild();
+    },
+    abortFromCaller() {
+      callerAborted = true;
+      onCallerAbort();
+      abortChild();
+    },
+  };
+}

@@ -1,4 +1,12 @@
-import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import {
+  classifyRunFailure,
+  createTurnGuard,
+  disposeSubagentSession,
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
 import {
   type ThinkingLevel,
   type ThinkingLevelMap,
@@ -7,9 +15,9 @@ import {
   resolveThinkingWithNote,
 } from "./subagent-thinking.ts";
 import { resolveRunCwd } from "./pi-tool-paths.ts";
-import { assertToolPathInsideCwd, getUnsafePathPatternReason } from "./checkout-path-guard.ts";
+import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { formatToolHistory, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -18,6 +26,7 @@ import {
   isMcpCompatibleVersion,
   isSubagentMcpTool,
 } from "./subagent-mcp.ts";
+import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
 
 import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import {
@@ -35,27 +44,6 @@ const MAX_TURNS = 8;
 const MAX_RUN_MS = 8 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const DEFAULT_THINKING_LEVEL = "medium";
-
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = (
-      session as unknown as {
-        extensionRunner?: {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        };
-      }
-    ).extensionRunner;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
 
 const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
 const { getBlockedBashReason, buildSafeGitCommand, tokenizeSegment, getExecutableName } =
@@ -113,87 +101,11 @@ type PiModel = {
 type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
 type CreateAgentSessionModel = CreateAgentSessionOptions["model"];
 
-function getModelRuntimeOption(ctx: {
-  modelRegistry?: unknown;
-}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
-  const modelRuntime = (
-    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
-  )?.runtime;
-  return modelRuntime ? { modelRuntime } : {};
-}
-
 function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
   return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
 }
 
-function createEmptyUsage(): Usage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
-
-// Tracks whether every usage record added to an accumulator was provider-billed.
-// Absent entry = empty accumulator (flag omitted).
-const providerBilledCostState = new WeakMap<Usage, boolean>();
-
-function addUsage(total: Usage, usage: Usage): void {
-  total.input += usage.input || 0;
-  total.output += usage.output || 0;
-  total.cacheRead += usage.cacheRead || 0;
-  total.cacheWrite += usage.cacheWrite || 0;
-  if (usage.cacheWrite1h !== undefined)
-    total.cacheWrite1h = (total.cacheWrite1h ?? 0) + usage.cacheWrite1h;
-  if (usage.reasoning !== undefined) total.reasoning = (total.reasoning ?? 0) + usage.reasoning;
-  total.totalTokens += usage.totalTokens || 0;
-  total.cost.input += usage.cost?.input || 0;
-  total.cost.output += usage.cost?.output || 0;
-  total.cost.cacheRead += usage.cost?.cacheRead || 0;
-  total.cost.cacheWrite += usage.cost?.cacheWrite || 0;
-  total.cost.total += usage.cost?.total || 0;
-  const allProviderBilled =
-    (providerBilledCostState.get(total) ?? true) && usage.cost?.totalFromProvider === true;
-  providerBilledCostState.set(total, allProviderBilled);
-  if (allProviderBilled) total.cost.totalFromProvider = true;
-  else delete total.cost.totalFromProvider;
-}
-
-function addAssistantMessageUsage(total: Usage, message: unknown): void {
-  const assistant = message as AssistantLikeMessage;
-  if (assistant?.role !== "assistant" || !assistant.usage || typeof assistant.usage !== "object")
-    return;
-  addUsage(total, assistant.usage as Usage);
-}
-
-function addSessionEventUsage(total: Usage, event: unknown): void {
-  const sessionEvent = event as {
-    type?: string;
-    message?: unknown;
-    result?: { usage?: Usage };
-  };
-  if (sessionEvent?.type === "message_end")
-    return void addAssistantMessageUsage(total, sessionEvent.message);
-  if (sessionEvent?.type === "compaction_end" && sessionEvent.result?.usage)
-    addUsage(total, sessionEvent.result.usage);
-}
-
 const inspectFinalAssistant = createFinalAssistantInspector("diff_summarizer");
-
-function classifyRunFailure(
-  error: unknown,
-  aborted: boolean,
-): { status: "aborted" | "error"; message: string; error?: string } {
-  const message = aborted ? "Aborted" : error instanceof Error ? error.message : String(error);
-  return {
-    status: aborted ? "aborted" : "error",
-    message,
-    error: aborted ? undefined : message,
-  };
-}
 
 function createDiffSummarizerRuntimeGuardExtension(options: {
   cwd: string;
@@ -201,10 +113,10 @@ function createDiffSummarizerRuntimeGuardExtension(options: {
   maxTurns: number;
 }): ExtensionFactory {
   return (pi) => {
-    let currentTurn = 0;
+    const turn = createTurnGuard(options);
 
     pi.on("turn_start", async (event) => {
-      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
+      turn.start(event.turnIndex);
     });
 
     pi.on("tool_call", async (event) => {
@@ -215,44 +127,15 @@ function createDiffSummarizerRuntimeGuardExtension(options: {
         };
       }
 
-      if (currentTurn >= options.maxTurns - 1) {
+      if (turn.isFinal()) {
         return {
           block: true,
           reason: `Tool use is disabled on final diff_summarizer turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
         };
       }
 
-      if (event.toolName === "read") {
-        const reason = await assertToolPathInsideCwd(
-          options.cwd,
-          (event.input as { path?: unknown }).path,
-          "read",
-        );
-        if (reason) return { block: true, reason };
-      }
-
-      if (event.toolName === "grep" || event.toolName === "find" || event.toolName === "ls") {
-        const reason = await assertToolPathInsideCwd(
-          options.cwd,
-          (event.input as { path?: unknown }).path,
-          event.toolName,
-        );
-        if (reason) return { block: true, reason };
-        if (event.toolName === "grep") {
-          const globReason = getUnsafePathPatternReason(
-            (event.input as { glob?: unknown }).glob,
-            "grep glob",
-          );
-          if (globReason) return { block: true, reason: globReason };
-        }
-        if (event.toolName === "find") {
-          const patternReason = getUnsafePathPatternReason(
-            (event.input as { pattern?: unknown }).pattern,
-            "find pattern",
-          );
-          if (patternReason) return { block: true, reason: patternReason };
-        }
-      }
+      const pathReason = await checkInspectionPath(options.cwd, event.toolName, event.input);
+      if (pathReason) return { block: true, reason: pathReason };
 
       if (event.toolName === "bash") {
         const input = event.input as { command?: unknown; timeout?: unknown };
@@ -273,7 +156,7 @@ function createDiffSummarizerRuntimeGuardExtension(options: {
         ...(event.content ?? []),
         {
           type: "text",
-          text: `\n\n[diff_summarizer turn budget] turn ${Math.min(currentTurn + 1, options.maxTurns)}/${options.maxTurns}`,
+          text: `\n\n[diff_summarizer turn budget] turn ${turn.label()}`,
         },
       ],
     }));
@@ -321,24 +204,9 @@ function formatToolCall(call: ToolCall): string {
   return call.name;
 }
 
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const seconds = Math.round(ms / 100) / 10;
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.round((seconds % 60) * 10) / 10;
-  return `${minutes}m ${remainingSeconds}s`;
-}
-
 function appendRunDetails(report: string, details: RunDetails): string {
   const trimmed = report.trim();
-  const toolSummary = formatToolHistory(details, formatToolCall);
-  const duration = formatDuration((details.endedAt ?? Date.now()) - details.startedAt);
-  const modelSummary = details.modelRef ? `model ${details.modelRef}` : "model unknown";
-  const thinkingSummary = details.effectiveThinkingLevel
-    ? `thinking ${details.effectiveThinkingLevel}${details.thinkingLevelNote ? ` (${details.thinkingLevelNote})` : ""}`
-    : "thinking unknown";
-  const suffix = `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${totalToolCalls(details)} tool call(s); duration ${duration}; cwd ${details.cwd}; ${toolSummary}.`;
+  const suffix = formatRunSummary(details, formatToolCall);
   if (!trimmed)
     return `- Diff source: unknown\n- What changed: no summary was produced.\n- Requirements:\n  - Unclear from diff: the isolated diff_summarizer session returned no assistant text.${suffix}`;
   return `${trimmed}${suffix}`;
@@ -450,14 +318,7 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
-          cwd,
-          agentDir: getAgentDir(),
-          settingsManager: isolatedSettingsManager,
-          noExtensions: true,
-          noSkills: true,
-          noPromptTemplates: true,
-          noThemes: true,
-          noContextFiles: true,
+          ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
           extensionFactories: [
             createDiffSummarizerRuntimeGuardExtension({
               cwd,
@@ -495,7 +356,7 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
               sessionManager: SessionManager.inMemory(cwd),
               model: model as CreateAgentSessionModel,
               thinkingLevel: thinking.effective,
-              tools: ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS],
+              tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
             }),
           (late) => disposeSubagentSession(late.session),
         );

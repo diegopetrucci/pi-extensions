@@ -1,6 +1,23 @@
-import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import {
+  SAFE_GIT_GLOBAL_FLAGS,
+  GH_GLOBAL_OPTIONS_WITH_VALUE,
+  MUTATING_GH_API_METHODS,
+  READ_ONLY_GIT_SUBCOMMANDS,
+  isSafeGitBranchCommand,
+  isSafeGitRemoteCommand,
+} from "./git-read-policy.ts";
+import {
+  createSubagentAbortController as createAuditAbortController,
+  classifyRunFailure,
+  createTurnGuard,
+  disposeSubagentSession,
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
 import * as path from "node:path";
-import { assertToolPathInsideCwd } from "./checkout-path-guard.ts";
+import { checkInspectionPath, assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { readFinalAssistant } from "./subagent-answer.ts";
 import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
@@ -40,6 +57,8 @@ const { isKeyRelease, isKeyRepeat } = piTui as {
 };
 /** Window in which a second Esc confirms audit cancellation. */
 const ESC_CANCEL_WINDOW_MS = 1000;
+const INSPECTION_TOOLS = ["read", "grep", "find", "ls"];
+const AUDIT_TOOLS = [...INSPECTION_TOOLS, "bash"];
 const MAX_TOOL_CALLS_TO_KEEP = 120;
 const MAX_RUN_MS = 12 * 60 * 1000;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 120;
@@ -47,14 +66,26 @@ const MAX_BASH_TIMEOUT_SECONDS = 300;
 const COLLAPSED_REPORT_LINES = 24;
 const GIT_STATUS_TIMEOUT_MS = 15_000;
 
-const USAGE = `Usage: /agent-workflow-audit [--yes] [--plan-only] [focus notes]
+const AUDIT_OPTIONS = [
+  { key: "yes", flag: "--yes", aliases: ["-y"], help: "Skip the interactive safety confirmation." },
+  {
+    key: "planOnly",
+    flag: "--plan-only",
+    aliases: ["--dry-run"],
+    help: "Read docs/manifests and report the intended workflow without running project commands.",
+  },
+  { key: "help", flag: "--help", aliases: ["-h", "help"], help: "Show this help." },
+] as const;
+const USAGE = `Usage: /agent-workflow-audit ${AUDIT_OPTIONS.filter(
+  (option) => option.key !== "help",
+)
+  .map((option) => "[" + option.flag + "]")
+  .join(" ")} [focus notes]
 
 Runs an isolated Agent Workflow Audit subagent. The subagent does the noisy repo inspection, command execution, failures, and retries in an in-memory child session, then returns only its final report to the main session.
 
 Options:
-  --yes, -y       Skip the interactive safety confirmation.
-  --plan-only     Read docs/manifests and report the intended workflow without running project commands.
-  --help, -h      Show this help.`;
+${AUDIT_OPTIONS.map(({ flag, aliases, help }) => "  " + [flag, ...aliases].join(", ").padEnd(24) + help).join("\n")}`;
 
 type AuditStatus = "running" | "done" | "error" | "aborted";
 type AuditMode = "execute" | "plan-only";
@@ -92,33 +123,17 @@ type ParsedArgs = {
   error?: string;
 };
 
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-
-function getModelRuntimeOption(ctx: {
-  modelRegistry?: unknown;
-}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
-  const modelRuntime = (
-    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
-  )?.runtime;
-  return modelRuntime ? { modelRuntime } : {};
-}
-
 function parseArgs(args: string): ParsedArgs {
   const parts = args.trim().split(/\s+/).filter(Boolean);
   const focusParts: string[] = [];
   const parsed: ParsedArgs = { help: false, yes: false, planOnly: false };
 
   for (const part of parts) {
-    if (part === "--help" || part === "-h" || (part === "help" && parts.length === 1)) {
-      parsed.help = true;
-      continue;
-    }
-    if (part === "--yes" || part === "-y") {
-      parsed.yes = true;
-      continue;
-    }
-    if (part === "--plan-only" || part === "--dry-run") {
-      parsed.planOnly = true;
+    const option = AUDIT_OPTIONS.find(
+      ({ flag, aliases }) => part === flag || aliases.some((alias) => part === alias),
+    );
+    if (option && (part.startsWith("-") || parts.length === 1)) {
+      parsed[option.key] = true;
       continue;
     }
     if (part.startsWith("-")) {
@@ -215,39 +230,6 @@ function inspectFinalAssistant(messages: unknown[]): AuditAssistantOutcome {
   };
 }
 
-function classifyRunFailure(
-  error: unknown,
-  callerAborted: boolean,
-): { status: "aborted" | "error"; message: string; error?: string } {
-  const message = callerAborted
-    ? "Aborted"
-    : error instanceof Error
-      ? error.message
-      : String(error);
-  return {
-    status: callerAborted ? "aborted" : "error",
-    message,
-    error: callerAborted ? undefined : message,
-  };
-}
-
-function createAuditAbortController(abortChild: () => void, onCallerAbort: () => void) {
-  let callerAborted = false;
-  return {
-    get callerAborted() {
-      return callerAborted;
-    },
-    abortForCleanup() {
-      abortChild();
-    },
-    abortFromCaller() {
-      callerAborted = true;
-      onCallerAbort();
-      abortChild();
-    },
-  };
-}
-
 function renderCollapsedReport(report: string, lineLimit = COLLAPSED_REPORT_LINES): string {
   const lines = report.trim().split("\n");
   if (lines.length <= lineLimit) return lines.join("\n");
@@ -307,15 +289,6 @@ async function gitStatusShort(
   return result.stdout.trim();
 }
 
-function getUnsafePatternReason(value: unknown, label: string): string | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "string") return `${label} must be a string.`;
-  if (path.isAbsolute(value)) return `${label} must be relative to the audited checkout.`;
-  if (/(^|[/\\])\.\.(?:[/\\]|$)/.test(value))
-    return `${label} must not traverse outside the audited checkout.`;
-  return undefined;
-}
-
 type TokenizedSegment = { tokens: string[]; reason?: string };
 
 const SAFE_DIRECT_COMMANDS = new Set([
@@ -344,101 +317,12 @@ const SAFE_DIRECT_COMMANDS = new Set([
 // Teardowns for children whose prompt outlived the settle window; run on prompt settle or parent shutdown.
 const deferredTeardowns = new Set<() => Promise<void>>();
 
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(session: AgentSession | undefined): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = (
-      session as unknown as {
-        extensionRunner?: {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        };
-      }
-    ).extensionRunner;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
+const AUDIT_GIT_SUBCOMMANDS = new Set([...READ_ONLY_GIT_SUBCOMMANDS, "branch", "grep"]);
 
-const READ_ONLY_GIT_SUBCOMMANDS = new Set([
-  "blame",
-  "branch",
-  "cat-file",
-  "describe",
-  "diff",
-  "for-each-ref",
-  "grep",
-  "log",
-  "ls-files",
-  "ls-tree",
-  "merge-base",
-  "name-rev",
-  "remote",
-  "rev-parse",
-  "shortlog",
-  "show",
-  "show-ref",
-  "status",
-  "whatchanged",
-]);
-
-const SAFE_GIT_GLOBAL_FLAGS = new Set(["--no-pager", "--no-optional-locks"]);
-const SAFE_GIT_BRANCH_FLAGS = new Set([
-  "-a",
-  "--all",
-  "-r",
-  "--remotes",
-  "-v",
-  "-vv",
-  "--verbose",
-  "-l",
-  "--list",
-  "--show-current",
-  "--column",
-  "--no-column",
-  "--color",
-  "--no-color",
-  "-i",
-  "--ignore-case",
-]);
-const SAFE_GIT_BRANCH_VALUE_FLAGS = new Set([
-  "--contains",
-  "--no-contains",
-  "--merged",
-  "--no-merged",
-  "--points-at",
-  "--sort",
-  "--format",
-]);
 // Flags that make `git branch` list instead of create a branch from positional args.
-const GIT_BRANCH_LISTING_FLAGS = new Set([
-  "-a",
-  "--all",
-  "-r",
-  "--remotes",
-  "-l",
-  "--list",
-  "--contains",
-  "--no-contains",
-  "--merged",
-  "--no-merged",
-  "--points-at",
-]);
-const GH_GLOBAL_OPTIONS_WITH_VALUE = new Set([
-  "--repo",
-  "-R",
-  "--hostname",
-  "--jq",
-  "-q",
-  "--template",
-]);
+
 const GH_API_FIELD_FLAGS = new Set(["-f", "-F", "--field", "--raw-field", "--input"]);
-const MUTATING_GH_API_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
 const READ_ONLY_GH_SUBCOMMANDS: Record<string, Set<string> | undefined> = {
   api: undefined,
   auth: new Set(["status"]),
@@ -825,40 +709,6 @@ function getGitSubcommand(tokens: string[]): {
   return { subcommand: tokens[index]?.toLowerCase(), index };
 }
 
-function isSafeGitBranchCommand(tokens: string[], subcommandIndex: number): boolean {
-  const args = tokens.slice(subcommandIndex + 1);
-  if (args.length === 0) return true;
-  let hasListingMode = false;
-  let hasPositional = false;
-  for (const arg of args) {
-    if (!arg.startsWith("-")) {
-      hasPositional = true;
-      continue;
-    }
-    const name = arg.split("=", 1)[0] ?? "";
-    const hasValue = arg.includes("=");
-    if (!hasValue && SAFE_GIT_BRANCH_FLAGS.has(arg)) {
-      if (GIT_BRANCH_LISTING_FLAGS.has(arg)) hasListingMode = true;
-      continue;
-    }
-    if (SAFE_GIT_BRANCH_VALUE_FLAGS.has(name)) {
-      if (GIT_BRANCH_LISTING_FLAGS.has(name)) hasListingMode = true;
-      continue;
-    }
-    return false;
-  }
-  if (args.includes("--show-current")) return !hasPositional;
-  return !hasPositional || hasListingMode;
-}
-
-function isSafeGitRemoteCommand(tokens: string[], subcommandIndex: number): boolean {
-  const args = tokens.slice(subcommandIndex + 1);
-  if (args.length === 0) return true;
-  if (args.length === 1 && (args[0] === "-v" || args[0] === "--verbose")) return true;
-  const action = args.find((arg) => !arg.startsWith("-"));
-  return action === "show" || action === "get-url";
-}
-
 function getUnsafeGitFlagReason(tokens: string[]): string | undefined {
   for (const token of tokens.slice(1)) {
     const lower = token.toLowerCase();
@@ -891,13 +741,13 @@ function getBlockedGitReason(tokens: string[]): string | undefined {
   const parsed = getGitSubcommand(tokens);
   if (parsed.reason) return parsed.reason;
   if (!parsed.subcommand) return undefined;
-  if (!READ_ONLY_GIT_SUBCOMMANDS.has(parsed.subcommand)) {
+  if (!AUDIT_GIT_SUBCOMMANDS.has(parsed.subcommand)) {
     return `Agent Workflow Audit blocks git ${parsed.subcommand}; only known read-only git subcommands are allowed.`;
   }
   if (parsed.subcommand === "branch" && !isSafeGitBranchCommand(tokens, parsed.index)) {
     return "Agent Workflow Audit allows git branch only for read-only listing/show-current/contains/merged queries.";
   }
-  if (parsed.subcommand === "remote" && !isSafeGitRemoteCommand(tokens, parsed.index)) {
+  if (parsed.subcommand === "remote" && !isSafeGitRemoteCommand(tokens, parsed.index, true)) {
     return "Agent Workflow Audit allows git remote only for read-only list/show/get-url queries.";
   }
   return undefined;
@@ -1180,58 +1030,34 @@ function createAuditRuntimeGuardExtension(options: {
   planOnly: boolean;
 }): ExtensionFactory {
   return (pi) => {
-    let currentTurn = 0;
+    const turn = createTurnGuard(options);
 
     pi.on("turn_start", async (event) => {
-      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
+      turn.start(event.turnIndex);
     });
 
     pi.on("tool_call", async (event) => {
-      if (
-        !["read", "grep", "find", "ls", "bash"].includes(event.toolName) &&
-        !isSubagentMcpTool(event.toolName)
-      ) {
+      if (!AUDIT_TOOLS.includes(event.toolName) && !isSubagentMcpTool(event.toolName)) {
         return {
           block: true,
           reason: `agent-workflow-audit exposes only read, grep, find, ls, guarded bash, and MCP tools; ${event.toolName} is not allowed.`,
         };
       }
 
-      if (currentTurn >= options.maxTurns - 1) {
+      if (turn.isFinal()) {
         return {
           block: true,
           reason: `Tool use is disabled on final agent-workflow-audit turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
         };
       }
 
-      if (event.toolName === "read") {
-        const reason = await assertToolPathInsideCwd(
-          options.cwd,
-          (event.input as { path?: unknown }).path,
-          "read",
-          "audited checkout",
-        );
-        if (reason) return { block: true, reason };
-      }
-
-      if (event.toolName === "grep" || event.toolName === "find" || event.toolName === "ls") {
-        const input = asRecord(event.input) ?? {};
-        const reason = await assertToolPathInsideCwd(
-          options.cwd,
-          input.path,
-          event.toolName,
-          "audited checkout",
-        );
-        if (reason) return { block: true, reason };
-        if (event.toolName === "grep") {
-          const globReason = getUnsafePatternReason(input.glob, "grep glob");
-          if (globReason) return { block: true, reason: globReason };
-        }
-        if (event.toolName === "find") {
-          const patternReason = getUnsafePatternReason(input.pattern, "find pattern");
-          if (patternReason) return { block: true, reason: patternReason };
-        }
-      }
+      const pathReason = await checkInspectionPath(
+        options.cwd,
+        event.toolName,
+        event.input,
+        "audited checkout",
+      );
+      if (pathReason) return { block: true, reason: pathReason };
 
       if (event.toolName === "bash") {
         const input = event.input as { command?: unknown; timeout?: unknown };
@@ -1254,7 +1080,7 @@ function createAuditRuntimeGuardExtension(options: {
         ...(event.content ?? []),
         {
           type: "text",
-          text: `\n\n[agent-workflow-audit turn budget] turn ${Math.min(currentTurn + 1, options.maxTurns)}/${options.maxTurns}`,
+          text: `\n\n[agent-workflow-audit turn budget] turn ${turn.label()}`,
         },
       ],
     }));
@@ -1292,7 +1118,7 @@ Workflow:
 
 Constraints:
 - Do not fix application code or failing tests. Do not edit, write, move, delete, commit, checkout, reset, clean, push, publish, deploy, or mutate GitHub.
-- Use built-in read/grep/find/ls for file inspection. Use bash only for safe documented project commands or read-only local inspection. Configured MCP tools are also available and run without confirmation; use them only to gather evidence or context, not for state-changing actions unless the task explicitly requires it. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.
+- Use built-in ${INSPECTION_TOOLS.join("/")} for file inspection. Use bash only for safe documented project commands or read-only local inspection. Configured MCP tools are also available and run without confirmation; use them only to gather evidence or context, not for state-changing actions unless the task explicitly requires it. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.
 - Do not paste raw full logs. Summarize command output and include short excerpts only when needed to prove a finding.
 - Never present a command as successful unless tool output showed success.
 - Mark inferred steps as assumptions.
@@ -1651,14 +1477,7 @@ async function runAudit(
     );
     const turns = createSubagentTurnBudget(MAX_TURNS);
     const resourceLoader = new DefaultResourceLoader({
-      cwd,
-      agentDir: getAgentDir(),
-      settingsManager: isolatedSettingsManager,
-      noExtensions: true,
-      noSkills: true,
-      noPromptTemplates: true,
-      noThemes: true,
-      noContextFiles: true,
+      ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
       extensionFactories: [
         createAuditRuntimeGuardExtension({
           cwd,
@@ -1685,9 +1504,7 @@ async function runAudit(
     await guard.step(() => resourceLoader.reload());
     checkCancelled();
 
-    const tools = options.planOnly
-      ? ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS]
-      : ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS];
+    const tools = [...(options.planOnly ? INSPECTION_TOOLS : AUDIT_TOOLS), ...SUBAGENT_MCP_TOOLS];
     const created = await guard.step(
       () =>
         runtimeOverrides.createAgentSession({
@@ -1976,7 +1793,7 @@ export default function agentWorkflowAuditExtension(pi: ExtensionAPI) {
     description:
       "Run an isolated repo workflow audit and return only the final report to this session",
     getArgumentCompletions: (prefix) => {
-      const commands = ["--yes", "--plan-only", "--help"];
+      const commands = AUDIT_OPTIONS.map((option) => option.flag);
       const normalized = prefix.trim().toLowerCase();
       const matches = commands.filter((command) => command.startsWith(normalized));
       return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;

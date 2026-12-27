@@ -1,11 +1,7 @@
+import { loadConfigLayers } from "./config-layers.ts";
+import type { ProjectConfigContext } from "./project-trust.ts";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import {
-  CONFIG_DIR_NAME,
-  getAgentDir,
-  type ExtensionAPI,
-  type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const EXTENSION_ID = "fast";
 const ANTHROPIC_PROVIDER_ID = "anthropic";
@@ -85,11 +81,6 @@ type SessionState = {
   lastInjectedModel?: string;
 };
 
-type ProjectConfigContext = {
-  cwd: string;
-  isProjectTrusted?: () => boolean;
-};
-
 type RecursivePartial<T> = {
   [P in keyof T]?: T[P] extends object ? RecursivePartial<T[P]> : T[P];
 };
@@ -127,28 +118,15 @@ function mergeConfig(base: FastConfig, overrides: RecursivePartial<FastConfig>):
   };
 }
 
-function canReadProjectConfig(ctx: ProjectConfigContext): boolean {
-  return typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
-
-function findProjectConfigPath(cwd: string): string {
-  let current = cwd;
-  while (true) {
-    const candidate = join(current, CONFIG_DIR_NAME, "fast.json");
-    if (existsSync(candidate)) return candidate;
-
-    const parent = dirname(current);
-    if (parent === current) return join(cwd, CONFIG_DIR_NAME, "fast.json");
-    current = parent;
-  }
-}
-
 function loadConfig(ctx: ProjectConfigContext): FastConfig {
-  const globalConfig = readConfigFile(join(getAgentDir(), "extensions", "fast.json"));
-  const projectConfig = canReadProjectConfig(ctx)
-    ? readConfigFile(findProjectConfigPath(ctx.cwd))
-    : {};
-  return mergeConfig(mergeConfig(DEFAULT_CONFIG, globalConfig), projectConfig);
+  return loadConfigLayers(
+    ctx,
+    "fast.json",
+    "ancestors",
+    DEFAULT_CONFIG,
+    readConfigFile,
+    mergeConfig,
+  );
 }
 
 function isPayloadRecord(payload: unknown): payload is PayloadRecord {
@@ -187,8 +165,7 @@ function getEligibility(ctx: ExtensionContext, includeServiceTier = true): Eligi
       return {
         eligible: false,
         modelKey: key,
-        reason:
-          "Fast mode is only enabled for Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2, and Claude Mythos 5.2",
+        reason: `Fast mode is only enabled for ${[...ANTHROPIC_SUPPORTED_MODELS].join(", ")}`,
       };
     }
 
@@ -233,7 +210,7 @@ function getEligibility(ctx: ExtensionContext, includeServiceTier = true): Eligi
       return {
         eligible: false,
         modelKey: key,
-        reason: `current API is ${model.api}, not openai-responses or openai-completions`,
+        reason: `current API is ${model.api}, not ${[...OPENAI_API_IDS].join(" or ")}`,
       };
     }
 
@@ -241,8 +218,7 @@ function getEligibility(ctx: ExtensionContext, includeServiceTier = true): Eligi
       return {
         eligible: false,
         modelKey: key,
-        reason:
-          "Fast mode is only enabled for GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.2 Astra, GPT-6.1 Sol, GPT-6.1 Terra, GPT-5.6 Sol, GPT-6 Astra, GPT-6 Sol, and GPT-6 Luna on direct OpenAI APIs",
+        reason: `Fast mode is only enabled for ${[...OPENAI_API_SUPPORTED_MODELS].join(", ")} on direct OpenAI APIs`,
       };
     }
 
@@ -339,30 +315,25 @@ function getUltrafastEligibility(ctx: ExtensionContext): Eligibility {
   };
 }
 
-function updateStatus(ctx: ExtensionContext, state: SessionState): void {
+function updateStatus(ctx: ExtensionContext, state: SessionState, evaluated?: Eligibility): void {
   if (!ctx.hasUI) return;
   if (!state.config.showStatus) {
     ctx.ui.setStatus(EXTENSION_ID, undefined);
     return;
   }
 
-  if (state.ultrafast) {
-    const eligibility = getUltrafastEligibility(ctx);
-    ctx.ui.setStatus(EXTENSION_ID, eligibility.eligible ? "ultrafast" : undefined);
-    return;
-  }
-
-  const eligibility = getEligibility(ctx, false);
-  ctx.ui.setStatus(EXTENSION_ID, isFastEnabled(state) && eligibility.eligible ? "fast" : undefined);
+  const eligibility =
+    evaluated ?? (state.ultrafast ? getUltrafastEligibility(ctx) : getEligibility(ctx, false));
+  const label = state.ultrafast ? "ultrafast" : isFastEnabled(state) ? "fast" : undefined;
+  ctx.ui.setStatus(EXTENSION_ID, eligibility.eligible ? label : undefined);
 }
 
-function getStatusMessage(ctx: ExtensionContext, state: SessionState): string {
+function getStatusMessage(state: SessionState, eligibility: Eligibility): string {
   const injected = state.lastInjectedAt
     ? ` Last injected for ${state.lastInjectedModel ?? "unknown model"} ${Math.max(0, Math.round((Date.now() - state.lastInjectedAt) / 1000))}s ago.`
     : "";
 
   if (state.ultrafast) {
-    const eligibility = getUltrafastEligibility(ctx);
     if (eligibility.eligible) {
       return `Ultrafast mode is on (session only) and eligible for ${eligibility.modelKey}; requested service_tier=${OPENAI_ULTRAFAST_SERVICE_TIER}. Actual API pricing is 6x Standard, but Pi's current cost display omits this premium.${injected}`;
     }
@@ -370,7 +341,6 @@ function getStatusMessage(ctx: ExtensionContext, state: SessionState): string {
   }
 
   const enabled = isFastEnabled(state);
-  const eligibility = getEligibility(ctx, enabled);
   const active = enabled && eligibility.eligible;
 
   if (active) {
@@ -403,11 +373,11 @@ function withAnthropicFastBeta(betas: unknown[] | undefined): unknown[] {
 
 function injectUltrafastPayload(
   payload: unknown,
+  eligibility: Eligibility,
   ctx: ExtensionContext,
   state: SessionState,
 ): PayloadRecord | undefined {
   if (!state.ultrafast) return undefined;
-  const eligibility = getUltrafastEligibility(ctx);
   if (!eligibility.eligible || !eligibility.serviceTier) return undefined;
   if (!isPayloadRecord(payload)) return undefined;
   if (payload.model !== ctx.model?.id) return undefined;
@@ -420,11 +390,11 @@ function injectUltrafastPayload(
 
 function injectFastPayload(
   payload: unknown,
+  eligibility: Eligibility,
   ctx: ExtensionContext,
   state: SessionState,
 ): PayloadRecord | undefined {
   if (state.ultrafast || !isFastEnabled(state)) return undefined;
-  const eligibility = getEligibility(ctx);
   if (!eligibility.eligible || !eligibility.provider) return undefined;
   if (!isPayloadRecord(payload)) return undefined;
   if (payload.model !== ctx.model?.id) return undefined;
@@ -477,8 +447,8 @@ function toggleUltrafast(ctx: ExtensionContext, state: SessionState): void {
   }
 
   state.ultrafast = true;
-  updateStatus(ctx, state);
-  ctx.ui.notify(getStatusMessage(ctx, state), "info");
+  updateStatus(ctx, state, eligibility);
+  ctx.ui.notify(getStatusMessage(state, eligibility), "info");
 }
 
 export default function fastExtension(pi: ExtensionAPI) {
@@ -519,6 +489,7 @@ export default function fastExtension(pi: ExtensionAPI) {
         );
         return;
       }
+      return updateStatus(ctx, state, eligibility);
     }
     updateStatus(ctx, state);
   });
@@ -535,13 +506,14 @@ export default function fastExtension(pi: ExtensionAPI) {
         );
         return undefined;
       }
-      const nextPayload = injectUltrafastPayload(event.payload, ctx, state);
-      updateStatus(ctx, state);
+      const nextPayload = injectUltrafastPayload(event.payload, eligibility, ctx, state);
+      updateStatus(ctx, state, eligibility);
       return nextPayload;
     }
 
-    const nextPayload = injectFastPayload(event.payload, ctx, state);
-    updateStatus(ctx, state);
+    const eligibility = getEligibility(ctx, isFastEnabled(state));
+    const nextPayload = injectFastPayload(event.payload, eligibility, ctx, state);
+    updateStatus(ctx, state, eligibility);
     return nextPayload;
   });
 
@@ -576,8 +548,9 @@ export default function fastExtension(pi: ExtensionAPI) {
           return;
         }
         state.override = isFastEnabled(state) ? "off" : "on";
-        updateStatus(ctx, state);
-        ctx.ui.notify(getStatusMessage(ctx, state), "info");
+        const eligibility = getEligibility(ctx, isFastEnabled(state));
+        updateStatus(ctx, state, eligibility);
+        ctx.ui.notify(getStatusMessage(state, eligibility), "info");
         return;
       }
 

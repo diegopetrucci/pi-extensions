@@ -1,53 +1,16 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import test, { after } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import ts from "typescript";
+import test from "node:test";
+import {
+  fetchOpenAICodexUsage,
+  formatUsageStatus,
+  formatUsageSummary,
+  isOpenAICodexProvider,
+  isOpenAIProvider,
+} from "../extensions/minimal-footer/openai-usage.ts";
 
-const testDir = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(testDir, "..");
-const moduleCache = new Map();
-const transpileRoot = await mkdtemp(path.join(repoRoot, ".tmp-openai-usage-"));
-
-after(async () => {
-  await rm(transpileRoot, { recursive: true, force: true });
-});
-
-async function importTsModule(relativePath) {
-  const absolutePath = path.join(repoRoot, relativePath);
-  const cached = moduleCache.get(absolutePath);
-  if (cached) return cached;
-
-  const sourceText = await readFile(absolutePath, "utf8");
-  const transpiled = ts.transpileModule(sourceText, {
-    fileName: absolutePath,
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-    reportDiagnostics: true,
-  });
-
-  const diagnostics = transpiled.diagnostics ?? [];
-  assert.equal(
-    diagnostics.length,
-    0,
-    diagnostics
-      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))
-      .join("\n"),
-  );
-
-  const outputPath = path.join(transpileRoot, relativePath).replace(/\.ts$/, ".mjs");
-  await mkdir(path.dirname(outputPath), { recursive: true });
-  await writeFile(outputPath, transpiled.outputText);
-  assert.equal(existsSync(outputPath), true);
-
-  const loaded = await import(pathToFileURL(outputPath).href);
-  moduleCache.set(absolutePath, loaded);
-  return loaded;
-}
+const repoRoot = path.resolve(import.meta.dirname, "..");
 
 function fakeCodexToken(accountId, payload = {}) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -59,14 +22,6 @@ function fakeCodexToken(accountId, payload = {}) {
     },
   })}.fixture-signature`;
 }
-
-const {
-  fetchOpenAICodexUsage,
-  formatUsageStatus,
-  formatUsageSummary,
-  isOpenAICodexProvider,
-  isOpenAIProvider,
-} = await importTsModule("extensions/minimal-footer/openai-usage.ts");
 
 function withPatchedFetch(mockFetch, run) {
   const originalFetch = globalThis.fetch;

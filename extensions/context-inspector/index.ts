@@ -4,14 +4,19 @@ import { tmpdir } from "node:os";
 import { scriptJson } from "./inline-script.ts";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { windowsReportOpenCommand } from "./windows-report-open.ts";
+import { reportOpenCommands } from "./windows-report-open.ts";
 import {
   CONFIG_DIR_NAME,
   type ExtensionAPI,
   type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
+import { normalizeSessionProjection } from "./session-projection.ts";
+import { isVirtualModel, isKnownContextWindow as isKnownPositiveNumber } from "./model-window.ts";
 
-const IMAGE_TOKEN_ESTIMATE = 1200;
+import {
+  IMAGE_TOKEN_ESTIMATE,
+  estimateTokensForText as estimateTextTokens,
+} from "./token-estimate.ts";
 const DETAIL_TEXT_LIMIT = 16_000;
 const PREVIEW_TEXT_LIMIT = 700;
 const COMPACTION_SUMMARY_PREFIX =
@@ -359,11 +364,6 @@ function formatTokens(tokens: number | null | undefined): string {
   return `${(rounded / 1_000_000).toFixed(1)}M`;
 }
 
-function estimateTextTokens(text: string): number {
-  if (!text) return 0;
-  return Math.max(1, Math.ceil(text.length / 4));
-}
-
 function makeDetail(text: string, redact: boolean): string {
   if (redact) return text ? `[redacted ${text.length.toLocaleString()} characters]` : "";
   if (text.length <= DETAIL_TEXT_LIMIT) return text;
@@ -389,16 +389,8 @@ function safeJson(value: unknown): string {
 
 const isRecord = isObjectLike;
 
-function isKnownPositiveNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
-}
-
 function isKnownNonNegativeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function isVirtualModel(model: unknown): boolean {
-  return isRecord(model) && model.api === "pi-virtual";
 }
 
 function getContentBlocks(content: unknown): MinimalContentBlock[] {
@@ -877,20 +869,6 @@ function collectCurrentContextEntries(branchEntries: MinimalEntry[]): MinimalEnt
   return result;
 }
 
-function isProjectionSourceEntry(value: unknown): value is MinimalEntry {
-  return (
-    isRecord(value) &&
-    typeof value.type === "string" &&
-    value.type.length > 0 &&
-    typeof value.id === "string" &&
-    value.id.length > 0
-  );
-}
-
-function isProjectionMessage(value: unknown): value is MinimalMessage {
-  return isRecord(value) && typeof value.role === "string" && value.role.length > 0;
-}
-
 function resolveSessionProjection(
   ctx: ExtensionCommandContext,
 ): MinimalSessionProjection | undefined {
@@ -901,32 +879,7 @@ function resolveSessionProjection(
   if (typeof buildProjection !== "function") return undefined;
 
   const projection = safeCall(() => buildProjection.call(sessionManager));
-  if (!isRecord(projection) || !Array.isArray(projection.entries)) return undefined;
-
-  const entries: MinimalProjectionEntry[] = [];
-  for (const candidate of projection.entries) {
-    if (
-      !isRecord(candidate) ||
-      !isProjectionSourceEntry(candidate.sourceEntry) ||
-      !Array.isArray(candidate.messages)
-    )
-      return undefined;
-    if (!candidate.messages.every(isProjectionMessage)) return undefined;
-    entries.push({
-      sourceEntry: candidate.sourceEntry,
-      messages: candidate.messages,
-    });
-  }
-  // `entries` is the provenance-bearing canonical projection. Keep validating
-  // the optional flattened field for compatibility, but derive the list used by
-  // the report from entries so a stale/invented flattened list cannot reintroduce
-  // omitted history or nested metadata as transcript messages.
-  if (
-    "messages" in projection &&
-    (!Array.isArray(projection.messages) || !projection.messages.every(isProjectionMessage))
-  )
-    return undefined;
-  return { entries };
+  return normalizeSessionProjection(projection) as MinimalSessionProjection | undefined;
 }
 
 function resolveCurrentContextEntries(
@@ -1315,9 +1268,7 @@ function buildOpenReportCommand(
   url: string,
   env: NodeJS.ProcessEnv = process.env,
 ): { command: string; args: string[]; cwd?: string } {
-  if (platform === "darwin") return { command: "open", args: [url] };
-  if (platform === "win32") return windowsReportOpenCommand(url, env);
-  return { command: "xdg-open", args: [url] };
+  return reportOpenCommands(url, platform, env, "none")[0];
 }
 
 async function openReport(
@@ -1642,9 +1593,8 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 			]));
 		}
 	}
-	function renderDonut(ds) {
+	function renderDonut(ds, total) {
 		const cats = ds.stats.categories.filter(c => c.displayTokens > 0);
-		const total = cats.reduce((sum, c) => sum + c.displayTokens, 0) || 1;
 		let cursor = 0;
 		const stops = cats.map((c) => {
 			const start = cursor;
@@ -1665,9 +1615,8 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 			]));
 		}
 	}
-	function renderStack(ds) {
+	function renderStack(ds, total) {
 		const stack = $('stack'); stack.replaceChildren();
-		const total = ds.stats.categories.reduce((sum, c) => sum + c.displayTokens, 0) || 1;
 		for (const c of ds.stats.categories.filter(c => c.displayTokens > 0)) {
 			const span = el('span', { title: c.label + ': ' + fmt(c.displayTokens), style: 'width:' + Math.max(0.4, (c.displayTokens / total) * 100) + '%; background:' + c.color });
 			stack.append(span);
@@ -1759,8 +1708,9 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; 
 		$('dataset-current').classList.toggle('active', state.dataset === 'current');
 		$('dataset-full').classList.toggle('active', state.dataset === 'full');
 		renderCards(ds);
-		renderDonut(ds);
-		renderStack(ds);
+		const chartTotal = ds.stats.categories.reduce((sum,c) => sum + Math.max(0,c.displayTokens), 0) || 1;
+		renderDonut(ds, chartTotal);
+		renderStack(ds, chartTotal);
 		renderAggregate('top-tools', ds.stats.topTools, 'toolName');
 		renderAggregate('top-paths', ds.stats.topPaths, 'path');
 		renderAggregate('top-turns', ds.stats.topTurns, 'turn');

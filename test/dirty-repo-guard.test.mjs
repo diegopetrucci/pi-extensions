@@ -280,3 +280,44 @@ test("dirty-repo-guard ignores whitespace-only status output and treats dismisse
   ]);
   assert.deepEqual(notifications, [{ message: "Commit your changes first", level: "warning" }]);
 });
+
+test("the session guards can independently cancel a fork or a switch", async () => {
+  const handlers = new Map();
+  const pi = {
+    on(name, handler) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    exec: async () => ({ stdout: " M tracked.txt", code: 0 }),
+  };
+  for (const role of ["confirm-destructive", "dirty-repo-guard"])
+    (await loadExtension(`extensions/${role}/index.ts`))(pi);
+  for (const name of ["session_before_switch", "session_before_fork"]) {
+    const event = { reason: "resume", entryId: "deadbeef" };
+    const subscribers = handlers.get(name);
+    assert.equal(subscribers.length, 2);
+    for (const [hasUI, allowSwitch, allowDirty, expected] of [
+      [false, false, false, [false, true]],
+      [true, true, false, [false, true]],
+      [true, false, true, [true, false]],
+      [true, true, true, [false, false]],
+    ]) {
+      const ctx = {
+        hasUI,
+        sessionManager: { getEntries: () => [{ type: "message", message: { role: "user" } }] },
+        ui: {
+          notify() {},
+          confirm: async () => allowSwitch,
+          select: async (label, choices) =>
+            (label.startsWith("Fork") ? allowSwitch : allowDirty) ? choices[0] : choices[1],
+        },
+      };
+      const results = await Promise.all(subscribers.map((fn) => fn(event, ctx)));
+      assert.deepEqual(
+        results.map((r) => !!r?.cancel),
+        expected,
+      );
+    }
+  }
+});

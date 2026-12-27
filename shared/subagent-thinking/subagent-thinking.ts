@@ -124,3 +124,38 @@ export function applyModelAttemptDetails(
   details.thinkingLevelClamped = thinking.clamped || undefined;
   details.thinkingLevelNote = thinking.note;
 }
+
+type StoredDefaults = {
+  model?: unknown;
+  defaultModel?: unknown;
+  thinkingLevel?: unknown;
+  defaultThinkingLevel?: unknown;
+};
+export function readModelDefaults(raw: StoredDefaults, parse = parseModelPreference) {
+  const current = parse(raw.model),
+    legacy = parse(raw.defaultModel);
+  return {
+    model: current.model ?? legacy.model,
+    thinkingLevel:
+      parseThinkingLevel(raw.thinkingLevel) ??
+      parseThinkingLevel(raw.defaultThinkingLevel) ??
+      current.thinkingLevel ??
+      legacy.thinkingLevel,
+  };
+}
+export function serializeModelDefaults({
+  model,
+  thinkingLevel,
+}: {
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+}) {
+  return {
+    ...(model ? { model } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+}
+export function unsavedPreferenceWarning(path: string, message: string) {
+  return `Preference changed for this process, but could not save ${path}: ${message}`;
+}

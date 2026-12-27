@@ -1,3 +1,9 @@
+import { formatExpandHint } from "./expand-hint.ts";
+import { renderCollapsedText, runPiChild } from "./subagent-cli.ts";
+import {
+  isTransientErrorMessage,
+  isUnavailableAfterRetries as isModelAvailabilityError,
+} from "./model-errors.ts";
 import {
   type ModelSelectionContext as SelectionContext,
   hasModelScope,
@@ -5,12 +11,23 @@ import {
   isModelInScope,
   findAvailableModel,
 } from "./model-scope.ts";
+import {
+  type UsageStats,
+  createEmptyUsage,
+  mergeUsageStats,
+  usageStatsToToolUsage,
+  addUsageStats,
+  usageSnapshot,
+} from "./cli-usage.ts";
 import { PROVIDER_MODEL_PREFERENCES, FRONTIER_PREFERENCES } from "./model-preferences.ts";
 import { type ModelPreferences, orderModels, reviewCandidateGroups } from "./model-ranking.ts";
 import {
   type ThinkingLevel,
   type ThinkingLevelMap,
   THINKING_LEVELS,
+  readModelDefaults,
+  serializeModelDefaults,
+  unsavedPreferenceWarning,
   parseThinkingLevel,
   parseModelPreference,
   withThinking,
@@ -19,14 +36,13 @@ import {
   appendThinkingLevelClampReason,
 } from "./subagent-thinking.ts";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { StringDecoder } from "node:string_decoder";
+
 import type { Usage } from "@earendil-works/pi-ai";
 import {
   getAgentDir,
-  getPackageDir,
   getMarkdownTheme,
   type AgentToolResult,
   type ExtensionAPI,
@@ -34,7 +50,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type, type TUnsafe } from "typebox";
-import { SUBAGENT_MCP_TOOLS } from "./subagent-mcp.ts";
+import { cliReadTools, SUBAGENT_MCP_TOOLS } from "./subagent-mcp.ts";
 
 // Local helper: pi-ai 1.5 StringEnum no longer returns a TypeBox schema, which breaks Static inference.
 function StringEnum<const T extends readonly string[]>(
@@ -60,25 +76,6 @@ type PiModel = {
 };
 
 type ModelSelectionContext = SelectionContext<PiModel>;
-
-interface UsageStats {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cacheWrite1h?: number;
-  reasoning?: number;
-  totalTokens: number;
-  cost: number;
-  costInput: number;
-  costOutput: number;
-  costCacheRead: number;
-  costCacheWrite: number;
-  /** Undefined = no usage recorded; true only if every record was provider-billed. */
-  costFromProvider?: boolean;
-  turns: number;
-  contextTokens: number;
-}
 
 interface ContrarianSelection {
   modelRef: string;
@@ -114,10 +111,7 @@ interface ContrarianPreferences {
   thinkingLevel?: ThinkingLevel;
 }
 
-const READ_ONLY_TOOLS = ["read", "grep", "find", "ls", ...SUBAGENT_MCP_TOOLS];
-const READ_ONLY_PLUS_BASH_TOOLS = ["read", "grep", "find", "ls", "bash", ...SUBAGENT_MCP_TOOLS];
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "high";
-const COLLAPSED_LINE_LIMIT = 8;
 const CONTRARIAN_STATUS_ID = "contrarian";
 const CONTRARIAN_WIDGET_ID = "contrarian";
 const CONTRARIAN_CONFIG_FILE = "contrarian.json";
@@ -174,103 +168,6 @@ const ContrarianParams = Type.Object({
   ),
 });
 
-function createEmptyUsage(): UsageStats {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: 0,
-    costInput: 0,
-    costOutput: 0,
-    costCacheRead: 0,
-    costCacheWrite: 0,
-    turns: 0,
-    contextTokens: 0,
-  };
-}
-
-function cloneUsageStats(stats: UsageStats): UsageStats {
-  return { ...stats };
-}
-
-function mergeUsageStats(target: UsageStats, source: UsageStats | undefined): UsageStats {
-  if (!source) return target;
-  target.input += source.input;
-  target.output += source.output;
-  target.cacheRead += source.cacheRead;
-  target.cacheWrite += source.cacheWrite;
-  if (source.cacheWrite1h !== undefined) {
-    target.cacheWrite1h = (target.cacheWrite1h ?? 0) + source.cacheWrite1h;
-  }
-  if (source.reasoning !== undefined) {
-    target.reasoning = (target.reasoning ?? 0) + source.reasoning;
-  }
-  target.totalTokens += source.totalTokens;
-  target.cost += source.cost;
-  target.costInput += source.costInput;
-  target.costOutput += source.costOutput;
-  target.costCacheRead += source.costCacheRead;
-  target.costCacheWrite += source.costCacheWrite;
-  if (source.costFromProvider !== undefined) {
-    target.costFromProvider = (target.costFromProvider ?? true) && source.costFromProvider;
-  }
-  target.turns += source.turns;
-  target.contextTokens = source.contextTokens || target.contextTokens;
-  return target;
-}
-
-function usageStatsToToolUsage(stats: UsageStats): Usage {
-  return {
-    input: stats.input,
-    output: stats.output,
-    cacheRead: stats.cacheRead,
-    cacheWrite: stats.cacheWrite,
-    ...(stats.cacheWrite1h !== undefined ? { cacheWrite1h: stats.cacheWrite1h } : {}),
-    ...(stats.reasoning !== undefined ? { reasoning: stats.reasoning } : {}),
-    totalTokens: stats.totalTokens,
-    cost: {
-      input: stats.costInput,
-      output: stats.costOutput,
-      cacheRead: stats.costCacheRead,
-      cacheWrite: stats.costCacheWrite,
-      total: stats.cost,
-      ...(stats.costFromProvider === true ? { totalFromProvider: true } : {}),
-    },
-  };
-}
-
-function addUsageStats(
-  target: UsageStats,
-  source: Usage | undefined,
-  options: { countTurn?: boolean; updateContextTokens?: boolean } = {},
-): void {
-  if (!source) return;
-  if (options.countTurn) target.turns += 1;
-  target.input += source.input || 0;
-  target.output += source.output || 0;
-  target.cacheRead += source.cacheRead || 0;
-  target.cacheWrite += source.cacheWrite || 0;
-  if (source.cacheWrite1h !== undefined) {
-    target.cacheWrite1h = (target.cacheWrite1h ?? 0) + source.cacheWrite1h;
-  }
-  if (source.reasoning !== undefined) {
-    target.reasoning = (target.reasoning ?? 0) + source.reasoning;
-  }
-  target.totalTokens += source.totalTokens || 0;
-  target.cost += source.cost?.total || 0;
-  target.costInput += source.cost?.input || 0;
-  target.costOutput += source.cost?.output || 0;
-  target.costCacheRead += source.cost?.cacheRead || 0;
-  target.costCacheWrite += source.cost?.cacheWrite || 0;
-  target.costFromProvider =
-    (target.costFromProvider ?? true) && source.cost?.totalFromProvider === true;
-  if (options.updateContextTokens) {
-    target.contextTokens = source.totalTokens || target.contextTokens;
-  }
-}
-
 function getContrarianConfigPath(): string {
   return path.join(getAgentDir(), "extensions", CONTRARIAN_CONFIG_FILE);
 }
@@ -296,13 +193,7 @@ async function readContrarianPreferences(): Promise<ContrarianPreferences> {
         throw new Error(`Invalid ${key}.`);
     }
     return {
-      model:
-        parseModelPreference(parsed.model).model ?? parseModelPreference(parsed.defaultModel).model,
-      thinkingLevel:
-        parseThinkingLevel(parsed.thinkingLevel) ??
-        parseThinkingLevel(parsed.defaultThinkingLevel) ??
-        parseModelPreference(parsed.model).thinkingLevel ??
-        parseModelPreference(parsed.defaultModel).thinkingLevel,
+      ...readModelDefaults(parsed),
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
@@ -313,9 +204,7 @@ async function readContrarianPreferences(): Promise<ContrarianPreferences> {
 async function writeContrarianPreferences(preferences: ContrarianPreferences): Promise<void> {
   const configPath = getContrarianConfigPath();
   const config = {
-    ...(preferences.model ? { model: preferences.model } : {}),
-    ...(preferences.thinkingLevel ? { thinkingLevel: preferences.thinkingLevel } : {}),
-    updatedAt: new Date().toISOString(),
+    ...serializeModelDefaults(preferences),
   };
   await fs.mkdir(path.dirname(configPath), { recursive: true });
   await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
@@ -359,46 +248,6 @@ function formatUsage(stats: UsageStats): string {
   return parts.join(" ");
 }
 
-function extractTextFromContent(content: unknown): string {
-  if (!Array.isArray(content)) return "";
-  const parts: string[] = [];
-  for (const part of content) {
-    if (part && typeof part === "object" && (part as { type?: string }).type === "text") {
-      const text = (part as { text?: string }).text;
-      if (typeof text === "string" && text.trim()) parts.push(text);
-    }
-  }
-  return parts.join("\n\n").trim();
-}
-
-// Errors that typically resolve on retry: provider overload, rate limiting,
-// transient 5xx, gateway/network failures, and request timeouts. Keep this list
-// pattern-based so we recognize variants across providers without enumerating them.
-const TRANSIENT_ERROR_PATTERN =
-  /\b(overload(?:ed)?|rate[ _-]?limit(?:ed)?|too many requests|429|500|502|503|504|bad gateway|service unavailable|gateway timeout|temporarily unavailable|timed?[ _-]?out|timeout|econnreset|econnrefused|etimedout|enetunreach|socket hang up|fetch failed)\b/i;
-
-function isTransientErrorMessage(message: string): boolean {
-  return TRANSIENT_ERROR_PATTERN.test(message);
-}
-
-// A model the catalog advertises but the active provider/subscription cannot
-// serve surfaces as a not-found/404-style error (legacy snapshots or
-// access-gated tiers). These are NOT transient: the same model keeps failing,
-// so callers should fall back to a different model instead of retrying it.
-const MODEL_AVAILABILITY_ERROR_PATTERN =
-  /\b(?:404|403|(?:model_)?not_found(?:_error)?|model_not_available|no such model|unknown model|unsupported model|invalid model)\b/i;
-const MODEL_ACCESS_PATTERN =
-  /\b(?:not found|does not exist|not available|unavailable|forbidden|access[ _-]?denied|permission[ _-]?denied|not[ _-]?entitled|do(?:es)? not have access)\b/i;
-
-function isModelAvailabilityError(message: string | undefined): boolean {
-  if (!message) return false;
-  if (isTransientErrorMessage(message)) return false;
-  return (
-    MODEL_AVAILABILITY_ERROR_PATTERN.test(message) ||
-    (/\bmodel\b/i.test(message) && MODEL_ACCESS_PATTERN.test(message))
-  );
-}
-
 function formatContrarianModelError(
   stopReason: "error" | "aborted",
   errorMessage: string | undefined,
@@ -416,24 +265,6 @@ function shorten(text: string, max: number): string {
   const singleLine = text.replace(/\s+/g, " ").trim();
   if (singleLine.length <= max) return singleLine;
   return `${singleLine.slice(0, Math.max(1, max - 3))}...`;
-}
-
-function getPiInvocation(args: string[]): { command: string; args: string[] } {
-  const execName = path.basename(process.execPath).toLowerCase();
-  if (/^pi(\.exe)?$/.test(execName) || process.argv[1]?.startsWith("/$bunfs/root/")) {
-    return { command: process.execPath, args };
-  }
-
-  // In an SDK host argv[1] belongs to the embedding app. Use Pi's installed entry point.
-  if (/^(node(?:js)?|bun)(\.exe)?$/.test(execName)) {
-    const packageDir = getPackageDir();
-    for (const entry of ["dist/bundle/cli.js", "dist/cli.js"]) {
-      const cli = path.join(packageDir, entry);
-      if (existsSync(cli)) return { command: process.execPath, args: [cli, ...args] };
-    }
-  }
-
-  return { command: "pi", args };
 }
 
 function resolveThinkingLevel(model: PiModel | undefined, override: ThinkingLevel | undefined) {
@@ -595,177 +426,41 @@ async function runContrarian(
 > {
   const cwd = params.cwd ?? defaultCwd;
   const includeBash = params.includeBash ?? false;
-  const tools = includeBash ? READ_ONLY_PLUS_BASH_TOOLS : READ_ONLY_TOOLS;
+  const tools = cliReadTools(includeBash);
   const startedAt = Date.now();
   const usage = createEmptyUsage();
-  let currentText = "";
-  let finalOutput = "";
-  let stderr = "";
-
-  let lastStopReason: string | undefined;
-  let lastErrorMessage: string | undefined;
-
   const details: ContrarianDetails = {
     ...selection,
     includeBash,
     usage,
-    stderr,
+    stderr: "",
     exitCode: 0,
     durationMs: 0,
     cwd,
   };
 
-  const emit = () => {
+  const onProgress = (text: string, stderr: string) => {
     details.stderr = stderr;
     details.durationMs = Date.now() - startedAt;
     onUpdate?.({
-      content: [{ type: "text", text: currentText || finalOutput || "Consulting contrarian..." }],
+      content: [{ type: "text", text: text || "Consulting contrarian..." }],
       details,
     });
   };
 
   const modelArg = withThinking(selection.modelRef, selection.thinkingLevel);
-  const args = [
-    "--mode",
-    "json",
-    "-p",
-    "--no-session",
-    "--model",
-    modelArg,
-    "--tools",
-    tools.join(","),
-    "--append-system-prompt",
-    CONTRARIAN_SYSTEM_PROMPT,
-    params.task,
-  ];
-
-  const invocation = getPiInvocation(args);
-  let wasAborted = false;
-
-  const exitStatus = await new Promise<number | NodeJS.Signals>((resolve) => {
-    const proc = spawnImpl(invocation.command, invocation.args, {
+  const { exitStatus, stderr, wasAborted, lastStopReason, lastErrorMessage, finalOutput } =
+    await runPiChild({
+      modelArg,
+      tools,
+      systemPrompt: CONTRARIAN_SYSTEM_PROMPT,
+      task: params.task,
       cwd,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
+      signal,
+      spawnImpl,
+      onProgress,
+      onUsage: (source, options) => addUsageStats(usage, source, options),
     });
-    let buffer = "";
-    const stdoutDecoder = new StringDecoder("utf8");
-    const stderrDecoder = new StringDecoder("utf8");
-
-    const processLine = (line: string) => {
-      if (!line.trim()) return;
-      let event: any;
-      try {
-        event = JSON.parse(line);
-      } catch {
-        return;
-      }
-
-      if (!event || typeof event !== "object" || Array.isArray(event)) return;
-
-      if (event.type === "message_start" && event.message?.role === "assistant") {
-        // A later assistant turn supersedes any earlier tool/intermediate answer.
-        // Keep only the current message so a tool-only final turn cannot return stale text.
-        currentText = "";
-        finalOutput = "";
-        lastStopReason = undefined;
-        lastErrorMessage = undefined;
-        emit();
-        return;
-      }
-
-      if (event.type === "message_update" && event.assistantMessageEvent?.type === "text_delta") {
-        currentText += event.assistantMessageEvent.delta ?? "";
-        emit();
-        return;
-      }
-
-      if (event.type === "message_end" && event.message?.role === "assistant") {
-        finalOutput = extractTextFromContent(event.message.content) || currentText;
-        currentText = "";
-
-        const stopReason = event.message.stopReason;
-        lastStopReason = typeof stopReason === "string" ? stopReason : undefined;
-        const errorMessageField = event.message.errorMessage;
-        lastErrorMessage = typeof errorMessageField === "string" ? errorMessageField : undefined;
-
-        addUsageStats(usage, event.message.usage as Usage | undefined, {
-          countTurn: true,
-          updateContextTokens: true,
-        });
-        emit();
-        return;
-      }
-
-      if (event.type === "compaction_end") {
-        addUsageStats(usage, event.result?.usage as Usage | undefined);
-      }
-    };
-
-    proc.stdout.on("data", (data) => {
-      buffer += stdoutDecoder.write(data);
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      for (const line of lines) processLine(line);
-    });
-
-    proc.stderr.on("data", (data) => {
-      stderr += stderrDecoder.write(data);
-      emit();
-    });
-
-    let closed = false;
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
-    let abortListener: (() => void) | undefined;
-
-    const childHasExited = () => proc.exitCode !== null || proc.signalCode !== null;
-    const clearEscalation = () => {
-      if (killTimer) {
-        clearTimeout(killTimer);
-        killTimer = undefined;
-      }
-    };
-    const cleanup = () => {
-      clearEscalation();
-      if (signal && abortListener) {
-        signal.removeEventListener("abort", abortListener);
-        abortListener = undefined;
-      }
-    };
-
-    proc.on("exit", () => {
-      clearEscalation();
-    });
-
-    proc.on("close", (code, exitSignal) => {
-      closed = true;
-      cleanup();
-      buffer += stdoutDecoder.end();
-      stderr += stderrDecoder.end();
-      if (buffer.trim()) processLine(buffer);
-      resolve(exitSignal ?? code ?? 1);
-    });
-
-    proc.on("error", (error) => {
-      cleanup();
-      stderr += `${error instanceof Error ? error.message : String(error)}\n`;
-      resolve(1);
-    });
-
-    if (signal) {
-      abortListener = () => {
-        wasAborted = true;
-        proc.kill("SIGTERM");
-        if (closed || childHasExited()) return;
-        killTimer = setTimeout(() => {
-          if (!closed && !childHasExited()) proc.kill("SIGKILL");
-        }, 5000);
-      };
-      if (signal.aborted) abortListener();
-      else signal.addEventListener("abort", abortListener, { once: true });
-    }
-  });
-
   details.stderr = stderr.trim();
   details.exitCode = typeof exitStatus === "number" ? exitStatus : 1;
   details.durationMs = Date.now() - startedAt;
@@ -831,12 +526,6 @@ async function runContrarian(
   };
 }
 
-function renderCollapsedText(text: string, lineLimit = COLLAPSED_LINE_LIMIT): string {
-  const lines = text.trim().split("\n");
-  if (lines.length <= lineLimit) return lines.join("\n");
-  return [...lines.slice(0, lineLimit), `... (${lines.length - lineLimit} more lines)`].join("\n");
-}
-
 type ContrarianExtensionDeps = {
   spawnImpl?: typeof spawn;
 };
@@ -856,14 +545,6 @@ export const __test__ = {
   resolveThinkingLevel,
   selectContrarianModel,
 };
-
-function formatExpandHint(
-  theme: { fg(color: any, text: string): string },
-  context?: { keyHint?: (keybinding: any, description: string) => string },
-): string {
-  if (typeof context?.keyHint !== "function") return theme.fg("muted", "(Ctrl+O to expand)");
-  return `${theme.fg("muted", "(")}${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-}
 
 export default function contrarianExtension(pi: ExtensionAPI) {
   createContrarianExtension(pi);
@@ -938,7 +619,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
           return undefined;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          return `Preference changed for this process, but could not save ${configPath}: ${message}`;
+          return unsavedPreferenceWarning(configPath, message);
         }
       };
 
@@ -1135,8 +816,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
           details: ContrarianDetails;
         }): AgentToolResult<ContrarianDetails> => ({
           ...result,
-          details: { ...result.details, usage: cloneUsageStats(aggregateUsage) },
-          usage: usageStatsToToolUsage(aggregateUsage),
+          ...usageSnapshot(result.details, aggregateUsage),
         });
         const pushAttempt = (candidate: ContrarianSelection | undefined) => {
           if (!candidate) return;

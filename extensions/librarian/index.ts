@@ -1,4 +1,15 @@
-import { createSubagentRun, createSubagentTurnBudget } from "./subagent-runtime.ts";
+import { isModelAvailabilityError } from "./model-errors.ts";
+import { formatExpandHint } from "./expand-hint.ts";
+import {
+  createSubagentAbortController as createLibrarianAbortController,
+  classifyRunFailure,
+  createTurnGuard,
+  disposeSubagentSession,
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
 import {
   type ModelSelectionContext as SelectionContext,
   hasModelScope,
@@ -10,6 +21,9 @@ import {
   type ThinkingLevel,
   type ThinkingLevelMap,
   THINKING_LEVELS,
+  readModelDefaults,
+  serializeModelDefaults,
+  unsavedPreferenceWarning,
   parseThinkingLevel,
   clampThinkingLevel as resolveThinkingLevel,
   parseModelPreference as splitModelPreference,
@@ -20,7 +34,7 @@ import type { FileHandle } from "node:fs/promises";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resolveThroughSymlinks, toolPathCandidates } from "./pi-tool-paths.ts";
+import { firstOutsideToolPath } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { readFinalAssistant, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
@@ -30,6 +44,7 @@ import {
   createMcpSubagentFactories,
   isMcpCompatibleVersion,
 } from "./subagent-mcp.ts";
+import { createEmptyUsage, addSessionEventUsage } from "./child-usage.ts";
 
 import type {
   ExtensionAPI,
@@ -77,40 +92,8 @@ type PiModel = {
 
 type ModelSelectionContext = SelectionContext<PiModel>;
 
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-
-function getModelRuntimeOption(ctx: {
-  modelRegistry?: unknown;
-}): Pick<CreateAgentSessionOptions, "modelRuntime"> {
-  const modelRuntime = (
-    ctx.modelRegistry as { runtime?: CreateAgentSessionOptions["modelRuntime"] } | undefined
-  )?.runtime;
-  return modelRuntime ? { modelRuntime } : {};
-}
-
 const DEFAULT_CACHE_MODE: CacheMode = "disabled";
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "low";
-
-// Emit session_shutdown before dispose so MCP closes server connections (no leaked child processes).
-async function disposeSubagentSession(
-  session: { extensionRunner?: unknown; dispose(): void } | undefined,
-): Promise<void> {
-  if (!session) return;
-  try {
-    const runner = session.extensionRunner as
-      | {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        }
-      | undefined;
-    if (runner?.hasHandlers("session_shutdown")) {
-      await runner.emit({ type: "session_shutdown", reason: "quit" });
-    }
-  } catch {
-    // Shutdown errors must not prevent dispose.
-  }
-  session.dispose();
-}
 
 const PREFERRED_FAST_MODEL_PATTERNS = [
   /\bgpt[-_. ]?5\.5(?:[-_. ].*)?\b(?:mini|nano|fast|lite)\b/,
@@ -703,6 +686,7 @@ async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
       thinkingLevel?: unknown;
       defaultThinkingLevel?: unknown;
     };
+    const defaults = readModelDefaults(parsed, parseModelPreference);
     return {
       cacheMode:
         parseCacheMode(parsed.cacheMode) ??
@@ -710,14 +694,8 @@ async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
         parseCacheMode(parsed.cacheEnabled) ??
         parseCacheMode(parsed.cache?.enabled) ??
         DEFAULT_CACHE_MODE,
-      model:
-        parseModelPreference(parsed.model).model ?? parseModelPreference(parsed.defaultModel).model,
-      thinkingLevel:
-        parseThinkingLevel(parsed.thinkingLevel) ??
-        parseThinkingLevel(parsed.defaultThinkingLevel) ??
-        parseModelPreference(parsed.model).thinkingLevel ??
-        parseModelPreference(parsed.defaultModel).thinkingLevel ??
-        DEFAULT_THINKING_LEVEL,
+      model: defaults.model,
+      thinkingLevel: defaults.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
     };
   } catch (error) {
     return {
@@ -733,9 +711,7 @@ async function writeLibrarianPreferences(preferences: LibrarianPreferences): Pro
   const config = {
     cacheMode: preferences.cacheMode,
     cacheEnabled: preferences.cacheMode === "enabled",
-    ...(preferences.model ? { model: preferences.model } : {}),
-    thinkingLevel: preferences.thinkingLevel,
-    updatedAt: new Date().toISOString(),
+    ...serializeModelDefaults(preferences),
   };
 
   await fs.mkdir(path.dirname(configPath), { recursive: true });
@@ -799,18 +775,6 @@ function scoreLibrarianModel(model: any) {
   if ((model.contextWindow ?? 0) < 32_000) score += 100;
   if (preference >= 0) score += preference * 100;
   return { model, score, preferred: preference >= 0 };
-}
-
-// A model the catalog advertises but the active provider/subscription cannot
-// serve surfaces as a not-found/404-style error (legacy snapshots or
-// access-gated tiers). These are NOT transient: the same model keeps failing,
-// so we fall back to the next candidate instead of retrying it.
-const MODEL_AVAILABILITY_ERROR_PATTERN =
-  /\b(?:404|403|not[_ ]?found(?:[_ ]?error)?|model[_ ]?not[_ ]?found(?:[_ ]?error)?|no such model|unknown model|does not exist|is not available|not available|model[_ ]?not[_ ]?available|unsupported model|invalid model|forbidden|access[ _-]?denied|permission[ _-]?denied|not[ _-]?entitled|do(?:es)? not have access)\b/i;
-
-function isModelAvailabilityError(message: string | undefined): boolean {
-  if (!message) return false;
-  return MODEL_AVAILABILITY_ERROR_PATTERN.test(message);
 }
 
 type LibrarianCandidate = { model: any; details: LibrarianModelDetails };
@@ -1021,14 +985,14 @@ function createLibrarianRuntimeGuardExtension(options: {
   cacheEnabled: boolean;
 }): ExtensionFactory {
   return (pi) => {
-    let currentTurn = 0;
+    const turn = createTurnGuard(options);
 
     pi.on("turn_start", async (event) => {
-      currentTurn = Math.max(event.turnIndex, options.turnsUsed?.() ?? 0);
+      turn.start(event.turnIndex);
     });
 
     pi.on("tool_call", async (event) => {
-      if (currentTurn >= options.maxTurns - 1) {
+      if (turn.isFinal()) {
         return {
           block: true,
           reason: `Tool use is disabled on final Librarian turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
@@ -1052,35 +1016,17 @@ function createLibrarianRuntimeGuardExtension(options: {
         }
         const isAllowedPath = (p: string) => allowedRoots.some((root) => isInside(root, p));
         try {
-          const { strict, fallbacks } = toolPathCandidates("read", input.path, options.workspace);
-          // Every strict candidate is checked regardless of existence, following symlinks
-          // through the nearest existing ancestor and dangling links.
-          for (const candidate of strict) {
-            const resolved = await resolveThroughSymlinks(candidate);
-            if (!isAllowedPath(resolved))
-              return {
-                block: true,
-                reason: `Librarian read is limited to its workspace/cache: ${resolved}`,
-              };
-          }
-          // Spelling-variant fallbacks (Pi uses one only if it exists): strict when lexically allowed; otherwise they
-          // only matter if they exist.
-          for (const variant of fallbacks) {
-            if (
-              !isAllowedPath(variant) &&
-              !(await fs.lstat(variant).then(
-                () => true,
-                () => false,
-              ))
-            )
-              continue;
-            const resolved = await resolveThroughSymlinks(variant);
-            if (!isAllowedPath(resolved))
-              return {
-                block: true,
-                reason: `Librarian read is limited to its workspace/cache: ${resolved}`,
-              };
-          }
+          const resolved = await firstOutsideToolPath(
+            "read",
+            input.path,
+            options.workspace,
+            isAllowedPath,
+          );
+          if (resolved !== undefined)
+            return {
+              block: true,
+              reason: `Librarian read is limited to its workspace/cache: ${resolved}`,
+            };
         } catch {
           return { block: true, reason: "Librarian read path could not be resolved safely." };
         }
@@ -1108,7 +1054,7 @@ function createLibrarianRuntimeGuardExtension(options: {
         ...(event.content ?? []),
         {
           type: "text",
-          text: `\n\n[librarian turn budget] turn ${Math.min(currentTurn + 1, options.maxTurns)}/${options.maxTurns}`,
+          text: `\n\n[librarian turn budget] turn ${turn.label()}`,
         },
       ],
     }));
@@ -1139,69 +1085,6 @@ function buildUserPrompt(
   return `Task: locate and cite exact GitHub code locations that answer the query.\n\nQuery: ${query}\nRepository filters: ${repos.length ? repos.join(", ") : "(none)"}\nOwner filters: ${owners.length ? owners.join(", ") : "(none)"}\nMax search results per gh search call: ${maxSearchResults}\nLocal checkout cache: ${cache.mode === "enabled" ? `enabled at ${cache.root}` : "disabled"}\nCache decision: ${cache.decisionReason}\n\nRespond directly with concise, citation-heavy findings. Always pass --limit ${maxSearchResults} to gh search code unless a narrower command is clearly better.`;
 }
 
-function createEmptyUsage(): Usage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
-
-// Tracks whether every usage record added to an accumulator was provider-billed.
-// Absent entry = empty accumulator (flag omitted).
-const providerBilledCostState = new WeakMap<Usage, boolean>();
-
-function addUsage(total: Usage, usage: Usage): void {
-  total.input += usage.input || 0;
-  total.output += usage.output || 0;
-  total.cacheRead += usage.cacheRead || 0;
-  total.cacheWrite += usage.cacheWrite || 0;
-  if (usage.cacheWrite1h !== undefined)
-    total.cacheWrite1h = (total.cacheWrite1h ?? 0) + usage.cacheWrite1h;
-  if (usage.reasoning !== undefined) total.reasoning = (total.reasoning ?? 0) + usage.reasoning;
-  // Preserve a reported provider total, even when it excludes cached input.
-  // For partial records use Pi's four disjoint token components.
-  total.totalTokens += Number.isFinite(usage.totalTokens)
-    ? usage.totalTokens
-    : (usage.input || 0) + (usage.output || 0) + (usage.cacheRead || 0) + (usage.cacheWrite || 0);
-  total.cost.input += usage.cost?.input || 0;
-  total.cost.output += usage.cost?.output || 0;
-  total.cost.cacheRead += usage.cost?.cacheRead || 0;
-  total.cost.cacheWrite += usage.cost?.cacheWrite || 0;
-  const hasCostTotal = Number.isFinite(usage.cost?.total);
-  total.cost.total += hasCostTotal
-    ? usage.cost.total
-    : (usage.cost?.input || 0) +
-      (usage.cost?.output || 0) +
-      (usage.cost?.cacheRead || 0) +
-      (usage.cost?.cacheWrite || 0);
-  const allProviderBilled =
-    (providerBilledCostState.get(total) ?? true) &&
-    hasCostTotal &&
-    usage.cost?.totalFromProvider === true;
-  providerBilledCostState.set(total, allProviderBilled);
-  if (allProviderBilled) total.cost.totalFromProvider = true;
-  else delete total.cost.totalFromProvider;
-}
-
-function addAssistantMessageUsage(total: Usage, message: unknown): void {
-  const assistant = message as AssistantLikeMessage;
-  if (assistant?.role !== "assistant" || !assistant.usage || typeof assistant.usage !== "object")
-    return;
-  addUsage(total, assistant.usage as Usage);
-}
-
-function addSessionEventUsage(total: Usage, event: unknown): void {
-  const sessionEvent = event as { type?: string; message?: unknown; result?: { usage?: Usage } };
-  if (sessionEvent?.type === "message_end")
-    return void addAssistantMessageUsage(total, sessionEvent.message);
-  if (sessionEvent?.type === "compaction_end" && sessionEvent.result?.usage)
-    addUsage(total, sessionEvent.result.usage);
-}
-
 function inspectFinalAssistant(messages: unknown[]):
   | { ok: true; answer: string; message: AssistantLikeMessage; stopReason?: string }
   | {
@@ -1228,22 +1111,6 @@ function inspectFinalAssistant(messages: unknown[]):
   };
 }
 
-function classifyRunFailure(
-  error: unknown,
-  callerAborted: boolean,
-): { status: "aborted" | "error"; message: string; error?: string } {
-  const message = callerAborted
-    ? "Aborted"
-    : error instanceof Error
-      ? error.message
-      : String(error);
-  return {
-    status: callerAborted ? "aborted" : "error",
-    message,
-    error: callerAborted ? undefined : message,
-  };
-}
-
 function resolveLibrarianTerminalOutcome(
   outcome: ReturnType<typeof inspectFinalAssistant> | undefined,
   callerAborted: boolean,
@@ -1259,23 +1126,6 @@ function resolveLibrarianTerminalOutcome(
     fallbackReason ??
     (outcome?.stopReason ? outcome.reason : describeNoAnswerReason(outcome?.message, turns));
   return { status: "error", reason };
-}
-
-function createLibrarianAbortController(abortChild: () => void, onCallerAbort: () => void) {
-  let callerAborted = false;
-  return {
-    get callerAborted() {
-      return callerAborted;
-    },
-    abortForCleanup() {
-      abortChild();
-    },
-    abortFromCaller() {
-      callerAborted = true;
-      onCallerAbort();
-      abortChild();
-    },
-  };
 }
 
 function describeNoAnswerReason(message: AssistantLikeMessage | undefined, turns: number): string {
@@ -1360,14 +1210,6 @@ export const __test__ = {
   CLEANUP_LOCK_MAX_LEASE_MS,
 };
 
-function formatExpandHint(
-  theme: { fg(color: any, text: string): string },
-  context?: { keyHint?: (keybinding: any, description: string) => string },
-): string {
-  if (typeof context?.keyHint !== "function") return theme.fg("muted", "(Ctrl+O to expand)");
-  return `${theme.fg("muted", "(")}${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-}
-
 export default function librarianExtension(pi: ExtensionAPI) {
   let cachePreference: CacheMode = DEFAULT_CACHE_MODE;
   let modelPreference: string | undefined;
@@ -1404,7 +1246,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
       return undefined;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return `Preference changed for this process, but could not save ${getCacheConfigPath()}: ${message}`;
+      return unsavedPreferenceWarning(getCacheConfigPath(), message);
     }
   };
 
@@ -1744,14 +1586,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
         const resourceLoader = new DefaultResourceLoader({
-          cwd: workspace,
-          agentDir: getAgentDir(),
-          settingsManager: isolatedSettingsManager,
-          noExtensions: true,
-          noSkills: true,
-          noPromptTemplates: true,
-          noThemes: true,
-          noContextFiles: true,
+          ...isolatedLoaderOptions(workspace, getAgentDir(), isolatedSettingsManager),
           extensionFactories: [
             createLibrarianRuntimeGuardExtension({
               turnsUsed: turns.used,

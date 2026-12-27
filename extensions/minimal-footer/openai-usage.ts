@@ -1,11 +1,11 @@
+import { MAX_NODE_TIMER_DELAY_MS } from "./timer-limits.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const PROVIDER_ID = "openai-codex";
 const JWT_CLAIM_PATH = "https://api.openai.com/auth";
-// Node replaces delays above the signed 32-bit limit with 1 ms.
-export const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
+export { MAX_NODE_TIMER_DELAY_MS };
 
 /**
  * Usage status is deliberately separate from a snapshot. A direct OpenAI
@@ -38,16 +38,11 @@ export interface UsageSnapshot {
   fetchedAt: number;
 }
 
-export interface UsageSummaryWindowsConfig {
-  primary: {
-    enabled: boolean;
-    label: string;
-  };
-  secondary: {
-    enabled: boolean;
-    label: string;
-  };
-}
+export const USAGE_SLOTS = ["primary", "secondary"] as const;
+export type UsageSummaryWindowsConfig = Record<
+  (typeof USAGE_SLOTS)[number],
+  { enabled: boolean; label: string }
+>;
 
 function normalizeUsedPercent(value?: number): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
@@ -219,23 +214,18 @@ export function formatUsageSummary(
 ): string | undefined {
   if (!snapshot) return undefined;
 
-  const primary = formatUsagePercent(snapshot.primary?.usedPercent);
-  const secondary = formatUsagePercent(snapshot.secondary?.usedPercent);
   const parts: string[] = [];
-
-  if (windows.primary.enabled && primary) {
-    const label = formatUsageWindowLabel(snapshot.primary, windows.primary.label, "usage");
-    parts.push(`${label} ${primary}`);
-  }
-  if (windows.secondary.enabled && secondary) {
+  for (const slot of USAGE_SLOTS) {
+    const window = snapshot[slot];
+    const percent = formatUsagePercent(window?.usedPercent);
+    if (!windows[slot].enabled || !percent) continue;
     const label = formatUsageWindowLabel(
-      snapshot.secondary,
-      windows.secondary.label,
-      "secondary usage",
+      window,
+      windows[slot].label,
+      slot === "primary" ? "usage" : "secondary usage",
     );
-    parts.push(`${label} ${secondary}`);
+    parts.push(`${label} ${percent}`);
   }
-
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 

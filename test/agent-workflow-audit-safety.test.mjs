@@ -268,3 +268,22 @@ test("agent-workflow-audit usage recording is a no-op without pi.appendUsage", a
     }),
   );
 });
+
+test("audit and repository readers keep quoted arguments separate from shell control operators", async () => {
+  const audit = await loadAuditTestUtils();
+  const reader = (await import("../extensions/repo-scout/index.ts")).__test__;
+  for (const command of [
+    'git log --oneline -- "docs/with space.md"',
+    "git diff -- 'two words.txt'",
+    "git status | cat",
+    "git status ; git status",
+  ]) {
+    const allow = !/[|;]/.test(command);
+    assert.equal(
+      audit.getBlockedBashReason(command, { planOnly: false }) === undefined,
+      allow,
+      command,
+    );
+    assert.equal(reader.getBlockedBashReason(command) === undefined, allow, command);
+  }
+});
