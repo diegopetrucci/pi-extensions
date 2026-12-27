@@ -1,10 +1,9 @@
 import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { addUsage, createEmptyUsage } from "./child-usage.ts";
 import {
-  SAFE_GIT_GLOBAL_FLAGS,
-  READ_ONLY_GH_API_METHODS,
+  gitCommandParsers,
   READ_ONLY_GIT_SUBCOMMANDS,
-  ghCommandIndex,
+  getGhCommand,
   isSafeGitBranchCommand,
   isSafeGitRemoteCommand,
 } from "./git-read-policy.ts";
@@ -322,8 +321,6 @@ const deferredTeardowns = new Set<() => Promise<void>>();
 const AUDIT_GIT_SUBCOMMANDS = new Set([...READ_ONLY_GIT_SUBCOMMANDS, "branch", "grep"]);
 
 // Flags that make `git branch` list instead of create a branch from positional args.
-
-const GH_API_FIELD_FLAGS = new Set(["-f", "-F", "--field", "--raw-field", "--input"]);
 
 const READ_ONLY_GH_SUBCOMMANDS: Record<string, Set<string> | undefined> = {
   api: undefined,
@@ -664,52 +661,10 @@ function getBlockedTaskRunnerReason(commandName: string, tokens: string[]): stri
   return undefined;
 }
 
-function getGitSubcommand(tokens: string[]): {
-  subcommand?: string;
-  index: number;
-  reason?: string;
-} {
-  let index = 1;
-  while (index < tokens.length) {
-    const token = tokens[index];
-    if (!token.startsWith("-")) break;
-    if (token === "-C" || token.startsWith("-C")) {
-      return {
-        index,
-        reason:
-          "Agent Workflow Audit blocks git -C to keep git inspection pinned to the audited checkout root.",
-      };
-    }
-    if (
-      token === "--git-dir" ||
-      token.startsWith("--git-dir=") ||
-      token === "--work-tree" ||
-      token.startsWith("--work-tree=")
-    ) {
-      return {
-        index,
-        reason:
-          "Agent Workflow Audit blocks git options that can target repositories outside the audited checkout.",
-      };
-    }
-    if (token === "-c" || token.startsWith("-c")) {
-      return {
-        index,
-        reason:
-          "Agent Workflow Audit blocks git -c because aliases/config can change command behavior.",
-      };
-    }
-    if (SAFE_GIT_GLOBAL_FLAGS.has(token)) {
-      index += 1;
-      continue;
-    }
-    return {
-      index,
-      reason: `Agent Workflow Audit blocks git global option ${token}; use a direct read-only git command.`,
-    };
-  }
-  return { subcommand: tokens[index]?.toLowerCase(), index };
-}
+const { getGitSubcommand, getBlockedGhApiReason } = gitCommandParsers(
+  "Agent Workflow Audit",
+  "audit",
+);
 
 function getUnsafeGitFlagReason(tokens: string[]): string | undefined {
   for (const token of tokens.slice(1)) {
@@ -751,49 +706,6 @@ function getBlockedGitReason(tokens: string[]): string | undefined {
   }
   if (parsed.subcommand === "remote" && !isSafeGitRemoteCommand(tokens, parsed.index, true)) {
     return "Agent Workflow Audit allows git remote only for read-only list/show/get-url queries.";
-  }
-  return undefined;
-}
-
-function getGhCommand(tokens: string[]): { command?: string; subcommand?: string; index: number } {
-  const index = ghCommandIndex(tokens);
-  return {
-    command: tokens[index]?.toLowerCase(),
-    subcommand: tokens[index + 1]?.toLowerCase(),
-    index,
-  };
-}
-
-function getBlockedGhApiReason(tokens: string[]): string | undefined {
-  const parsed = getGhCommand(tokens);
-  if (parsed.command !== "api") return undefined;
-  const endpoint = tokens[parsed.index + 1]?.toLowerCase();
-  if (endpoint === "graphql")
-    return "Agent Workflow Audit blocks gh api graphql because it uses POST/body fields.";
-  // Also the flags before `api`, which gh passes on to it.
-  for (let index = 1; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    const lower = token.toLowerCase();
-    // `-i` is the one short flag without a value, so only after it can another hide.
-    if (/^-i[^=]/.test(token)) {
-      return "Agent Workflow Audit blocks grouped gh api flags; pass each one on its own.";
-    }
-    if (
-      GH_API_FIELD_FLAGS.has(token) ||
-      lower.startsWith("--field=") ||
-      lower.startsWith("--raw-field=") ||
-      lower.startsWith("--input=") ||
-      /^-[fF]/.test(token)
-    ) {
-      return "Agent Workflow Audit allows read-only gh api calls only; request fields and input files are blocked.";
-    }
-    let method: string | undefined;
-    if (lower === "-x" || lower === "--method") method = tokens[index + 1];
-    else if (lower.startsWith("-x") && token.length > 2) method = token.slice(2).replace(/^=/, "");
-    else if (lower.startsWith("--method=")) method = token.slice("--method=".length);
-    if (method && !READ_ONLY_GH_API_METHODS.has(method.toUpperCase())) {
-      return "Agent Workflow Audit allows read-only gh api calls only; mutating methods are blocked.";
-    }
   }
   return undefined;
 }
