@@ -1,6 +1,8 @@
 import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { isNonArrayRecord as isRecord } from "./object-guards.ts";
 import {
+  bindAttempt,
+  watchCaller,
   classifyRunFailure,
   createTurnGuard,
   disposeSubagentSession,
@@ -600,8 +602,6 @@ export default function webScoutExtension(pi: ExtensionAPI) {
       let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let abortListenerAdded = false;
-      let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
 
       const emit = () => {
@@ -611,21 +611,11 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         });
       };
 
-      const abortFromCaller = () => {
-        if (details.status !== "running") return;
-        callerAborted = true;
-        details.status = "aborted";
-        details.endedAt = Date.now();
+      const caller = watchCaller(signal, details, () => {
         lastContent = "Aborted";
         emit();
         guard.stop(session);
-      };
-
-      if (signal?.aborted) abortFromCaller();
-      if (signal && !signal.aborted) {
-        signal.addEventListener("abort", abortFromCaller);
-        abortListenerAdded = true;
-      }
+      });
 
       try {
         emit();
@@ -686,38 +676,21 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         );
         session = created.session;
         signal?.throwIfAborted();
-        await guard.bind(created.session);
-        signal?.throwIfAborted();
-        turns.bind(created.session, guard.check);
-        unsubscribe = session.subscribe((event) => {
-          guard.onEvent(created.session, event.type);
-          addSessionEventUsage(usage, event);
-          if (details.status !== "running") return;
-          switch (event.type) {
-            case "turn_end":
-              details.turns = turns.used();
-              emit();
-              break;
-            case "tool_execution_start":
-              recordToolCall(details, {
-                name: event.toolName,
-                args: event.args,
-              });
-              emit();
-              break;
-            case "message_start":
-              if (event.message?.role === "assistant") lastContent = "";
-              break;
-            case "message_update":
-              if (event.assistantMessageEvent?.type === "text_delta") {
-                lastContent += event.assistantMessageEvent.delta ?? "";
-                emit();
-              }
-              break;
-          }
+        unsubscribe = await bindAttempt({
+          session: created.session,
+          signal,
+          guard,
+          turns,
+          details,
+          emit,
+          usage: (event) => addSessionEventUsage(usage, event),
+          tool: (name, args) => recordToolCall(details, { name, args }),
+          preview: (text) => {
+            lastContent = text;
+          },
         });
 
-        if (!callerAborted) {
+        if (!caller.aborted) {
           await guard.prompt(created.session, () =>
             created.session.prompt(buildUserPrompt(input, cwd), {
               expandPromptTemplates: false,
@@ -726,7 +699,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         }
 
         const outcome = inspectFinalAssistant(session.state.messages);
-        if (callerAborted) {
+        if (caller.aborted) {
           lastContent = "Aborted";
           details.status = "aborted";
         } else if (outcome.ok) {
@@ -741,8 +714,8 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: report }], details, usage };
       } catch (error) {
-        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
-        const failure = classifyRunFailure(error, callerAborted);
+        if (caller.aborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
+        const failure = classifyRunFailure(error, caller.aborted);
         details.status = failure.status;
         details.error = failure.error;
         details.endedAt = Date.now();
@@ -757,7 +730,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
-        if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
+        caller.dispose();
         await guard.cleanup(async () => {
           unsubscribe?.();
           await disposeSubagentSession(session);

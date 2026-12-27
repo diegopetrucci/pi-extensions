@@ -7,6 +7,8 @@ import {
 import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { formatExpandHint } from "./expand-hint.ts";
 import {
+  bindAttempt,
+  watchCaller,
   classifyRunFailure,
   disposeSubagentSession,
   getModelRuntimeOption,
@@ -1736,8 +1738,6 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
       let lastContent = "(triaging comments...)";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let abortListenerAdded = false;
-      let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
       let collectingUsage = true;
 
@@ -1745,21 +1745,16 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         onUpdate?.({ content: [{ type: "text", text: lastContent }], details });
       };
 
-      const abortFromCaller = () => {
-        if (details.status !== "running" || guard.signal.aborted) return;
-        callerAborted = true;
-        details.status = "aborted";
-        details.endedAt = Date.now();
-        lastContent = "Aborted";
-        emit();
-        guard.stop(session);
-      };
-
-      if (signal?.aborted) abortFromCaller();
-      if (signal && !signal.aborted) {
-        signal.addEventListener("abort", abortFromCaller);
-        abortListenerAdded = true;
-      }
+      const caller = watchCaller(
+        signal,
+        details,
+        () => {
+          lastContent = "Aborted";
+          emit();
+          guard.stop(session);
+        },
+        guard.signal,
+      );
 
       try {
         emit();
@@ -1812,38 +1807,25 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         // extension's session_start throws).
         session = created.session;
         signal?.throwIfAborted();
-        await guard.bind(created.session);
-        signal?.throwIfAborted();
-        turns.bind(created.session, guard.check);
-        unsubscribe = session.subscribe((event) => {
-          guard.onEvent(created.session, event.type);
-          if (collectingUsage) addSessionEventUsage(usage, event);
-          if (details.status !== "running" || guard.signal.aborted) return;
-          switch (event.type) {
-            case "turn_end":
-              details.turns = turns.used();
-              emit();
-              break;
-            case "tool_execution_start":
-              recordToolCall(details, {
-                id: event.toolCallId,
-                name: event.toolName,
-                args: event.args,
-              });
-              emit();
-              break;
-            case "tool_execution_end": {
-              const call = details.toolCalls.find((item) => item.id === event.toolCallId);
-              if (call) {
-                call.isError = event.isError;
-              }
-              emit();
-              break;
-            }
-          }
+        unsubscribe = await bindAttempt({
+          session: created.session,
+          signal,
+          guard,
+          turns,
+          details,
+          emit,
+          expired: guard.signal,
+          usage: (event) => {
+            if (collectingUsage) addSessionEventUsage(usage, event);
+          },
+          tool: (name, args, id) => recordToolCall(details, { id, name, args }),
+          finished: (id, isError) => {
+            const call = details.toolCalls.find((item) => item.id === id);
+            if (call) call.isError = isError;
+          },
         });
 
-        if (!callerAborted) {
+        if (!caller.aborted) {
           await guard.prompt(
             created.session,
             () =>
@@ -1860,7 +1842,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
               ok: false as const,
               reason: "the isolated triage_comments session produced no assistant message",
             };
-        if (callerAborted) {
+        if (caller.aborted) {
           lastContent = "Aborted";
           details.status = "aborted";
         } else if (outcome.ok) {
@@ -1878,8 +1860,8 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           usage,
         };
       } catch (error) {
-        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
-        const failure = classifyRunFailure(error, callerAborted);
+        if (caller.aborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
+        const failure = classifyRunFailure(error, caller.aborted);
         const { message } = failure;
         details.status = failure.status;
         details.error = failure.error;
@@ -1896,7 +1878,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         // A still-pending prompt keeps its guard subscribed until deferred cleanup.
         // Events after the bounded wait must not mutate the returned tool usage.
         collectingUsage = false;
-        if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
+        caller.dispose();
         await guard.cleanup(async () => {
           unsubscribe?.();
           await disposeSubagentSession(session);
