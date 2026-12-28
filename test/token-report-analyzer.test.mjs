@@ -1476,3 +1476,10 @@ test("PowerShell is native even when excluded by the developer allowlist", () =>
   });
   assert.equal(result.tools.bySource[0].source.kind, "built-in");
 });
+
+test("image payloads use the shared estimate without charging for base64", async () => {
+  const { IMAGE_TOKEN_ESTIMATE } = await import("../shared/token-estimate/token-estimate.ts");
+  const e = toolResultEntry("r", null, "t", "read", {}, false, "abc");
+  e.message.content.push({ type: "image", mimeType: "image/png", data: "A".repeat(4444) });
+  assert.equal(analyzeSessionEntries([e]).tools.bySource[0].approxTokens, 1 + IMAGE_TOKEN_ESTIMATE);
+});
