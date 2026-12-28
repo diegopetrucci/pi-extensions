@@ -175,7 +175,6 @@ test("Oracle maps published Pi 1.0 GPT-6.1 Sol to high without requesting unsupp
 
     const automatic = resolveThinkingLevel(sol, undefined);
     assert.deepEqual(automatic, { requested: "high", effective: "high", clamped: false });
-    assert.notEqual(automatic.effective, "off");
     assert.equal(
       resolveThinkingLevel(sol, "high").effective,
       "high",
