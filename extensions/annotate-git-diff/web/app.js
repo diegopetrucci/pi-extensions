@@ -2024,9 +2024,6 @@ function createGlyphHoverActions(editor, side) {
   });
 
   editor.onMouseDown((event) => {
-    const file = activeFile();
-    if (!file || !canCommentOnSide(file, side) || !isActiveFileReady()) return;
-
     const target = event.target;
     if (
       target.type === monacoApi.editor.MouseTargetType.GUTTER_GLYPH_MARGIN ||
