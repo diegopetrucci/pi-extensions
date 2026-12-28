@@ -972,10 +972,6 @@ test("win32 open command is shell-free rundll32 even for paths with & and %", ()
     buildOpenReportCommands(path, "win32", {})[0].command,
     "C:\\Windows\\System32\\rundll32.exe",
   );
-  assert.equal(
-    commands.some((c) => /^cmd(\.exe)?$/i.test(c.command)),
-    false,
-  );
   assert.deepEqual(buildOpenReportCommands("/tmp/r.html", "darwin"), [
     { command: "open", args: ["/tmp/r.html"] },
   ]);

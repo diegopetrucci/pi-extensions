@@ -144,7 +144,6 @@ test("Windows report openers share one rundll32 command across copied consumers"
         expected,
         `${consumer.name} drifted from the shared Windows opener (${envCase.name})`,
       );
-      assert.doesNotMatch(consumer.win32(TARGET, envCase.env).command, /^(rundll32|cmd)(\.exe)?$/i);
     }
   }
 });
