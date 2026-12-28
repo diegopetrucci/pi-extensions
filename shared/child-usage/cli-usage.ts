@@ -4,7 +4,14 @@ export type UsageOptions = { countTurn?: boolean; updateContextTokens?: boolean 
 
 export interface UsageStats extends Pick<
   Usage,
-  "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h" | "reasoning" | "totalTokens"
+  | "input"
+  | "output"
+  | "cacheRead"
+  | "cacheWrite"
+  | "cacheWrite1h"
+  | "reasoning"
+  | "imageOutput"
+  | "totalTokens"
 > {
   cost: number;
   costInput: number;
@@ -50,6 +57,8 @@ export function mergeUsageStats(target: UsageStats, source: UsageStats | undefin
   if (source.reasoning !== undefined) {
     target.reasoning = (target.reasoning ?? 0) + source.reasoning;
   }
+  if (source.imageOutput !== undefined)
+    target.imageOutput = (target.imageOutput ?? 0) + source.imageOutput;
   target.totalTokens += source.totalTokens;
   target.cost += source.cost;
   target.costInput += source.costInput;
@@ -73,6 +82,7 @@ export function usageStatsToToolUsage(stats: UsageStats): Usage {
     cacheWrite: stats.cacheWrite,
     ...(stats.cacheWrite1h !== undefined ? { cacheWrite1h: stats.cacheWrite1h } : {}),
     ...(stats.reasoning !== undefined ? { reasoning: stats.reasoning } : {}),
+    ...(stats.imageOutput !== undefined ? { imageOutput: stats.imageOutput } : {}),
     totalTokens: stats.totalTokens,
     cost: {
       input: stats.costInput,

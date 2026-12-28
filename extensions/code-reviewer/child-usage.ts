@@ -31,6 +31,8 @@ export function addUsage(total: Usage, usage: Usage): void {
     total.cacheWrite1h = (total.cacheWrite1h ?? 0) + amount(usage.cacheWrite1h);
   if (usage.reasoning !== undefined)
     total.reasoning = (total.reasoning ?? 0) + amount(usage.reasoning);
+  if (usage.imageOutput !== undefined)
+    total.imageOutput = (total.imageOutput ?? 0) + amount(usage.imageOutput);
   // Preserve a reported provider total, even when it excludes cached input.
   // For partial records use Pi's four disjoint token components.
   total.totalTokens += Number.isFinite(usage.totalTokens)

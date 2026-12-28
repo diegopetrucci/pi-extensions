@@ -216,3 +216,20 @@ test("the last assistant context may be zero, even across attempts", async () =>
   cli.addUsageStats(stats, { totalTokens: 0 }, opts);
   assert.equal(stats.contextTokens, 0);
 });
+
+test("image output is a subset of output and survives CLI fallback", async () => {
+  const sdk = await import("../shared/child-usage/child-usage.ts");
+  const cli = await import("../shared/child-usage/cli-usage.ts");
+  const usage = { ...sdk.createEmptyUsage(), output: 100, imageOutput: 85, totalTokens: 100 };
+  const sdkTotal = sdk.createEmptyUsage(),
+    stats = cli.createEmptyUsage();
+  for (let i = 0; i < 2; i++) {
+    sdk.addUsage(sdkTotal, usage);
+    const attempt = cli.createEmptyUsage();
+    cli.addUsageStats(attempt, usage);
+    cli.mergeUsageStats(stats, attempt);
+  }
+  assert.equal(sdkTotal.imageOutput, 170);
+  assert.equal(sdkTotal.totalTokens, 200);
+  assert.deepEqual(cli.usageStatsToToolUsage(stats), sdkTotal);
+});
