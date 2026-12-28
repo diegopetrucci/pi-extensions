@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -1396,6 +1396,8 @@ return results.map((entry) => entry.status === "fulfilled" ? entry.value : Strin
 
   try {
     mkdirSync(path.join(fixture.cwd, ".git"));
+    const editPath = path.join(fixture.cwd, ".git", "pi-dzb7-no-edit");
+    writeFileSync(editPath, "x");
     await fixture.session.agent.prompt("run nested fixture");
 
     const parentResult = fixture.session.agent.state.messages.find(
@@ -1420,7 +1422,7 @@ return results.map((entry) => entry.status === "fulfilled" ? entry.value : Strin
     assert.match(nestedCalls.get("codemode-root/3").error, /Protected path blocked/);
     assert.match(nestedCalls.get("codemode-root/7").error, /Unsupported powershell tool blocked/);
     assert.equal(existsSync(path.join(fixture.cwd, ".git", "pi-dzb7-no-write")), false);
-    assert.equal(existsSync(path.join(fixture.cwd, ".git", "pi-dzb7-no-edit")), false);
+    assert.equal(readFileSync(editPath, "utf8"), "x");
 
     const nestedToolCalls = fixture.events.filter(
       (event) => event.type === "tool_call" && event.parentToolCallId,
