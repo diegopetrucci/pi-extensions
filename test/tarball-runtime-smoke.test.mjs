@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { discoverAndLoadExtensions } from "@earendil-works/pi-coding-agent";
-import { getWorkspacePackageDefs, repoRoot } from "./workspace-package-helpers.mjs";
+import {
+  getWorkspacePackageDefs,
+  repoRoot,
+  getRuntimeDeclarations,
+  readJson,
+  toPosix,
+} from "./workspace-package-helpers.mjs";
 
 const execFileAsync = promisify(execFile);
 const FIXTURE_CONCURRENCY = 3;
@@ -27,14 +33,6 @@ const publishablePackages = [
   ...getWorkspacePackageDefs(),
 ];
 
-function readJson(filePath) {
-  return JSON.parse(readFileSync(filePath, "utf8"));
-}
-
-function toPosix(filePath) {
-  return filePath.split(path.sep).join("/");
-}
-
 function assertPiHostPeersAvailable(manifest) {
   for (const peerName of Object.keys(manifest.peerDependencies ?? {})) {
     assert.ok(
@@ -46,21 +44,6 @@ function assertPiHostPeersAvailable(manifest) {
       `${manifest.name} requires Pi host peer ${peerName}, but it is unavailable to the loader`,
     );
   }
-}
-
-function getRuntimeDeclarations(manifest) {
-  const declarations = [];
-  const pi = manifest.pi ?? {};
-
-  if (Array.isArray(pi.extensions)) {
-    declarations.push(...pi.extensions.map((entry) => ({ kind: "extension", entry })));
-  }
-
-  if (Array.isArray(pi.skills)) {
-    declarations.push(...pi.skills.map((entry) => ({ kind: "skill", entry })));
-  }
-
-  return declarations;
 }
 
 function assertAnnotateLastMessageAssets(manifest, packageDir) {

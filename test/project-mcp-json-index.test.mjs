@@ -22,6 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import extension from "../extensions/project-mcp-json/index.ts";
+import { setAgentDirEnv } from "./support/environment.mjs";
 
 // ---------------------------------------------------------------------------
 // Temp directory + environment helpers
@@ -35,18 +36,6 @@ function setupTempDirs(t) {
   mkdirSync(projectDir, { recursive: true });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return { root, agentDir, projectDir };
-}
-
-function setAgentDirEnv(t, agentDir) {
-  const original = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  t.after(() => {
-    if (original === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
-    } else {
-      process.env.PI_CODING_AGENT_DIR = original;
-    }
-  });
 }
 
 /**

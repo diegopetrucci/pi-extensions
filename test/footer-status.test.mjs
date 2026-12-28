@@ -7,6 +7,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
+import { setAgentDirEnv } from "./support/environment.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -1376,14 +1377,9 @@ test("minimal-footer stays stopped after disposal without detaching a replacemen
   minimalFooterModule.default({ on: (event, handler) => handlers.set(event, handler) });
   const calls = installSpawnSpy(t);
   const timers = installIntervalSpy(t);
-  const agentDir = process.env.PI_CODING_AGENT_DIR;
   const workspace = await mkdtemp(join(tmpdir(), "footer-status-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
-  process.env.PI_CODING_AGENT_DIR = workspace;
-  t.after(() => {
-    if (agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = agentDir;
-  });
+  setAgentDirEnv(t, workspace);
   let footer;
   const ctx = {
     cwd: workspace,

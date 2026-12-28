@@ -3,18 +3,16 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { getWorkspacePackageDefs, repoRoot } from "./workspace-package-helpers.mjs";
-
-function readJson(relativePath) {
-  return JSON.parse(readFileSync(path.join(repoRoot, relativePath), "utf8"));
-}
+import {
+  getWorkspacePackageDefs,
+  repoRoot,
+  getRuntimeDeclarations,
+  readJson,
+  toPosix,
+} from "./workspace-package-helpers.mjs";
 
 function readText(relativePath) {
   return readFileSync(path.join(repoRoot, relativePath), "utf8");
-}
-
-function toPosix(filePath) {
-  return filePath.split(path.sep).join("/");
 }
 
 const minimumNode24 = "24.24.0";
@@ -24,21 +22,6 @@ const expectedCiNodeVersions = [minimumNode24, minimumNode26];
 const documentedNonExecutableWorkspacePackages = new Set(["illustrations-to-explain-things"]);
 // Packages skipped by the executable-entry import. Must stay exactly the non-executable workspace set.
 const executableEntryImportExclusions = documentedNonExecutableWorkspacePackages;
-
-function getRuntimeDeclarations(manifest) {
-  const declarations = [];
-  const pi = manifest.pi ?? {};
-
-  if (Array.isArray(pi.extensions)) {
-    declarations.push(...pi.extensions.map((entry) => ({ kind: "extension", entry })));
-  }
-
-  if (Array.isArray(pi.skills)) {
-    declarations.push(...pi.skills.map((entry) => ({ kind: "skill", entry })));
-  }
-
-  return declarations;
-}
 
 function resolvePackageEntry(packageDef, entry) {
   return path.join(packageDef.packageRoot, entry.replace(/^\.\//, ""));

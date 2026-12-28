@@ -8,6 +8,7 @@ import { AgentSession } from "@earendil-works/pi-coding-agent";
 import { createRuntimeFixture } from "./support/subagent-runtime.mjs";
 import { checkBranchGuard } from "./support/inspection-runtime.mjs";
 import { accumulateAssistantMessages } from "./support/usage-accumulator.mjs";
+import { createGuardHandlers } from "./extension-test-helpers.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -16,16 +17,6 @@ async function loadTriageTestUtils() {
   const moduleUrl = pathToFileURL(path.join(repoRoot, "extensions/triage-comments/index.ts")).href;
   const extensionModule = await import(moduleUrl);
   return extensionModule.__test__;
-}
-
-function createGuardHandlers(factory) {
-  const handlers = new Map();
-  factory({
-    on(eventName, handler) {
-      handlers.set(eventName, handler);
-    },
-  });
-  return handlers;
 }
 
 test("triage-comments aggregates usage across assistant and compaction session events", async () => {

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createGuardHandlers } from "./extension-test-helpers.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -14,16 +15,6 @@ async function loadAuditTestUtils() {
   ).href;
   const extensionModule = await import(moduleUrl);
   return extensionModule.__test__;
-}
-
-function createGuardHandlers(factory) {
-  const handlers = new Map();
-  factory({
-    on(eventName, handler) {
-      handlers.set(eventName, handler);
-    },
-  });
-  return handlers;
 }
 
 test("agent-workflow-audit parses flags, aliases, and focus text", async () => {

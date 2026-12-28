@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
+import { createGuardHandlers } from "./extension-test-helpers.mjs";
 
 const loadRuntime = extensionRuntimeLoader("web-scout");
 
@@ -185,10 +186,9 @@ test("rate limits, JSON bodies, tool errors and truncation are handled", async (
 
 test("runtime guard allows web tools and MCP, blocks bash/write and final-turn tools", async () => {
   const { createWebScoutRuntimeGuardExtension } = (await loadRuntime()).__test__;
-  const handlers = new Map();
-  createWebScoutRuntimeGuardExtension({ cwd: process.cwd(), maxTurns: 3 })({
-    on: (name, handler) => handlers.set(name, handler),
-  });
+  const handlers = createGuardHandlers(
+    createWebScoutRuntimeGuardExtension({ cwd: process.cwd(), maxTurns: 3 }),
+  );
   const call = (toolName, input = {}) => handlers.get("tool_call")({ toolName, input });
   assert.equal(await call("web_search", { query: "q" }), undefined);
   assert.equal(await call("fetch_url", { url: "https://example.com" }), undefined);

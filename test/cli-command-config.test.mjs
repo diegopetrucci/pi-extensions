@@ -1,21 +1,24 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { sharedConsumers } from "./support/shared-consumers.mjs";
-import { createExtensionHarness } from "./extension-test-helpers.mjs";
+import { setupAgentDir } from "./support/environment.mjs";
+import {
+  createExtensionHarness,
+  getCommand,
+  getHandler,
+  completionValues,
+  loadFreshExtension,
+} from "./extension-test-helpers.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-let importCounter = 0;
 
 async function loadCommands(role) {
-  const moduleUrl = pathToFileURL(path.join(repoRoot, "extensions", role, "index.ts"));
-  moduleUrl.searchParams.set("test", `${Date.now()}-${importCounter++}`);
-  const extensionModule = await import(moduleUrl.href);
+  const register = await loadFreshExtension(path.join("extensions", role, "index.ts"));
   const harness = createExtensionHarness();
-  extensionModule.default(harness.pi);
+  register(harness.pi);
   const sessionStart = getHandler(harness, "session_start");
   return {
     harness,
@@ -23,34 +26,6 @@ async function loadCommands(role) {
     command: getCommand(harness, role),
     modelCommand: getCommand(harness, role + "-model"),
   };
-}
-
-function setEnv(t, key, value) {
-  const original = process.env[key];
-  if (value === undefined) delete process.env[key];
-  else process.env[key] = value;
-  t.after(() => {
-    if (original === undefined) delete process.env[key];
-    else process.env[key] = original;
-  });
-}
-
-function setupEnv(t, role, { extensionPathConflict = false } = {}) {
-  const rootDir = mkdtempSync(path.join(os.tmpdir(), role + "-command-test-"));
-  const agentDir = path.join(rootDir, "agent");
-  const configPath = path.join(agentDir, "extensions", role + ".json");
-
-  mkdirSync(agentDir, { recursive: true });
-  if (extensionPathConflict) {
-    writeFileSync(path.join(agentDir, "extensions"), "conflict\n");
-  } else {
-    mkdirSync(path.join(agentDir, "extensions"), { recursive: true });
-  }
-
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-
-  return { agentDir, configPath };
 }
 
 function createCommandContext({ model, available = [] } = {}) {
@@ -85,22 +60,6 @@ function createCommandContext({ model, available = [] } = {}) {
   };
 }
 
-function getCommand(harness, name) {
-  const command = harness.commands.get(name);
-  assert.ok(command, `expected ${name} command to be registered`);
-  return command;
-}
-
-function getHandler(harness, name) {
-  const handler = harness.handlers.get(name);
-  assert.equal(typeof handler, "function", `expected ${name} handler to be registered`);
-  return handler;
-}
-
-function completionValues(result) {
-  return result?.map((entry) => entry.value) ?? [];
-}
-
 const scenarios = {
   oracle: {
     label: "Oracle",
@@ -119,7 +78,7 @@ const scenarios = {
 
 async function testPreferences(t, role) {
   const { label, ref, modelArgs, selection } = scenarios[role];
-  const { configPath } = setupEnv(t, role);
+  const { configPath } = setupAgentDir(t, role);
   const { harness, sessionStart, command, modelCommand } = await loadCommands(role);
   const catalog = {
     model: { provider: "openai", id: "gpt-4.1", reasoning: true },
@@ -231,7 +190,7 @@ async function testPreferences(t, role) {
 }
 
 async function testInvalidPreferences(t, role) {
-  const { configPath } = setupEnv(t, role);
+  const { configPath } = setupAgentDir(t, role);
   const { harness, sessionStart: start, command, modelCommand } = await loadCommands(role);
   const { ctx, notifications } = createCommandContext();
 
@@ -270,7 +229,7 @@ async function testInvalidPreferences(t, role) {
 }
 
 async function testUnsavedPreferences(t, role) {
-  const { configPath } = setupEnv(t, role, { extensionPathConflict: true });
+  const { configPath } = setupAgentDir(t, role, { extensionPathConflict: true });
   const { harness, sessionStart, command } = await loadCommands(role);
   const { ctx, notifications, assertNotice } = createCommandContext();
 

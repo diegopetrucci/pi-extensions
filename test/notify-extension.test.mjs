@@ -4,20 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import { createExtensionHarness } from "./extension-test-helpers.mjs";
+import { setAgentDirEnv, setEnv as setEnvVar } from "./support/environment.mjs";
+import { createExtensionHarness, loadFreshExtension } from "./extension-test-helpers.mjs";
 
 const require = createRequire(import.meta.url);
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-let importCounter = 0;
-
-async function loadFreshExtension(relativePath) {
-  const moduleUrl = pathToFileURL(path.join(repoRoot, relativePath));
-  moduleUrl.searchParams.set("test", `${Date.now()}-${importCounter++}`);
-  const extensionModule = await import(moduleUrl.href);
-  return extensionModule.default;
-}
 
 function setupTempDirs(t) {
   const rootDir = mkdtempSync(path.join(os.tmpdir(), "notify-extension-test-"));
@@ -29,10 +20,6 @@ function setupTempDirs(t) {
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
 
   return { agentDir, projectDir };
-}
-
-function setAgentDirEnv(t, agentDir) {
-  setEnvVar(t, "PI_CODING_AGENT_DIR", agentDir);
 }
 
 function writeNotifyConfig(filePath, config) {
@@ -117,30 +104,7 @@ function captureConsoleErrors(t) {
   return errors;
 }
 
-// Restore each setting once, even when a test simulates several environments.
-const originalEnvs = new WeakMap();
 const mockedPlatforms = new WeakSet();
-
-function setEnvVar(t, name, value) {
-  let originals = originalEnvs.get(t);
-  if (!originals) {
-    originals = new Map();
-    originalEnvs.set(t, originals);
-    t.after(() => {
-      for (const [key, original] of originals) {
-        if (original === undefined) delete process.env[key];
-        else process.env[key] = original;
-      }
-    });
-  }
-  if (!originals.has(name)) originals.set(name, process.env[name]);
-
-  if (value === undefined) {
-    delete process.env[name];
-  } else {
-    process.env[name] = value;
-  }
-}
 
 function setProcessPlatform(t, value) {
   if (!mockedPlatforms.has(t)) {

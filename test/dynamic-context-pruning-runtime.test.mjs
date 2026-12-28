@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import register, * as dcp from "../extensions/dynamic-context-pruning/index.ts";
+import { setAgentDirEnv } from "./support/environment.mjs";
 
 const user = () => ({ role: "user", content: "next" });
 const age = (n = 4) => Array.from({ length: n }, user);
@@ -38,13 +39,8 @@ function configureSession(t) {
   if (configured.has(t)) return;
   configured.add(t);
   const agentDir = mkdtempSync(path.join(os.tmpdir(), "pruning-"));
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  t.after(() => {
-    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previous;
-    rmSync(agentDir, { recursive: true, force: true });
-  });
+  setAgentDirEnv(t, agentDir);
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
 }
 async function session(t, branch, projected = branch) {
   configureSession(t);
