@@ -404,7 +404,6 @@ async function createBoundaryResources(root) {
       })}\n`,
     ),
   ]);
-  return { skillDir, promptDir, themeDir };
 }
 
 /**
