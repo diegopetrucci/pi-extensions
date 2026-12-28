@@ -163,7 +163,6 @@ function createAnnotateLastMessageState(overrides = {}) {
     openGate: null,
     composeCalls: [],
     buildHtmlCalls: [],
-    findCalls: 0,
     composePromptResult: "ANNOTATE LAST MESSAGE PROMPT",
     htmlResult: "<html>annotate-last-message</html>",
     hasFeedback(payload) {
@@ -268,7 +267,6 @@ function annotateLastMessageStubs(stateKey) {
     "./session.js": `
       const state = globalThis[${JSON.stringify(stateKey)}];
       export function findLastAssistantMessage() {
-        state.findCalls += 1;
         return state.findResult;
       }
     `,
