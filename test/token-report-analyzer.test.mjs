@@ -1466,3 +1466,13 @@ test("overlapping IDs do not invalidate later sequential reuse", async () => {
   assert.equal(result.unmatchedToolCallCount, 2);
   assert.equal(result.unmatchedToolResultCount, 2);
 });
+
+test("PowerShell is native even when excluded by the developer allowlist", () => {
+  const a = assistantEntry("a", null, "t", {
+    content: [{ type: "toolCall", id: "ps", name: "powershell" }],
+  });
+  const result = analyzeSessionEntries([a], {
+    toolCatalog: [{ name: "powershell", sourceInfo: { source: "builtin" } }],
+  });
+  assert.equal(result.tools.bySource[0].source.kind, "built-in");
+});
