@@ -1,3 +1,4 @@
+import { sessionTime } from "./timestamp.ts";
 import { isNonArrayRecord as isObject } from "./object-guards.ts";
 /**
  * Pure tool-call pairing logic.
@@ -97,13 +98,8 @@ function resolveTimestamp(
   entry: Record<string, unknown>,
   message: Record<string, unknown>,
 ): string | null {
-  if (typeof message["timestamp"] === "string" && message["timestamp"]) {
-    return message["timestamp"];
-  }
-  if (typeof entry["timestamp"] === "string" && entry["timestamp"]) {
-    return entry["timestamp"];
-  }
-  return null;
+  const ms = sessionTime(message.timestamp, entry.timestamp);
+  return ms === undefined ? null : new Date(ms).toISOString();
 }
 
 // ---------------------------------------------------------------------------

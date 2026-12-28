@@ -1435,3 +1435,14 @@ test("cache idle time tracks provider requests even when entries were saved late
   b.message.timestamp = 1000;
   assert.equal(analyzeSessionEntries([a, b]).cacheMisses.worst[0].idleMs, 1000);
 });
+
+test("numeric tool timestamps work without entry timestamps", async () => {
+  const { pairToolCalls } = await import("../extensions/token-report/tool-pairing.ts");
+  const a = assistantEntry("a", null, undefined, {
+    content: [{ type: "toolCall", id: "b-call", name: "read" }],
+  });
+  const b = toolResultEntry("b", "a", undefined, "read");
+  a.message.timestamp = 0;
+  b.message.timestamp = 125;
+  assert.equal(pairToolCalls([a, b]).toolPairs[0].observedLatencyMs, 125);
+});
