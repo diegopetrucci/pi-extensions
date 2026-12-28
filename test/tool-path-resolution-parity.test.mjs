@@ -124,7 +124,9 @@ for (const [label, mod] of Object.entries(modules)) {
     has("@file:///tmp/x", "/tmp/x");
     has("my\u00A0file", path.resolve(CWD, "my file"));
     has("my\u00A0file", path.resolve(CWD, "my\u00A0file"));
-    has("@link\u00A0/x", path.resolve(CWD, "link /x"));
+    has("@link\u00A0/x", path.resolve(CWD, "@link\u00A0/x"));
+    has("@link\u00A0/x", path.resolve(CWD, "@link /x"));
+    has("@link\u00A0/x", path.resolve(CWD, "link\u00A0/x"));
     has("@link\u00A0/x", path.resolve(CWD, "link /x"));
     assert.deepEqual(mod.legacyResolutions("plain", CWD), [path.resolve(CWD, "plain")]);
   });
@@ -167,8 +169,10 @@ for (const [label, mod] of Object.entries(modules)) {
     assert.equal(new Set(read.strict).size, read.strict.length);
     // write keeps legacy @/space resolutions but not readCandidates variants
     const w2 = mod.toolPathCandidates("write", "@a\u00A0b", CWD).strict;
-    assert.ok(w2.includes(path.resolve(CWD, "a b")));
     assert.ok(w2.includes(path.resolve(CWD, "@a\u00A0b")));
+    assert.ok(w2.includes(path.resolve(CWD, "@a b")));
+    assert.ok(w2.includes(path.resolve(CWD, "a\u00A0b")));
+    assert.ok(w2.includes(path.resolve(CWD, "a b")));
   });
 }
 
