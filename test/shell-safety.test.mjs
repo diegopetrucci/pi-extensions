@@ -664,7 +664,6 @@ test("permission-gate blocks destructive rm variants and shell wrappers when no 
 
 test("permission-gate keeps wrapper handling shallow with explicit expected outcomes", async () => {
   const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
-  let prompted = false;
   const { pi, handlers } = createPi();
   permissionGate(pi);
 
@@ -733,27 +732,27 @@ test("permission-gate keeps wrapper handling shallow with explicit expected outc
   ];
 
   for (const { command, blocked } of expectedOutcomes) {
+    let selectCalls = 0;
     const result = await toolCallHandler(
       { toolName: "bash", input: { command } },
       {
         hasUI: true,
         ui: {
           async select() {
-            prompted = true;
+            selectCalls += 1;
             return "No";
           },
         },
       },
     );
 
+    assert.equal(selectCalls, blocked ? 1 : 0, `select calls for ${command}`);
     if (blocked) {
       assert.deepEqual(result, { block: true, reason: "Blocked by user" }, command);
     } else {
       assert.equal(result, undefined, command);
     }
   }
-
-  assert.equal(prompted, true);
 });
 
 test("permission-gate blocks malformed shell inputs without prompting", async () => {
