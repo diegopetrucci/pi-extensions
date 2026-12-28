@@ -1621,8 +1621,6 @@ function getPlaceholderContents(file, scope) {
     return {
       originalContent: body,
       modifiedContent: body,
-      kind: file.kind,
-      mimeType: file.mimeType,
       originalExists: false,
       modifiedExists: false,
       originalPreviewUrl: null,
@@ -1633,8 +1631,6 @@ function getPlaceholderContents(file, scope) {
   return {
     originalContent: body,
     modifiedContent: body,
-    kind: file.kind,
-    mimeType: file.mimeType,
     originalExists: false,
     modifiedExists: false,
     originalPreviewUrl: null,
@@ -2173,8 +2169,6 @@ window.__reviewReceive = (message) => {
     state.fileContents[key] = {
       originalContent: message.originalContent,
       modifiedContent: message.modifiedContent,
-      kind: message.kind,
-      mimeType: message.mimeType,
       originalExists: message.originalExists,
       modifiedExists: message.modifiedExists,
       originalPreviewUrl: message.originalPreviewUrl,
