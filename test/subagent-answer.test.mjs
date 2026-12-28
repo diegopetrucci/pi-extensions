@@ -1,18 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { sharedConsumers } from "./support/shared-consumers.mjs";
 import { testAssistantCompletion } from "./support/subagent-completion.mjs";
-
-const roles = [
-  "agent-workflow-audit",
-  "code-reviewer",
-  "developer",
-  "diff-summarizer",
-  "librarian",
-  "repo-scout",
-  "test-runner",
-  "triage-comments",
-  "web-scout",
-];
 
 function assistant(text, stopReason) {
   return {
@@ -22,7 +11,7 @@ function assistant(text, stopReason) {
   };
 }
 
-for (const role of roles) {
+for (const { name: role } of sharedConsumers("shared/subagent-answer/subagent-answer.ts")) {
   const { inspectFinalAssistant } = (await import(`../extensions/${role}/index.ts`)).__test__;
 
   test(`${role} rejects a report cut off by the output token limit`, () => {
