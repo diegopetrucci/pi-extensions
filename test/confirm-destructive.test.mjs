@@ -36,11 +36,6 @@ test("confirm-destructive confirms before clearing a session and can cancel the 
         notifications.push({ message, level });
       },
     },
-    sessionManager: {
-      getEntries() {
-        return [];
-      },
-    },
   };
 
   assert.deepEqual(await beforeSwitch({ reason: "new" }, ctx), { cancel: true });
