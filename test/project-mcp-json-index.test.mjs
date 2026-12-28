@@ -682,12 +682,7 @@ test("pi.registerMcpServer absent + UI: emits one Pi >=1.0 required notice, regi
   await handler({ type: "session_start", reason: "startup" }, ctx);
 
   assert.equal(notifications.length, 1, "should emit exactly one notice");
-  assert.ok(
-    notifications[0].message.toLowerCase().includes("pi >=1.0") ||
-      notifications[0].message.toLowerCase().includes("pi >= 1.0") ||
-      notifications[0].message.toLowerCase().includes("1.0"),
-    "notice should mention Pi 1.0 requirement",
-  );
+  assert.match(notifications[0].message, /\bPi\s*>=\s*1\.0(?=\s|$)/);
   assert.equal(notifications[0].type, "info", "notice should use info level");
 });
 
