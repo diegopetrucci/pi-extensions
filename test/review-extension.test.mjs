@@ -2271,24 +2271,3 @@ test(
     assert.equal(context.setEditorTextCalls.at(-1), "Act on the review findings");
   },
 );
-
-test("loop fixing never announces a verdict after a tool call", async () => {
-  for (const prior of [[], [{ text: BLOCKING_REVIEW_TEXT }]]) {
-    const session = await runLoopScenario({
-      initialBranch: ORIGIN_BRANCH,
-      replies: [
-        ...prior,
-        {
-          stopReason: "toolUse",
-          content: [
-            { type: "text", text: "Checking the diff." },
-            { type: "toolCall", id: "a", name: "read", arguments: {} },
-          ],
-        },
-      ],
-    });
-    assert.equal(session.notifications.at(-1).level, "warning");
-    assert.match(session.notifications.at(-1).message, /stopReason=toolUse/);
-    assert.deepEqual(session.navigations, prior.length ? ["u1", "a-origin"] : ["u1"]);
-  }
-});

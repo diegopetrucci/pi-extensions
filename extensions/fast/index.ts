@@ -1,4 +1,3 @@
-import { isNonArrayRecord as isPayloadRecord } from "./object-guards.ts";
 import { loadConfigLayers } from "./config-layers.ts";
 import type { ProjectConfigContext } from "./project-trust.ts";
 import { existsSync, readFileSync } from "node:fs";
@@ -128,6 +127,10 @@ function loadConfig(ctx: ProjectConfigContext): FastConfig {
     readConfigFile,
     mergeConfig,
   );
+}
+
+function isPayloadRecord(payload: unknown): payload is PayloadRecord {
+  return typeof payload === "object" && payload !== null && !Array.isArray(payload);
 }
 
 function isFastEnabled(state: SessionState): boolean {

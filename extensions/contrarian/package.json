@@ -17,9 +17,6 @@
   },
   "files": [
     "model-errors.ts",
-    "cli-preferences.ts",
-    "cli-attempts.ts",
-    "child-usage.ts",
     "expand-hint.ts",
     "subagent-cli.ts",
     "subagent-completion.ts",

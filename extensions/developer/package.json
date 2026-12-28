@@ -17,7 +17,6 @@
   },
   "files": [
     "index.ts",
-    "read-range.ts",
     "subagent-thinking.ts",
     "subagent-tool-calls.ts",
     "builtin-tools.ts",

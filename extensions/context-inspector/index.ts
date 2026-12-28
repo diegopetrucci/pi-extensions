@@ -1,4 +1,3 @@
-import { filePathArgument } from "./read-range.ts";
 import { isObjectLike } from "./object-guards.ts";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -420,9 +419,7 @@ function isoTimestamp(message: MinimalMessage, entry?: MinimalEntry): string | u
 
 function extractLikelyPath(args: Record<string, unknown> | undefined): string | undefined {
   if (!args) return undefined;
-  const file = filePathArgument(args);
-  if (file !== undefined) return file?.trim() ? file : undefined;
-  for (const key of ["file", "target", "cwd", "glob"] as const) {
+  for (const key of ["path", "file", "filePath", "target", "cwd", "glob"] as const) {
     const value = args[key];
     if (typeof value === "string" && value.trim()) return value;
   }

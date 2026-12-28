@@ -19,7 +19,6 @@ import { gzipPayloadEqual } from "./gzip-payload.mjs";
 import {
   assertStablePackageVersion,
   isReleaseVersion,
-  describeReleaseTag,
   discoverPackages,
   findRoot,
   isExactNotFound,
@@ -53,7 +52,7 @@ async function defaultRun(file, args, options = {}) {
   }
 }
 
-/** Previous release ref: explicit input, else latest reachable release tag, else v<root version>. */
+/** Previous release ref: explicit input, else latest reachable v* tag, else v<root version>. */
 async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
   if (input.previousTag !== undefined) {
     if (
@@ -64,10 +63,13 @@ async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
     return input.previousTag;
   }
   try {
-    return await describeReleaseTag(
-      async (args) => (await execFileAsync("git", args, { cwd: root, encoding: "utf8" })).stdout,
-      { exclude: `v${releaseVersion}` },
+    const { stdout } = await execFileAsync(
+      "git",
+      ["describe", "--tags", "--abbrev=0", "--match", "v*", "--exclude", `v${releaseVersion}`],
+      { cwd: root, encoding: "utf8" },
     );
+    const tag = stdout.trim();
+    if (isReleaseVersion(tag, { tag: true })) return tag;
   } catch {
     // No git or no reachable tag: fall back to the root manifest version.
   }

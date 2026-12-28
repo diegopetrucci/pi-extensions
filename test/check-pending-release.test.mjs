@@ -53,8 +53,6 @@ test("release window follows the PR base and the contents npm would ship", (t) =
   commit();
   git("tag", "v1.0.0");
   write("docs/other.md", "unshipped");
-  commit();
-  git("tag", "v1.2.3backup");
   assert.doesNotMatch(check(), /::warning/);
 
   write(checklist, "- [x] `example@1.0.0`\n- [x] `umbrella@1.0.0`");

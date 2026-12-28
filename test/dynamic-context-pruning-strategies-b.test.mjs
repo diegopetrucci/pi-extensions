@@ -153,7 +153,6 @@ test("extractFileOpPathArg reads the common arg names defensively", () => {
   assert.equal(extractFileOpPathArg({ path: "a.txt" }), "a.txt");
   assert.equal(extractFileOpPathArg({ file_path: "b.txt" }), "b.txt");
   assert.equal(extractFileOpPathArg({ filePath: "c.txt" }), "c.txt");
-  assert.equal(extractFileOpPathArg({ path: "new", file_path: "old" }), "new");
   assert.equal(extractFileOpPathArg({}), undefined);
   assert.equal(extractFileOpPathArg(undefined), undefined);
 });
@@ -755,47 +754,4 @@ test("pipeline via cwd: relative reads against the same session cwd are recogniz
   });
   const r1Result = result.messages.find((m) => m.role === "toolResult" && m.toolCallId === "r1");
   assert.ok(r1Result.content[0].text.includes("pruned by dynamic-context-pruning"));
-});
-
-async function checkIncompleteReread(cwd, laterArgs) {
-  const read = createReadToolDefinition(cwd);
-  const earlierArgs = { path: "a.txt" };
-  await writeFile(path.join(cwd, "a.txt"), "a line of text\n".repeat(530) + "LAST_LINE");
-  const earlier = await read.execute("earlier", earlierArgs);
-  const later = await read.execute("later", laterArgs);
-  assert.ok(!toolResultText(later).includes("LAST_LINE"));
-  const result = runDynamicContextPruningPipeline({
-    messages: sdkReadMessages(earlierArgs, earlier, laterArgs, later),
-    cwd,
-    config: noProtectionPruningConfig(),
-    persistedDecisions: [],
-    knownIdempotencyKeys: new Set(),
-  });
-  assert.match(toolResultText(result.messages[2]), /LAST_LINE/);
-}
-
-test("zero and negative counts do not supersede a complete read", async (t) => {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "dcp-count-"));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
-  for (const limit of [0, -1]) await checkIncompleteReread(cwd, { path: "a.txt", limit });
-  for (const limit of [0, -1, 1.5, "2", NaN, Infinity])
-    assert.equal(computeFileReadRange({ limit }), undefined);
-  assert.equal(computeFileReadRange({ offset: Number.MAX_SAFE_INTEGER, limit: 10 }), undefined);
-});
-
-test("file supersession respects literal trailing spaces", async (t) => {
-  if (process.platform === "win32") return t.skip("Windows strips trailing spaces");
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "dcp-name-"));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
-  await writeFile(path.join(cwd, "a.txt "), "other file");
-  await checkIncompleteReread(cwd, { path: "a.txt " });
-});
-
-test("file supersession resolves Pi path aliases and ignores invalid URLs", () => {
-  assert.equal(
-    normalizeFileOpsPath("file:///repo/a%20b", "/repo"),
-    normalizeFileOpsPath("a b", "/repo"),
-  );
-  assert.equal(normalizeFileOpsPath("~/a", "/repo"), path.resolve(os.homedir(), "a"));
-  assert.equal(normalizeFileOpsPath("file:///%zz", "/repo"), "");
 });

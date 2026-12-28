@@ -18,7 +18,6 @@
   },
   "files": [
     "project-trust.ts",
-    "subagent-completion.ts",
     "index.ts",
     "command-interruption.ts",
     "git-references.ts",
