@@ -1207,10 +1207,8 @@ function updateToggleButtons() {
 }
 
 function applyEditorOptions() {
-  const addedOnly = activeFileIsAddedOnly();
   const showDiff = activeFileShowsDiff();
   const wrapMode = state.wrapLines ? "on" : "off";
-  editorContainerEl.dataset.addedOnly = addedOnly ? "true" : "false";
   if (singleEditor) {
     singleEditor.updateOptions({
       wordWrap: wrapMode,
@@ -1236,13 +1234,10 @@ function applyEditorOptions() {
       revealLineCount: 12,
     },
   });
-  // For added-only files, hide the original editor's line numbers so the inline diff
-  // gutter doesn't paint a redundant two-column layout alongside the modified numbers.
   diffEditor.getOriginalEditor().updateOptions({
     wordWrap: wrapMode,
     wordWrapOverride1: wrapMode,
     wordWrapOverride2: wrapMode,
-    lineNumbers: addedOnly ? "off" : "on",
   });
   diffEditor.getModifiedEditor().updateOptions({
     wordWrap: wrapMode,
