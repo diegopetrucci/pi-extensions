@@ -269,22 +269,22 @@ test("inline-bash extracts nested command substitutions", async () => {
   });
 });
 
-test("inline-bash ignores an escaped closing brace while scanning", async () => {
+test("inline-bash ignores an unquoted escaped closing brace while scanning", async () => {
   const capturedCommands = [];
   const { handler } = await loadInputHandler(async (_cmd, args) => {
     capturedCommands.push(args[1]);
-    return { stdout: "}", stderr: "", code: 0 };
+    return { stdout: "left}right", stderr: "", code: 0 };
   });
 
   const result = await handler(
-    { text: "Literal !{printf '\\}'}", source: "rpc" },
+    { text: "Literal !{printf %s left\\}right} done", source: "rpc" },
     { hasUI: false },
   );
 
-  assert.deepEqual(capturedCommands, ["printf '\\}'"]);
+  assert.deepEqual(capturedCommands, ["printf %s left\\}right"]);
   assert.deepEqual(result, {
     action: "transform",
-    text: "Literal }",
+    text: "Literal left}right done",
     images: undefined,
   });
 });
