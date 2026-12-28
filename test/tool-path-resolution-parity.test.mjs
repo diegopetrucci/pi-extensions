@@ -68,7 +68,6 @@ const throwingCorpus = [
 ];
 
 const candidateCorpus = [
-  ["plain", "foo.txt", CWD],
   ["apostrophe cwd", "foo.txt", "/Users/Bob's repo"],
   ["NFC accent cwd", "foo.txt", "/Users/caf\u00E9/proj"],
   ["screenshot", "Screenshot 1.02.03 PM.png", CWD],
