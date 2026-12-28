@@ -192,8 +192,6 @@ function packInstalledDependency(packageName, packDestination) {
 }
 
 function findSkillDirectories(entryPath) {
-  if (!existsSync(entryPath) || !statSync(entryPath).isDirectory()) return [];
-
   return readdirSync(entryPath, { withFileTypes: true })
     .filter(
       (entry) => entry.isDirectory() && existsSync(path.join(entryPath, entry.name, "SKILL.md")),
