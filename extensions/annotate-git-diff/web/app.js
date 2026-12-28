@@ -2432,9 +2432,6 @@ function switchScope(scope) {
   state.currentScope = scope;
   state.activeFileId = null;
   if (scope === "commits") {
-    if (!state.selectedCommitSha && reviewData.commits[0]) {
-      state.selectedCommitSha = reviewData.commits[0].sha;
-    }
     if (state.selectedCommitSha) ensureCommitFilesLoaded(state.selectedCommitSha);
   }
   renderAll({ restoreFileScroll: true });
