@@ -26,7 +26,12 @@ import {
   FRONTIER_PREFERENCES,
   type ModelPattern,
 } from "./model-preferences.ts";
-import { type ModelPreferences, orderModels, reviewCandidateGroups } from "./model-ranking.ts";
+import {
+  type ModelPreferences,
+  type SelectionResult,
+  orderModels,
+  reviewCandidateGroups,
+} from "./model-ranking.ts";
 import {
   type ThinkingLevel,
   type ModelAttemptDetails,
@@ -351,9 +356,7 @@ type ModelRegistryContext = SelectionContext<SessionModel>;
 
 async function selectCodeReviewerModel(
   ctx: ModelRegistryContext,
-): Promise<
-  { ok: true; selection: SessionModel; ordered: SessionModel[] } | { ok: false; error: string }
-> {
+): Promise<SelectionResult<SessionModel>> {
   const available = await getAutoSelectableModels(ctx);
   if (available.length === 0) {
     return {

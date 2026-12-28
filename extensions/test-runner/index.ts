@@ -101,7 +101,7 @@ function createTestRunnerRuntimeGuardExtension(options: TurnGuardOptions): Exten
       }
 
       if (event.toolName === "bash") {
-        const input = event.input as { timeout?: unknown };
+        const input = event.input;
         if (typeof input.timeout !== "number") input.timeout = DEFAULT_BASH_TIMEOUT_SECONDS;
       }
 
