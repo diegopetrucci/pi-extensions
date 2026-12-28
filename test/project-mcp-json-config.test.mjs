@@ -674,6 +674,7 @@ test('parseMcpJson: type "websocket" is rejected without echoing value', () => {
   const input = json({ s: { type: "websocket", url: "wss://x.com" } });
   const { servers, warnings } = parseMcpJson(input);
   assert.equal(servers.length, 0);
+  assert.equal(warnings.length, 1);
   assert.ok(
     !warnings.some((w) => w.includes("websocket")),
     "type value must not be echoed in warning",
@@ -719,7 +720,8 @@ test("parseMcpJson: adversarial variable name with injection chars is sanitized"
   const input = json({ s: { command: "${" + evilVar + "}" } });
   const { servers, warnings } = parseMcpJson(input);
   assert.equal(servers.length, 0);
-  assert.ok(warnings.length > 0);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /<invalid variable name>/);
   for (const w of warnings) {
     assert.ok(!w.includes("<script>"), "adversarial var name must not appear in warning");
     assert.ok(!w.includes("\u001b"), "escape sequences must not appear in warning");
@@ -857,13 +859,9 @@ test("parseMcpJson: long server name is capped in warning (no overflow)", () => 
   const longName = "a".repeat(100) + "!bad";
   const input = JSON.stringify({ mcpServers: { [longName]: { command: "x" } } });
   const { warnings } = parseMcpJson(input);
-  assert.ok(warnings.length > 0);
-  for (const w of warnings) {
-    // Warning must not contain the full 104-char name
-    assert.ok(!w.includes(longName), "long name must be truncated in warning");
-    // The truncated form (	at 80 chars + \u2026) should appear
-    assert.ok(w.includes("a".repeat(80)), "truncated prefix should appear");
-  }
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /"a{80}…"/);
+  assert.ok(!warnings[0].includes(longName));
 });
 
 // ---------------------------------------------------------------------------

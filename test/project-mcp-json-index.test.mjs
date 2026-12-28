@@ -580,24 +580,10 @@ test("registration-failure warning: very long server name is truncated, not emit
   const { ctx, notifications } = makeCtx({ cwd: projectDir });
   await fireSessionStart(handlers, ctx);
 
-  assert.ok(
-    notifications.some((n) => n.type === "warning"),
-    "should emit a warning on registration failure",
-  );
-  for (const n of notifications) {
-    if (n.type === "warning") {
-      assert.ok(
-        !n.message.includes(longName),
-        "full 100-char name must not appear verbatim in warning",
-      );
-      // The truncated prefix (80 chars + \u2026) must appear
-      assert.ok(
-        n.message.includes("a".repeat(80)),
-        "truncated 80-char prefix should appear in warning",
-      );
-      assert.ok(n.message.includes("\u2026"), "ellipsis must follow the truncated name");
-    }
-  }
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].type, "warning");
+  assert.match(notifications[0].message, /"a{80}…"/);
+  assert.ok(!notifications[0].message.includes(longName));
 });
 
 // ---------------------------------------------------------------------------
