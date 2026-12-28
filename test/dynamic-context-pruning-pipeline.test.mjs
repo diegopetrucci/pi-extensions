@@ -679,3 +679,11 @@ test("automatic replay requires a visible covering successor and respects manual
     );
   }
 });
+
+test("read previews omit unusable ranges while retaining historical numeric strings", async () => {
+  const { formatReadLineRange } = await import("../shared/read-range/read-range.ts");
+  for (const limit of [0, -1, 0.2, "x", Number.MAX_SAFE_INTEGER]) {
+    assert.equal(formatReadLineRange({ offset: 10, limit }), "");
+  }
+  assert.equal(formatReadLineRange({ offset: "10", limit: "2" }), ":10-11");
+});

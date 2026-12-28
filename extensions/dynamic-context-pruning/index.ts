@@ -8,7 +8,12 @@ import {
   type ProjectedEntry,
   type SessionProjection,
 } from "./session-projection.ts";
-import { filePathArgument, lastReadLine } from "./read-range.ts";
+import {
+  filePathArgument,
+  lastReadLine,
+  computeFileReadRange,
+  type FileReadRange,
+} from "./read-range.ts";
 
 import {
   getAgentDir,
@@ -1746,25 +1751,7 @@ export function normalizeFileOpsPath(rawPath: string, cwd: string | undefined): 
   }
 }
 
-/** A read's line range. `end === undefined` means the read continues through end-of-file. */
-export interface FileReadRange {
-  start: number;
-  end: number | undefined;
-}
-
-/** Compute a read's line range from its `offset`/`limit` args (see pi's `read` tool: 1-indexed offset, line-count limit). */
-export function computeFileReadRange(
-  args: Record<string, unknown> | undefined,
-): FileReadRange | undefined {
-  const start = args?.offset === undefined ? 1 : args.offset;
-  const limit = args?.limit;
-  // A supplied but unusable count gives no proof of coverage, even on a successful read.
-  if (typeof start !== "number" || !Number.isSafeInteger(start) || start < 1) return undefined;
-  if (limit === undefined) return { start, end: undefined };
-  if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1) return undefined;
-  const end = lastReadLine(start, limit);
-  return Number.isSafeInteger(end) ? { start, end } : undefined;
-}
+export { computeFileReadRange, type FileReadRange } from "./read-range.ts";
 
 /**
  * Implements README rule 1: does `later` fully cover `earlier`?
