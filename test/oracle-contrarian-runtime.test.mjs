@@ -560,7 +560,7 @@ for (const role of ["oracle", "contrarian"]) {
     process.argv = [process.execPath, fileURLToPath(import.meta.url)];
 
     await run(
-      { modelRef: "test/model", thinkingLevel: "off" },
+      { modelRef: "test/model:high", thinkingLevel: "off" },
       { task: "inspect" },
       undefined,
       undefined,
@@ -568,6 +568,8 @@ for (const role of ["oracle", "contrarian"]) {
       spawnImpl,
     );
     const [{ command, args }] = invocations;
+    assert.equal(args[args.indexOf("--model") + 1], "test/model:high");
+    assert.equal(args[args.indexOf("--thinking") + 1], "off");
     assert.equal(command, process.execPath);
     assert.deepEqual(args.slice(0, 3), [
       path.join(getPackageDir(), "dist", "bundle", "cli.js"),

@@ -56,14 +56,8 @@ export async function preferenceParser(ctx: Catalog | undefined, ...values: unkn
   };
 }
 
-export function withThinking(
-  modelRef: string,
-  thinkingLevel: ThinkingLevel,
-  resolvedId = false,
-): string {
-  return !resolvedId && parseModelPreference(modelRef).thinkingLevel
-    ? modelRef
-    : `${modelRef}:${thinkingLevel}`;
+export function withThinking(modelRef: string, thinkingLevel: ThinkingLevel): string {
+  return parseModelPreference(modelRef).thinkingLevel ? modelRef : `${modelRef}:${thinkingLevel}`;
 }
 
 // Keep support checks compatible with Pi hosts predating the clamp helpers.

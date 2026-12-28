@@ -40,6 +40,7 @@ function extractTextFromContent(content: unknown): string {
 }
 export async function runPiChild({
   modelArg,
+  thinkingLevel,
   tools,
   systemPrompt,
   task,
@@ -50,6 +51,7 @@ export async function runPiChild({
   onUsage,
 }: {
   modelArg: string;
+  thinkingLevel: string;
   tools: readonly string[];
   systemPrompt: string;
   task: string;
@@ -74,6 +76,9 @@ export async function runPiChild({
     "--no-session",
     "--model",
     modelArg,
+    // Appending a level can select a different literal ID (e.g. model:high).
+    "--thinking",
+    thinkingLevel,
     "--tools",
     tools.join(","),
     "--append-system-prompt",

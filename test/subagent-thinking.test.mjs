@@ -83,12 +83,11 @@ test("a later model attempt replaces the clamp flag and note together", () => {
   assert.deepEqual(selectionThinking(next), { thinkingLevel: "medium" });
 });
 
-test("literal model IDs ending in thinking levels survive selection and CLI serialization", async () => {
+test("literal model IDs ending in thinking levels survive preference parsing", async () => {
   const parse = await preferenceParser(
     { modelRegistry: { getAvailable: () => [{ provider: "p", id: "m:high" }] } },
     "p/m:high",
   );
   assert.deepEqual(parse("p/m:high"), { model: "p/m:high" });
   assert.deepEqual(parse("p/m:low"), { model: "p/m", thinkingLevel: "low" });
-  assert.equal(withThinking("p/m:high", "low", true), "p/m:high:low");
 });

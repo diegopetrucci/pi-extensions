@@ -21,6 +21,12 @@ const SDK_ROLES = [
 
 // Keep this allowlist explicit: only these package-local copies are generated.
 export const SYNC_PAIRS = Object.freeze([
+  ...["oracle", "contrarian"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-cli/cli-role.ts",
+      destination: `extensions/${role}/cli-role.ts`,
+    }),
+  ),
   ...[
     "agent-workflow-audit",
     "code-reviewer",
