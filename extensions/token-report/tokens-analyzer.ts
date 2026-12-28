@@ -1,3 +1,4 @@
+import { sessionTime } from "./timestamp.ts";
 import { BUILTIN_TOOL_NAMES } from "./builtin-tools.ts";
 import type { ExtensionContext, SessionEntry, ToolInfo } from "@earendil-works/pi-coding-agent";
 import { computeMedian, pairToolCalls, resultName, toolCallName } from "./tool-pairing.ts";
@@ -174,6 +175,7 @@ type CacheMisses = Pick<CacheMissEvent, "missedTokens" | "missedCost"> & {
 };
 
 type CacheMissMessage = {
+  timestamp?: unknown;
   usage?: unknown;
   provider?: unknown;
   model?: unknown;
@@ -645,12 +647,12 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
     const provider = typeof message.provider === "string" ? message.provider : "";
     // Pricing uses the requested route. Cache identity follows the serving model.
     const requestedModel = typeof message.model === "string" ? message.model : "";
-    const ms = Date.parse(timestamp);
+    const ms = sessionTime(message.timestamp, timestamp);
     return {
       provider,
       model: requestedModel,
       modelKey: JSON.stringify([provider, assistantModelId(message) ?? requestedModel]),
-      timestamp: Number.isFinite(ms) ? ms : 0,
+      timestamp: ms ?? 0,
       promptTokens: usage.inputTokens + cacheTokenCount(usage),
     };
   }

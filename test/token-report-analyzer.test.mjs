@@ -1425,3 +1425,13 @@ test("native MCP resources and server calls retain attribution with or without t
     assert.equal(result.tools.bySource[0].source.kind, "mcp-direct");
   }
 });
+
+test("cache idle time tracks provider requests even when entries were saved later", () => {
+  const a = assistantEntry("a", null, "2026-07-01T11:00:00Z", {
+    usage: usageRaw({ input: 4000, cacheRead: 3000 }),
+  });
+  const b = assistantEntry("b", "a", "2026-07-01T11:01:00Z", { usage: usageRaw({ input: 7000 }) });
+  a.message.timestamp = 0;
+  b.message.timestamp = 1000;
+  assert.equal(analyzeSessionEntries([a, b]).cacheMisses.worst[0].idleMs, 1000);
+});
