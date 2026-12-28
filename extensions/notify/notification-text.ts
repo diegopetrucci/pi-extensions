@@ -32,18 +32,39 @@ function stripControls(text: string): string {
     .replace(INVISIBLE, "");
 }
 
-function truncate(text: string, maxLength: number): string {
+/** At most `maxLength` units, never ending inside a character that takes several. */
+function cutAtCharacter(text: string, maxLength: number): string {
   if (text.length <= maxLength) return text;
   const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-  const end = graphemes.segment(text).containing(maxLength - 1)!.index;
-  let cut = text.slice(0, end);
-  if (text[end] !== " ") {
+  return text.slice(0, graphemes.segment(text).containing(maxLength)!.index);
+}
+
+function truncate(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  let cut = cutAtCharacter(text, maxLength - 1);
+  if (text[cut.length] !== " ") {
     const lastSpace = cut.lastIndexOf(" ");
-    // Text without spaces, such as Chinese or a long address, is cut between two characters.
+    // A last word that takes more than half of the space, such as a long path or Chinese text, is
+    // cut between two characters: dropping it would leave too little to read.
     if (lastSpace > maxLength / 2) cut = cut.slice(0, lastSpace);
   }
   cut = cut.replace(/[\s.,;:•–—-]+$/u, "");
   return cut && `${cut}…`;
+}
+
+const CODE_SPAN = /(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g;
+const ESCAPED_CHARACTER = /\\([!-/:-@[-`{-~])/g;
+const COMMENT = /<!--[^]*?--!?>/g;
+const COMMENT_END = /--!?>/;
+
+/** Whether an HTML comment starts on this line and does not end on it. */
+function opensComment(line: string): boolean {
+  if (!line.includes("<!--")) return false;
+  return line
+    .replace(CODE_SPAN, "")
+    .replace(ESCAPED_CHARACTER, "")
+    .replace(COMMENT, "")
+    .includes("<!--");
 }
 
 function plainInline(markdown: string): string {
@@ -52,9 +73,10 @@ function plainInline(markdown: string): string {
   const keep = (text: string) => `\0${literals.push(text) - 1}\0`;
 
   return markdown
-    .replace(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g, (_, _ticks, code: string) => keep(code.trim()))
-    .replace(/\\([!-/:-@[-`{-~])/g, (_, character: string) => keep(character))
-    .replace(/<!--.*?(?:-->|$)/g, "")
+    .replace(CODE_SPAN, (_, _ticks, code: string) => keep(code.trim()))
+    .replace(ESCAPED_CHARACTER, (_, character: string) => keep(character))
+    .replace(COMMENT, "")
+    .replace(/<!--.*/, "")
     .replace(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/g, (_, address: string) => keep(address))
     .replace(
       /<\/?(?:a|b|br|code|details|div|em|hr|i|img|kbd|li|ol|p|pre|span|strong|sub|summary|sup|u|ul)(?:\s[^<>]*)?\/?>/gi,
@@ -94,12 +116,19 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
   let prose = "";
   let code = "";
   let fence: string | undefined;
+  let inComment = false;
 
   for (const rawLine of stripControls(markdown).split("\n")) {
-    const line = rawLine
-      .slice(0, MAX_LINE_LENGTH)
-      .replace(/^[\s>]+/, "")
-      .trimEnd();
+    let wholeLine = rawLine;
+    if (inComment) {
+      const end = COMMENT_END.exec(rawLine);
+      if (!end) continue;
+      wholeLine = rawLine.slice(end.index + end[0].length);
+      inComment = false;
+    }
+    wholeLine = wholeLine.replace(/^[\s>]+/, "");
+    const capped = cutAtCharacter(wholeLine, MAX_LINE_LENGTH);
+    const line = capped.trimEnd();
     const marker = /^(?:`{3,}|~{3,})/.exec(line)?.[0];
     if (fence) {
       if (marker?.startsWith(fence) && marker === line) fence = undefined;
@@ -110,6 +139,7 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
       const text = plainLine(line).replace(/\s+/g, " ").trim();
       if (text) prose += `${prose && " "}${text}`;
       if (prose.length > maxLength) break;
+      inComment = opensComment(line) && !COMMENT_END.test(wholeLine.slice(capped.length));
     }
   }
 

@@ -309,6 +309,9 @@ for (const [name, markdown, expected] of [
     "\x1b[1;31mred\x1b[0m \x9b2Ja\x1b]0;t\x1b\\b\x1bPq\x9cc\x1b(Bd\x1b",
     "red abcd",
   ],
+  ["comments over several lines", "a <!-- x\nhidden\n```\n--> b\n<!--\ny --!>c", "a b c"],
+  ["a comment mark in code", "Write `<!--` first.\nThen text.", "Write <!-- first. Then text."],
+  ["an unclosed comment", "a\n<!-- x\nhidden", "a"],
   ["nothing", "\n---\n<!-- x -->", ""],
 ]) {
   test(`plainExcerpt reads ${name}`, () => assert.equal(plainExcerpt(markdown), expected));
@@ -319,11 +322,26 @@ test("plainExcerpt cuts at a word and never inside a character", () => {
   assert.equal(plainExcerpt("one two, three four", 11), "one two…");
   assert.equal(plainExcerpt("one two", 7), "one two");
 
+  // A long last word is cut rather than dropped, so that a path or an address stays recognizable.
+  assert.equal(plainExcerpt(`Updated ${"a".repeat(300)}`), `Updated ${"a".repeat(231)}…`);
+
   const family = "👨‍👩‍👧‍👦";
   assert.equal(plainExcerpt(family.repeat(3), family.length * 2 + 3), `${family.repeat(2)}…`);
   const chinese = plainExcerpt("漢".repeat(500));
   assert.equal(chinese, `${"漢".repeat(239)}…`);
   assert.equal(plainExcerpt(`a${"\u0301".repeat(5_000)}`), "");
+});
+
+test("plainExcerpt keeps characters whole at its limit for one line", () => {
+  const family = "👨‍👩‍👧‍👦";
+  for (const character of ["😀", family]) {
+    for (let length = 3_988; length <= 4_000; length++) {
+      assert.equal(plainExcerpt(" ".repeat(length) + character), character);
+      const comment = `<!--${"x".repeat(length - 7)}-->`;
+      assert.ok(["", character].includes(plainExcerpt(comment + character)), String(length));
+    }
+  }
+  assert.equal(plainExcerpt(`<!--${"x".repeat(5_000)}-->\nvisible`), "visible");
 });
 
 test("plainExcerpt stays quick on long hostile text", () => {
@@ -337,6 +355,9 @@ test("plainExcerpt stays quick on long hostile text", () => {
     "[",
     "<a ",
     "<!--",
+    "<!--\n",
+    "<!-- `a`\n-->",
+    `<!--${"x".repeat(5_000)}\n`,
     "\\",
     "- ",
     "| ",
@@ -344,7 +365,7 @@ test("plainExcerpt stays quick on long hostile text", () => {
     "\n",
   ]) {
     const start = performance.now();
-    const excerpt = plainExcerpt(unit.repeat(200_000));
+    const excerpt = plainExcerpt(unit.repeat(Math.ceil(1_000_000 / unit.length)));
     assert.ok(performance.now() - start < 2_000, JSON.stringify(unit));
     assert.ok(excerpt.length <= 240);
   }
