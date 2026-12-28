@@ -130,7 +130,6 @@ function renderInlineTokens(parent, tokens) {
         break;
       }
       case "link": {
-        // Render the link label text inside an <a> element.
         // href is intentionally not set to avoid javascript: URL XSS;
         // the URL is shown as muted text beside the link.
         const a = document.createElement("a");
@@ -172,7 +171,6 @@ function renderClassifiedLine(container, classification) {
     }
     case "ul":
     case "ol": {
-      // Preserve leading indentation as a text node.
       if (classification.indent) {
         container.append(document.createTextNode(classification.indent));
       }
@@ -199,7 +197,6 @@ function renderClassifiedLine(container, classification) {
  */
 function renderLineContent(container, rawText, lineType) {
   if (lineType === "fence-body") {
-    // Code-block body: raw text, no inline markdown, code-block styling.
     container.style.cssText = "border-left: 3px solid var(--mdCodeBlockBorder); padding-left: 8px;";
     const code = document.createElement("code");
     code.style.cssText = "display: block; color: var(--mdCodeBlock, var(--text))";
@@ -209,7 +206,6 @@ function renderLineContent(container, rawText, lineType) {
   }
 
   if (lineType === "fence-open" || lineType === "fence-close") {
-    // Fence delimiter: visible, styled as block-edge marker.
     const span = document.createElement("span");
     span.style.cssText = "color: var(--mdCodeBlockBorder)";
     span.textContent = rawText;
