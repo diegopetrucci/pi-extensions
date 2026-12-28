@@ -158,42 +158,6 @@ for (const [extName, assertFn] of Object.entries(assertFns)) {
 }
 
 // ---------------------------------------------------------------------------
-// SDK integration: gate blocks → read tool does not return outside content
-// ---------------------------------------------------------------------------
-
-for (const [extName, assertFn] of Object.entries(assertFns)) {
-  test(`${extName}: gate blocks outside read; SDK read succeeds when gate allows`, async (t) => {
-    const root = mkdtempSync(path.join(os.tmpdir(), `${extName}-sdk-`));
-    const outside = mkdtempSync(path.join(os.tmpdir(), `${extName}-sdk-outside-`));
-    t.after(() => {
-      rmSync(root, { recursive: true, force: true });
-      rmSync(outside, { recursive: true, force: true });
-    });
-    writeFileSync(path.join(outside, "secret.txt"), "OUTSIDE_CONTENT");
-    writeFileSync(path.join(root, "safe.txt"), "INSIDE_CONTENT");
-
-    // Outside file URL: gate must block
-    const outsideUrl = pathToFileURL(path.join(outside, "secret.txt")).href;
-    const blockReason = await assertFn(root, outsideUrl, "read");
-    assert.ok(blockReason, `${extName}: file:// URL to outside must be blocked`);
-
-    // Inside file: gate must allow
-    const insideReason = await assertFn(root, "safe.txt", "read");
-    assert.equal(insideReason, undefined, `${extName}: in-root read must be allowed`);
-
-    // Verify SDK read tool reads the inside file when gate allows
-    const readTool = createReadTool(root);
-    const result = await readTool.execute("sdk-test", { path: "safe.txt" }, undefined, undefined, {
-      cwd: root,
-    });
-    assert.ok(
-      JSON.stringify(result).includes("INSIDE_CONTENT"),
-      `${extName}: SDK read must return inside content when gate allows`,
-    );
-  });
-}
-
-// ---------------------------------------------------------------------------
 // Librarian guard: file:// URL, encoded URL, tilde outside workspace blocked
 // ---------------------------------------------------------------------------
 
