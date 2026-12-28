@@ -918,8 +918,6 @@ for (const [extName, assertFn] of Object.entries(checkoutGuards)) {
   test(`${extName}: legacy read variant outside checkout is blocked only if it exists`, async (t) => {
     const base = makeTemp(t, `${extName}-pi11-leg-`);
     const outside = makeTemp(t, `${extName}-pi11-out-`);
-    const root = path.join(base, "repo");
-    mkdirSync(root);
     // Typed path is inside the checkout; its curly variant lives outside only via the cwd name.
     const apostrophe = path.join(base, "Bob's repo");
     mkdirSync(apostrophe);
