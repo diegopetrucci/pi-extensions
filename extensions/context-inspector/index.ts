@@ -1266,7 +1266,6 @@ function buildHtml(data: ReportData): string {
 <style>
 :root {
 	color-scheme: dark;
-	--bg: #070a12;
 	--panel: rgba(15, 23, 42, 0.72);
 	--line: rgba(148, 163, 184, 0.18);
 	--text: #e5edf7;
