@@ -318,9 +318,8 @@ async function makeTrustFixture(root) {
   return { agentDir, projectDir, globalPidFile, projectPidFile };
 }
 
-async function checkUntrustedSession(t, isProjectTrusted) {
-  const kind = isProjectTrusted ? "untrusted" : "oldhost";
-  const root = await mkdtemp(path.join(os.tmpdir(), `sdk-mcp-trust-${kind}-`));
+async function checkProjectTrust(t, { hostTrusted, differentCwd = false, expectProject }) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sdk-mcp-trust-"));
   t.after(() => rm(root, { recursive: true, force: true }));
 
   const { agentDir, projectDir, globalPidFile, projectPidFile } = await makeTrustFixture(root);
@@ -332,9 +331,12 @@ async function checkUntrustedSession(t, isProjectTrusted) {
     createCodeReviewerRuntimeGuardExtension,
     resolveSubagentProjectTrusted,
   } = mod.__test__;
-  const ctx = isProjectTrusted ? { cwd: projectDir, isProjectTrusted } : { cwd: projectDir };
-  const projectTrusted = resolveSubagentProjectTrusted(ctx, projectDir);
-  assert.equal(projectTrusted, false, `${kind} must produce projectTrusted=false`);
+
+  // Keep the child in the configured project so misplaced trust would start its server.
+  const host = { cwd: differentCwd ? root : projectDir };
+  if (hostTrusted !== undefined) host.isProjectTrusted = () => hostTrusted;
+  const projectTrusted = resolveSubagentProjectTrusted(host, projectDir);
+  assert.equal(projectTrusted, expectProject, "resolved project trust");
 
   const { session, dispose } = await makeSession(t, mod, {
     cwd: projectDir,
@@ -344,122 +346,40 @@ async function checkUntrustedSession(t, isProjectTrusted) {
     tools: ["read", ...SUBAGENT_MCP_TOOLS],
   });
 
-  // Global server must connect.
-  const globalConnected = await waitUntil(() =>
-    session.getActiveToolNames().includes("mcp__global_fixture__fixture_tool"),
-  );
-  assert.ok(globalConnected, "global mcp server must connect when host is untrusted");
+  try {
+    // In JSON mode /mcp waits for all startup attempts, including slower project servers.
+    const runner = session.extensionRunner;
+    await runner.getCommand("mcp").handler("", runner.createCommandContext());
 
-  // Project server must NOT be spawned.
-  // Wait briefly to allow any spurious spawn (it should not happen).
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(
-    existsSync(projectPidFile),
-    false,
-    "project mcp server must NOT be spawned when host is untrusted",
-  );
-  assert.equal(
-    session.getActiveToolNames().includes("mcp__project_fixture__fixture_tool"),
-    false,
-    "project mcp tool must not be active when host is untrusted",
-  );
-
-  await dispose();
-
-  // Global server must have been killed.
-  await waitUntil(() => existsSync(globalPidFile));
-  const globalPid = await readPidFile(globalPidFile);
-  if (globalPid) {
-    const killed = await waitUntil(() => !isAlive(globalPid), { timeoutMs: 4000 });
-    assert.ok(killed, "global mcp server must exit after session shutdown");
+    const tools = session.getActiveToolNames();
+    assert.ok(tools.includes("mcp__global_fixture__fixture_tool"), "global server must connect");
+    assert.equal(existsSync(projectPidFile), expectProject, "project server startup");
+    assert.equal(
+      tools.includes("mcp__project_fixture__fixture_tool"),
+      expectProject,
+      "project tool activation",
+    );
+  } finally {
+    await dispose();
   }
+
+  const globalPid = await readPidFile(globalPidFile);
+  assert.ok(globalPid > 0, "global server must record its PID");
+  const killed = await waitUntil(() => !isAlive(globalPid), { timeoutMs: 4000 });
+  assert.ok(killed, "global mcp server must exit after session shutdown");
 }
 
 test("trust integration: host untrusted → global server connects, project server NOT spawned", (t) =>
-  checkUntrustedSession(t, () => false));
+  checkProjectTrust(t, { hostTrusted: false, expectProject: false }));
 
-test("trust integration: host trusted + same cwd → project server connects", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "sdk-mcp-trust-trusted-same-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+test("trust integration: host trusted + same cwd → project server connects", (t) =>
+  checkProjectTrust(t, { hostTrusted: true, expectProject: true }));
 
-  const { agentDir, projectDir, globalPidFile, projectPidFile } = await makeTrustFixture(root);
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
-
-  const mod = await loadExtension("extensions/code-reviewer/index.ts");
-  const { SUBAGENT_MCP_TOOLS, createCodeReviewerRuntimeGuardExtension } = mod.__test__;
-
-  const { session, dispose } = await makeSession(t, mod, {
-    cwd: projectDir,
-    agentDir,
-    projectTrusted: true, // host IS trusted
-    guardFactory: createCodeReviewerRuntimeGuardExtension({ cwd: projectDir, maxTurns: 5 }),
-    tools: ["read", ...SUBAGENT_MCP_TOOLS],
-  });
-
-  // Both servers must connect.
-  const globalOk = await waitUntil(() =>
-    session.getActiveToolNames().includes("mcp__global_fixture__fixture_tool"),
-  );
-  assert.ok(globalOk, "global mcp server must connect");
-
-  const projectOk = await waitUntil(() =>
-    session.getActiveToolNames().includes("mcp__project_fixture__fixture_tool"),
-  );
-  assert.ok(projectOk, "project mcp server must connect when host is trusted and cwd matches");
-
-  await dispose();
-});
-
-test("trust integration: host trusted + different cwd → project server NOT spawned", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "sdk-mcp-trust-diff-cwd-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-
-  const { agentDir, projectDir, projectPidFile } = await makeTrustFixture(root);
-  const differentCwd = root; // NOT projectDir
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
-
-  const mod = await loadExtension("extensions/code-reviewer/index.ts");
-  const {
-    SUBAGENT_MCP_TOOLS,
-    createCodeReviewerRuntimeGuardExtension,
-    resolveSubagentProjectTrusted,
-  } = mod.__test__;
-
-  // Derive projectTrusted via the real helper: trusted host whose cwd is projectDir,
-  // but subagent runs in differentCwd — realpaths differ, so helper returns false.
-  const hostCtx = { cwd: realpathSync(projectDir), isProjectTrusted: () => true };
-  const projectTrusted = resolveSubagentProjectTrusted(hostCtx, differentCwd);
-  assert.equal(
-    projectTrusted,
-    false,
-    "trusted host + different cwd → projectTrusted must be false",
-  );
-
-  const { session, dispose } = await makeSession(t, mod, {
-    cwd: differentCwd,
-    agentDir,
-    projectTrusted,
-    guardFactory: createCodeReviewerRuntimeGuardExtension({ cwd: differentCwd, maxTurns: 5 }),
-    tools: ["read", ...SUBAGENT_MCP_TOOLS],
-  });
-
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(
-    existsSync(projectPidFile),
-    false,
-    "project mcp server must NOT be spawned when subagent runs in a different directory",
-  );
-  assert.equal(
-    session.getActiveToolNames().includes("mcp__project_fixture__fixture_tool"),
-    false,
-    "project mcp tool must not be active when cwd differs",
-  );
-
-  await dispose();
-});
+test("trust integration: host trusted + different cwd → project server NOT spawned", (t) =>
+  checkProjectTrust(t, { hostTrusted: true, differentCwd: true, expectProject: false }));
 
 test("trust integration: older-host stub (no isProjectTrusted) → project server NOT spawned", (t) =>
-  checkUntrustedSession(t));
+  checkProjectTrust(t, { expectProject: false }));
 
 // ============================================================================
 // C. direct-exposure per extension — tool active, dangerous absent, server exits
