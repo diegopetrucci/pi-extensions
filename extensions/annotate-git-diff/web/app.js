@@ -1924,7 +1924,6 @@ function updateCommentsUI() {
 function renderAll(options = {}) {
   renderTree();
   renderCommitList();
-  submitButton.disabled = state.assetInitFailed;
   if (state.assetInitFailed) {
     renderFileComments();
     return;
@@ -2085,7 +2084,6 @@ window.__reviewReceive = (message) => {
     if (!reviewData.commits.some((commit) => commit.sha === state.selectedCommitSha)) {
       state.selectedCommitSha = reviewData.commits[0]?.sha ?? null;
     }
-    renderCommitList();
     renderAll({ restoreFileScroll: false });
     if (state.currentScope === "commits" && state.selectedCommitSha) {
       ensureCommitFilesLoaded(state.selectedCommitSha, {
@@ -2114,7 +2112,6 @@ window.__reviewReceive = (message) => {
     }
     renderCommitList();
     if (state.currentScope === "commits" && state.selectedCommitSha === message.sha) {
-      ensureActiveFileForScope();
       renderAll({ restoreFileScroll: false });
       const file = activeFile();
       if (file) {
@@ -2530,9 +2527,7 @@ sidebarSearchInputEl.addEventListener("keydown", (event) => {
 if (state.currentScope === "commits" && state.selectedCommitSha) {
   ensureCommitFilesLoaded(state.selectedCommitSha);
 }
-ensureActiveFileForScope();
 renderTree();
 renderCommitList();
 renderFileComments();
-updateSidebarLayout();
 setupMonaco();
