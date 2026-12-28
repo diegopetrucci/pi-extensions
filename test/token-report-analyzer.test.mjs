@@ -538,12 +538,8 @@ test("cacheMisses: cacheReadInputTokens/cacheWriteInputTokens aliases produce sa
   // cacheReadInputTokens / cacheWriteInputTokens camelCase aliases, matching
   // the precedence normalizeUsage already uses.
 
-  // Baseline turn uses the canonical cacheRead/cacheWrite keys.
-  // Miss turn uses the cacheReadInputTokens/cacheWriteInputTokens aliases.
-  // If the aliases are ignored, cmCacheRead stays 0 and miss detection breaks.
   const entriesAlias = [
     // Turn 0: seed cache activity so prev.reportedCache=true.
-    // Use canonical cacheRead key here (baseline).
     assistantEntry("a1", null, "2026-07-12T10:00:00.000Z", {
       provider: "anthropic",
       model: "claude-3-5-sonnet",
