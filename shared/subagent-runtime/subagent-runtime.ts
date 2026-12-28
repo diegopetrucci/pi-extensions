@@ -1,4 +1,7 @@
-type Child = { abort(): Promise<void> };
+import type { AgentSession as Session } from "@earendil-works/pi-coding-agent";
+import type { RunDetails } from "./subagent-tool-calls.ts";
+
+type Child = Pick<Session, "abort">;
 
 function abortChild(session: Child | undefined): Promise<void> | undefined {
   // Never wait inside a session event. Pi's abort waits for that event to finish.
@@ -170,7 +173,7 @@ export function createSubagentRun(label: string, limitMs: number) {
         abortChild(session);
       }
     },
-    bind(session: Child & { bindExtensions?: (options: { mode: "json" }) => Promise<void> }) {
+    bind(session: Child & Partial<Pick<Session, "bindExtensions">>) {
       return step(
         () => session.bindExtensions?.({ mode: "json" }) ?? Promise.resolve(),
         () => {},
@@ -194,10 +197,7 @@ export function createSubagentTurnBudget(maxTurns: number) {
   const exhausted = () => requested >= maxTurns;
   const reason = `Subagent exhausted its ${maxTurns}-turn budget without a final answer`;
 
-  function bind(
-    session: import("@earendil-works/pi-coding-agent").AgentSession,
-    check?: () => void,
-  ) {
+  function bind(session: Session, check?: () => void) {
     const { agent } = session;
     if (!agent) return;
 
@@ -303,18 +303,17 @@ export function isolatedLoaderOptions(
   };
 }
 
+type DisposableSession = Pick<Session, "dispose"> & {
+  extensionRunner?: Pick<Session["extensionRunner"], "hasHandlers" | "emit">;
+};
+
 // Let MCP close its child connections before disposing the session.
 export async function disposeSubagentSession(
-  session: { extensionRunner?: unknown; dispose(): void } | undefined,
+  session: DisposableSession | undefined,
 ): Promise<void> {
   if (!session) return;
   try {
-    const runner = session.extensionRunner as
-      | {
-          hasHandlers(n: string): boolean;
-          emit(e: { type: string; reason: string }): Promise<unknown>;
-        }
-      | undefined;
+    const runner = session.extensionRunner;
     if (runner?.hasHandlers("session_shutdown")) {
       await runner.emit({ type: "session_shutdown", reason: "quit" });
     }
@@ -369,13 +368,12 @@ export function createSubagentAbortController(abortChild: () => void, onCallerAb
   };
 }
 
-type Session = import("@earendil-works/pi-coding-agent").AgentSession;
 type Run = ReturnType<typeof createSubagentRun>;
 type Budget = ReturnType<typeof createSubagentTurnBudget>;
 
 export function watchCaller(
   signal: AbortSignal | undefined,
-  details: { status: string; endedAt?: number },
+  details: Pick<RunDetails, "status" | "endedAt">,
   onAbort: () => void,
   expired?: AbortSignal,
 ) {
@@ -403,7 +401,7 @@ export async function bindAttempt(options: {
   guard: Run;
   turns: Budget;
   signal: AbortSignal | undefined;
-  details: { status: string; turns: number };
+  details: Pick<RunDetails, "status" | "turns">;
   usage: (event: unknown) => void;
   emit: () => void;
   tool: (name: string, args: unknown, id: string) => void;

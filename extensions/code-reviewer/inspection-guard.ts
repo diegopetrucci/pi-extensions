@@ -2,6 +2,9 @@
 // Edit the canonical source, then run `npm run sync:shared`.
 // Do not edit this package-local copy directly.
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { checkInspectionPath } from "./checkout-path-guard.ts";
+import type { createReadOnlyBash } from "./read-only-bash.ts";
+import type { isSubagentMcpTool } from "./subagent-mcp.ts";
 import { createTurnGuard, type CheckoutGuardOptions } from "./subagent-runtime.ts";
 
 export const MAX_TURNS = 8;
@@ -11,12 +14,9 @@ export const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash
 
 type InspectionPolicy = {
   role: string;
-  isSubagentMcpTool: (name: string) => boolean;
-  checkInspectionPath: (cwd: string, name: string, input: unknown) => Promise<string | undefined>;
-  guardBashCommand: (
-    command: string,
-    cwd: string,
-  ) => Promise<{ command: string; reason?: undefined } | { reason: string }>;
+  isSubagentMcpTool: typeof isSubagentMcpTool;
+  checkInspectionPath: typeof checkInspectionPath;
+  guardBashCommand: ReturnType<typeof createReadOnlyBash>["guardBashCommand"];
 };
 
 export function inspectionGuard(policy: InspectionPolicy) {
@@ -48,7 +48,7 @@ export function inspectionGuard(policy: InspectionPolicy) {
         if (pathReason) return { block: true, reason: pathReason };
 
         if (event.toolName === "bash") {
-          const input = event.input as { command?: unknown; timeout?: unknown };
+          const input = event.input;
           if (typeof input.timeout !== "number") input.timeout = DEFAULT_BASH_TIMEOUT_SECONDS;
           const command = typeof input.command === "string" ? input.command : "";
           const guarded = await guardBashCommand(command, options.cwd);
