@@ -17,6 +17,7 @@
     "directory": "extensions/gnosis"
   },
   "files": [
+    "string-enum.ts",
     "index.ts",
     "README.md",
     "CHANGELOG.md",

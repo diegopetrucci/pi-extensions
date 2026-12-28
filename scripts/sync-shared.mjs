@@ -21,6 +21,12 @@ const SDK_ROLES = [
 
 // Keep this allowlist explicit: only these package-local copies are generated.
 export const SYNC_PAIRS = Object.freeze([
+  ...["oracle", "contrarian", "gnosis", "todo"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-cli/string-enum.ts",
+      destination: `extensions/${role}/string-enum.ts`,
+    }),
+  ),
   ...[...SDK_ROLES, "oracle", "contrarian"].map((role) =>
     Object.freeze({
       source: "shared/child-usage/duration.ts",
