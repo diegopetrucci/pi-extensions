@@ -5,6 +5,12 @@ export function classifyAssistantStop(value: unknown) {
   const stopReason = typeof value === "string" ? value.trim() : "";
   if (stopReason === "error" || stopReason === "aborted")
     return { kind: "failed", stopReason } as const;
+  if (stopReason === "pending" || stopReason === "deferred")
+    return {
+      kind: "incomplete",
+      stopReason,
+      reason: "has not finished its answer (" + stopReason + ")",
+    } as const;
   if (stopReason === "length")
     return {
       kind: "incomplete",
