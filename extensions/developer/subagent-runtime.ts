@@ -1,8 +1,16 @@
 // Generated copy of shared/subagent-runtime/subagent-runtime.ts.
 // Edit the canonical source, then run `npm run sync:shared`.
 // Do not edit this package-local copy directly.
-import type { AgentSession as Session } from "@earendil-works/pi-coding-agent";
+import type { AgentSession as Session, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { RunDetails } from "./subagent-tool-calls.ts";
+
+export function registerSubagentErrors(pi: ExtensionAPI, toolName: string) {
+  pi.on("tool_result", async (event) => {
+    if (event.toolName !== toolName) return;
+    const details = event.details as Partial<Pick<RunDetails, "status">> | undefined;
+    if (details?.status === "error") return { isError: true };
+  });
+}
 
 type Child = Pick<Session, "abort">;
 

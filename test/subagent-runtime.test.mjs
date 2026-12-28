@@ -5,6 +5,40 @@ import { AgentSession, DefaultResourceLoader } from "@earendil-works/pi-coding-a
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { createRuntimeFixture, tools } from "./support/subagent-runtime.mjs";
 
+test("SDK roles mark only their own failed tool results as errors", async (t) => {
+  const { load } = await createRuntimeFixture(t);
+  for (const role of tools) {
+    const { tool, toolResult, shutdown } = await load(role);
+    t.after(shutdown);
+    const toolName = tool.name;
+    const details = { status: "error" };
+    assert.deepEqual(await toolResult({ toolName, details }), { isError: true }, role);
+    assert.equal(await toolResult({ toolName: "unrelated", details }), undefined, role);
+    assert.equal(await toolResult({ toolName }), undefined, role);
+    for (const status of ["running", "done", "aborted"])
+      assert.equal(await toolResult({ toolName, details: { status } }), undefined, role);
+  }
+});
+
+test("single-model roles dispose a session exactly once when extension binding fails", async (t) => {
+  const { run } = await createRuntimeFixture(t);
+  const bind = AgentSession.prototype.bindExtensions;
+  t.mock.method(AgentSession.prototype, "bindExtensions", async function (...args) {
+    await bind.apply(this, args);
+    throw new Error("failed after binding");
+  });
+  const dispose = t.mock.method(AgentSession.prototype, "dispose");
+  const prompt = t.mock.method(AgentSession.prototype, "prompt");
+  for (const role of ["diff-summarizer", "repo-scout", "web-scout"]) {
+    const before = dispose.mock.callCount();
+    const result = await run(role);
+    assert.equal(result.details.status, "error", role);
+    assert.match(result.content[0].text, /failed after binding/, role);
+    assert.equal(prompt.mock.callCount(), 0, role);
+    assert.equal(dispose.mock.callCount(), before + 1, role);
+  }
+});
+
 test("cancelling during Pi prompt preflight prevents the first provider call and tool execution", async (t) => {
   const { run, faux, marker } = await createRuntimeFixture(t);
   let controller;

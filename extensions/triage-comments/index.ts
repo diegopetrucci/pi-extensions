@@ -13,6 +13,7 @@ import {
   type SystemPromptOptions,
   disposeSubagentSession,
   createSubagentRun,
+  registerSubagentErrors,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
 import * as path from "node:path";
@@ -1585,12 +1586,7 @@ export const __test__ = {
 };
 
 export default function triageCommentsExtension(pi: ExtensionAPI) {
-  pi.on("tool_result", async (event) => {
-    if (event.toolName !== "triage_comments") return undefined;
-    const details = event.details as { status?: unknown } | undefined;
-    if (details?.status !== "error") return undefined;
-    return { isError: true };
-  });
+  registerSubagentErrors(pi, "triage_comments");
 
   pi.registerCommand("triage-comments", {
     description:
