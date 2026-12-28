@@ -207,7 +207,6 @@ test("Pi 1.4.0 subagent allowlist: direct-exposure MCP tools are active/callable
   });
   await resourceLoader.reload();
 
-  // Subagent allowlist: read-only built-ins + MCP entries (mirrors code-reviewer / oracle allowlists).
   const subagentAllowlist = ["read", ...SUBAGENT_MCP_TOOLS];
 
   const created = await createAgentSession({
