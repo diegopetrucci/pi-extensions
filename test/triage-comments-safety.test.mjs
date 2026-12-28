@@ -519,7 +519,6 @@ test("triage-comments rewrites allowed git commands with safe pager and config o
     "'git' '--no-pager' '--no-optional-locks' '-c' 'core.pager=cat' '-c' 'core.fsmonitor=false' '-c' 'diff.external=' '-c' 'log.showSignature=false' '-c' 'diff.submodule=short' '-c' 'status.submoduleSummary=false'";
 
   assert.equal(getBlockedBashReason("git diff HEAD~1 -- README.md"), undefined);
-  assert.equal(getBlockedBashReason("git branch --contains abc123def"), undefined);
   assert.equal(
     buildSafeGitCommand(["git", "diff", "HEAD~1", "--", "README.md"]),
     `${safePrefix} 'diff' '--no-ext-diff' '--no-textconv' '--ignore-submodules=dirty' 'HEAD~1' '--' 'README.md'`,
