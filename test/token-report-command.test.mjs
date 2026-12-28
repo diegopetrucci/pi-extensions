@@ -28,14 +28,9 @@ function makeTempDir(prefix, t) {
 }
 
 function createPiHarness(allTools = []) {
-  const commands = new Map();
   return {
-    commands,
     getAllTools() {
       return allTools;
-    },
-    registerCommand(name, options) {
-      commands.set(name, options);
     },
   };
 }
