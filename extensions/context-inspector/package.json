@@ -17,6 +17,7 @@
   },
   "files": [
     "inline-script.ts",
+    "read-range.ts",
     "object-guards.ts",
     "index.ts",
     "windows-report-open.ts",
