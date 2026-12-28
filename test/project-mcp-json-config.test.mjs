@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { setEnv } from "./support/environment.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -159,6 +160,16 @@ test("expandVars: process.env used when env record does not have the key", () =>
   const result = expandVars(`\${${envKey}}`, {});
   assert.ok(result.ok);
   assert.equal(result.value, expected);
+});
+
+test("expandVars ignores inherited strings and prefers an own value", (t) => {
+  setEnv(t, "PI_TEST_MCP_VAR", undefined);
+  const env = Object.create({ PI_TEST_MCP_VAR: "inherited" });
+  const template = "${PI_TEST_MCP_VAR:-fallback}";
+  assert.deepEqual(expandVars(template, env), { ok: true, value: "fallback" });
+
+  env.PI_TEST_MCP_VAR = "own";
+  assert.deepEqual(expandVars(template, env), { ok: true, value: "own" });
 });
 
 test('expandVars: inherited prototype name "constructor" without default is treated as missing', () => {
