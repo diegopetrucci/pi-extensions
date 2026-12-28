@@ -32,7 +32,7 @@ export function readFinalAssistant(messages: unknown[], readText = assistantText
   return undefined;
 }
 
-type AssistantOutcome =
+export type AssistantOutcome =
   | { ok: true; answer: string; stopReason?: string }
   | { ok: false; reason: string; stopReason?: string; errorMessage?: string };
 
