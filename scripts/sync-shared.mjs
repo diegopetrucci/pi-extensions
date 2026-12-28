@@ -516,10 +516,6 @@ async function readText(filePath) {
   }
 }
 
-function absolutePath(root, relativePath) {
-  return path.join(root, relativePath);
-}
-
 export async function syncShared({ root = REPO_ROOT, check = false } = {}) {
   const repoRoot = path.resolve(root);
   const issues = [];
@@ -527,7 +523,7 @@ export async function syncShared({ root = REPO_ROOT, check = false } = {}) {
 
   for (const pair of SYNC_PAIRS) {
     if (sources.has(pair.source)) continue;
-    const sourcePath = absolutePath(repoRoot, pair.source);
+    const sourcePath = path.join(repoRoot, pair.source);
     const sourceContent = await readText(sourcePath);
     if (sourceContent === null) issues.push(`missing canonical source: ${pair.source}`);
     else sources.set(pair.source, sourceContent);
@@ -539,7 +535,7 @@ export async function syncShared({ root = REPO_ROOT, check = false } = {}) {
   const changed = [];
   const unchanged = [];
   for (const pair of SYNC_PAIRS) {
-    const destinationPath = absolutePath(repoRoot, pair.destination);
+    const destinationPath = path.join(repoRoot, pair.destination);
     const expected = generatedCopy(pair.source, sources.get(pair.source));
     const actual = await readText(destinationPath);
     if (actual === expected) {
