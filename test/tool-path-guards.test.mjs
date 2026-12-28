@@ -561,7 +561,6 @@ for (const [extName, makeFactory] of Object.entries(guardFactories)) {
       writeFileSync(path.join(root, "safe.txt"), "INSIDE_CONTENT");
       const result = await callGuardHook(makeFactory(root), toolName, root);
       assert.equal(result, undefined, `${extName}: ${toolName} in-root path must be allowed`);
-      // Gate allowed — SDK tool must succeed and must not return outside sentinel content.
       let sdkTool;
       let sdkInput;
       if (toolName === "grep") {
@@ -577,9 +576,10 @@ for (const [extName, makeFactory] of Object.entries(guardFactories)) {
       const sdkResult = await sdkTool.execute("sdk-test", sdkInput, undefined, undefined, {
         cwd: root,
       });
+      const expected = toolName === "grep" ? "INSIDE_CONTENT" : "safe.txt";
       assert.ok(
-        !JSON.stringify(sdkResult).includes("SECRET"),
-        `${extName}: SDK ${toolName} must not return outside sentinel`,
+        sdkResult.content.some((part) => part.type === "text" && part.text.includes(expected)),
+        `${extName}: SDK ${toolName} must return ${expected}`,
       );
     });
   }
