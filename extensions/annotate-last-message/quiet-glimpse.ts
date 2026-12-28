@@ -9,12 +9,6 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { GlimpseOpenOptions } from "glimpseui";
 
-interface NativeHostInfo {
-  path: string;
-  extraArgs?: string[];
-  buildHint?: string;
-}
-
 interface GlimpseProtocolMessage {
   type?: string;
   data?: unknown;
@@ -144,10 +138,8 @@ class QuietGlimpseWindowImpl extends EventEmitter implements QuietGlimpseWindow 
   }
 }
 
-async function getNativeHostInfo(): Promise<NativeHostInfo> {
-  const glimpseModule = (await import("glimpseui")) as unknown as {
-    getNativeHostInfo: () => NativeHostInfo;
-  };
+async function getNativeHostInfo() {
+  const glimpseModule = await import("glimpseui");
   return glimpseModule.getNativeHostInfo();
 }
 

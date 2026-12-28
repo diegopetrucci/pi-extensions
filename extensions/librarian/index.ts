@@ -24,6 +24,8 @@ import {
 import {
   type ThinkingLevel,
   THINKING_LEVELS,
+  type StoredDefaults,
+  type ModelDefaults,
   readModelDefaults,
   serializeModelDefaults,
   unsavedPreferenceWarning,
@@ -631,9 +633,8 @@ function getCacheConfigPath(): string {
   return path.join(getAgentDir(), "extensions", CACHE_CONFIG_FILE);
 }
 
-type LibrarianPreferences = {
+type LibrarianPreferences = ModelDefaults & {
   cacheMode: CacheMode;
-  model?: string;
   thinkingLevel: ThinkingLevel;
 };
 
@@ -649,7 +650,7 @@ function parseCacheMode(value: unknown): CacheMode | undefined {
   return undefined;
 }
 
-function parseModelPreference(value: unknown): { model?: string; thinkingLevel?: ThinkingLevel } {
+function parseModelPreference(value: unknown): ModelDefaults {
   const preference = splitModelPreference(value);
   const model = preference.model?.trim();
   if (!model || model.toLowerCase() === "auto" || model.toLowerCase() === "current") {
@@ -661,14 +662,10 @@ function parseModelPreference(value: unknown): { model?: string; thinkingLevel?:
 async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
   try {
     const raw = await fs.readFile(getCacheConfigPath(), "utf8");
-    const parsed = JSON.parse(raw) as {
+    const parsed = JSON.parse(raw) as StoredDefaults & {
       cacheMode?: unknown;
       cacheEnabled?: unknown;
       cache?: { mode?: unknown; enabled?: unknown };
-      model?: unknown;
-      defaultModel?: unknown;
-      thinkingLevel?: unknown;
-      defaultThinkingLevel?: unknown;
     };
     const defaults = readModelDefaults(parsed, parseModelPreference);
     return {

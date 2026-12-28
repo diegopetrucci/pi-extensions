@@ -5,7 +5,8 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  type ThinkingLevel,
+  type ModelDefaults as Preferences,
+  type StoredDefaults,
   THINKING_LEVELS,
   parseModelPreference,
   parseThinkingLevel,
@@ -14,20 +15,10 @@ import {
   unsavedPreferenceWarning,
 } from "./subagent-thinking.ts";
 
-interface Preferences {
-  model?: string;
-  thinkingLevel?: ThinkingLevel;
-}
-
 async function readPreferences(configPath: string): Promise<Preferences> {
   try {
     const raw = await fs.readFile(configPath, "utf8");
-    const parsed = JSON.parse(raw) as {
-      model?: unknown;
-      defaultModel?: unknown;
-      thinkingLevel?: unknown;
-      defaultThinkingLevel?: unknown;
-    };
+    const parsed = JSON.parse(raw) as StoredDefaults;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("Expected a JSON object.");
     }
@@ -56,7 +47,11 @@ async function writePreferences(configPath: string, preferences: Preferences): P
   await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
 }
 
-export function notifyCommand(ctx: any, message: string, kind = "info"): void {
+export function notifyCommand(
+  ctx: ExtensionContext,
+  message: string,
+  kind: NonNullable<Parameters<ExtensionContext["ui"]["notify"]>[1]> = "info",
+): void {
   if (ctx.hasUI && ctx.ui) ctx.ui.notify(message, kind);
   else if (kind === "error") console.error(message);
   else console.log(message);
