@@ -1,5 +1,8 @@
 import {
   classifyRunFailure,
+  type CheckoutGuardOptions,
+  type SystemPromptOptions,
+  type SessionModel,
   createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
@@ -9,7 +12,6 @@ import {
 } from "./subagent-runtime.ts";
 import {
   type ThinkingLevel,
-  type ThinkingLevelMap,
   type ModelAttemptDetails,
   applyModelAttemptDetails,
   resolveThinkingWithNote,
@@ -22,6 +24,7 @@ import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { BUILTIN_TOOL_NAMES } from "./builtin-tools.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import type { CheckoutRunDetails, ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
   SUBAGENT_MCP_TOOLS,
@@ -39,7 +42,7 @@ import {
   createAgentSession,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
@@ -70,39 +73,14 @@ const DeveloperParams = Type.Object({
   ),
 });
 
-type ToolCall = {
-  name: string;
-  args: unknown;
-};
+type RunDetails = CheckoutRunDetails &
+  ModelAttemptDetails &
+  Pick<Static<typeof DeveloperParams>, "task">;
 
-type RunStatus = "running" | "done" | "error" | "aborted";
-
-type RunDetails = ModelAttemptDetails & {
-  status: RunStatus;
-  cwd: string;
-  task: string;
-  turns: number;
-  toolCallCount: number;
-  toolCalls: ToolCall[];
-  startedAt: number;
-  endedAt?: number;
-  error?: string;
-};
-
-type PiModel = {
-  provider: string;
-  id: string;
-  name?: string;
-  reasoning?: boolean;
-  contextWindow?: number;
-  maxTokens?: number;
-  thinkingLevelMap?: ThinkingLevelMap;
-};
-
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-type CreateAgentSessionModel = CreateAgentSessionOptions["model"];
-
-function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
+function resolveThinkingLevel(
+  model: SessionModel | undefined,
+  requested: ThinkingLevel | undefined,
+) {
   return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
 }
 
@@ -139,11 +117,7 @@ async function assertMutationPathInsideCwd(
   return undefined;
 }
 
-function createDeveloperRuntimeGuardExtension(options: {
-  cwd: string;
-  turnsUsed?: () => number;
-  maxTurns: number;
-}): ExtensionFactory {
+function createDeveloperRuntimeGuardExtension(options: CheckoutGuardOptions): ExtensionFactory {
   return (pi) => {
     const turn = createTurnGuard(options);
 
@@ -198,11 +172,7 @@ function createDeveloperRuntimeGuardExtension(options: {
   };
 }
 
-function buildSystemPrompt(options: {
-  cwd: string;
-  maxTurns: number;
-  maxRunSeconds: number;
-}): string {
+function buildSystemPrompt(options: SystemPromptOptions): string {
   return `You are the Developer, an isolated senior-engineer agent running inside the developer package. Implement exactly one task in the local checkout, validate it, and return a concise completion report.
 
 Working directory: ${options.cwd}
@@ -257,10 +227,7 @@ Finish with a report containing, in this order:
 Do not request code review yourself; the caller owns review.`;
 }
 
-function buildUserPrompt(
-  input: { task: string; ticket?: string; context?: string },
-  cwd: string,
-): string {
+function buildUserPrompt(input: Omit<Static<typeof DeveloperParams>, "cwd">, cwd: string): string {
   return `Task to implement:\n${input.task}\n\nLocal checkout: ${cwd}\n\nOptional ticket (source of truth when provided):\n${input.ticket?.trim() ? input.ticket : "(not provided)"}\n\nOptional caller context:\n${input.context?.trim() ? input.context : "(not provided)"}\n\nImplement only this task, validate it, and respond using the required completion report format.`;
 }
 
@@ -404,7 +371,7 @@ export default function developerExtension(pi: ExtensionAPI) {
         emit();
         signal?.throwIfAborted();
 
-        const model = ctx.model as PiModel | undefined;
+        const model = ctx.model;
         if (!model)
           throw new Error(
             "No active session model is available. Select a model before using developer.",
@@ -450,7 +417,7 @@ export default function developerExtension(pi: ExtensionAPI) {
               resourceLoader,
               settingsManager: isolatedSettingsManager,
               sessionManager: SessionManager.inMemory(cwd),
-              model: model as CreateAgentSessionModel,
+              model,
               thinkingLevel: thinking.effective,
               tools: [...BUILTIN_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
             }),

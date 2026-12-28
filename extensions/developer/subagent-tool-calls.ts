@@ -7,6 +7,23 @@ type ToolHistory<T> = {
   toolCallCount?: number;
 };
 
+export type ToolCall = { name: string; args: unknown };
+export type TrackedToolCall = ToolCall & { id: string; isError?: boolean };
+export type TimedToolCall = TrackedToolCall & { startedAt: number; endedAt?: number };
+
+type RunTiming = { startedAt: number; endedAt?: number; turns: number };
+type RunHistory<T> = ToolHistory<T> & RunTiming;
+
+// New runs always count every call, even when only recent calls are retained.
+export interface RunDetails<Call = ToolCall> extends Required<ToolHistory<Call>>, RunTiming {
+  status: "running" | "done" | "error" | "aborted";
+}
+
+export interface CheckoutRunDetails<Call = ToolCall> extends RunDetails<Call> {
+  cwd: string;
+  error?: string;
+}
+
 export function totalToolCalls(details: ToolHistory<unknown>): number {
   return details.toolCallCount ?? details.toolCalls.length;
 }
@@ -35,13 +52,10 @@ function formatDuration(ms: number): string {
   return `${minutes}m ${remainingSeconds}s`;
 }
 export function formatRunSummary<T>(
-  details: ToolHistory<T> & {
-    startedAt: number;
-    endedAt?: number;
+  details: RunHistory<T> & {
     modelRef?: string;
     effectiveThinkingLevel?: string;
     thinkingLevelNote?: string;
-    turns: number;
     cwd: string;
   },
   formatToolCall: (call: T) => string,

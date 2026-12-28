@@ -9,6 +9,8 @@ import {
 import {
   createSubagentAbortController as createAuditAbortController,
   classifyRunFailure,
+  type CheckoutGuardOptions,
+  type SystemPromptOptions,
   createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
@@ -18,8 +20,9 @@ import {
 } from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { checkInspectionPath, assertToolPathInsideCwd } from "./checkout-path-guard.ts";
-import { readFinalAssistant } from "./subagent-answer.ts";
+import { type AssistantOutcome, readFinalAssistant } from "./subagent-answer.ts";
 import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import type { RunDetails, TimedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
   SUBAGENT_MCP_TOOLS,
@@ -30,6 +33,7 @@ import {
 
 import type {
   AgentSession,
+  UsageRecord,
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionFactory,
@@ -51,10 +55,7 @@ const WIDGET_ID = "agent-workflow-audit";
 
 const MAX_TURNS = 12;
 // Feature-detected: older pi-tui lacks these, so no key-event filtering there.
-const { isKeyRelease, isKeyRepeat } = piTui as {
-  isKeyRelease?: (data: string) => boolean;
-  isKeyRepeat?: (data: string) => boolean;
-};
+const { isKeyRelease, isKeyRepeat } = piTui;
 /** Window in which a second Esc confirms audit cancellation. */
 const ESC_CANCEL_WINDOW_MS = 1000;
 const INSPECTION_TOOLS = ["read", "grep", "find", "ls"];
@@ -87,38 +88,19 @@ Runs an isolated Agent Workflow Audit subagent. The subagent does the noisy repo
 Options:
 ${AUDIT_OPTIONS.map(({ flag, aliases, help }) => "  " + [flag, ...aliases].join(", ").padEnd(24) + help).join("\n")}`;
 
-type AuditStatus = "running" | "done" | "error" | "aborted";
 type AuditMode = "execute" | "plan-only";
 
-type ToolCall = {
-  id: string;
-  name: string;
-  args: unknown;
-  startedAt: number;
-  endedAt?: number;
-  isError?: boolean;
-};
-
-type AuditDetails = {
-  status: AuditStatus;
+type AuditDetails = RunDetails<ToolCall> & {
   mode: AuditMode;
   cwd: string;
   focus?: string;
-  turns: number;
-  toolCallCount: number;
-  toolCalls: ToolCall[];
-  startedAt: number;
-  endedAt?: number;
   initialGitStatus?: string;
   finalGitStatus?: string;
   /** Transient UI flag: Esc cancel is wired for this run. */
   cancelHint?: boolean;
 };
 
-type ParsedArgs = {
-  help: boolean;
-  yes: boolean;
-  planOnly: boolean;
+type ParsedArgs = Record<(typeof AUDIT_OPTIONS)[number]["key"], boolean> & {
   focus?: string;
   error?: string;
 };
@@ -192,11 +174,7 @@ function messageContentToText(content: unknown): string {
   return parts.join("\n").trim();
 }
 
-type AuditAssistantOutcome =
-  | { ok: true; answer: string; stopReason?: string }
-  | { ok: false; reason: string; stopReason?: string; errorMessage?: string };
-
-function inspectFinalAssistant(messages: unknown[]): AuditAssistantOutcome {
+function inspectFinalAssistant(messages: unknown[]): AssistantOutcome {
   const turn = readFinalAssistant(messages, messageContentToText);
   if (!turn)
     return { ok: false, reason: "Agent Workflow Audit subagent produced no assistant message" };
@@ -984,7 +962,10 @@ function getBlockedExecutableReason(tokens: string[]): string | undefined {
   return undefined;
 }
 
-function getBlockedBashReason(command: string, options: { planOnly: boolean }): string | undefined {
+function getBlockedBashReason(
+  command: string,
+  options: Pick<ParsedArgs, "planOnly">,
+): string | undefined {
   const trimmed = command.trim();
   if (!trimmed) return "Agent Workflow Audit bash requires a non-empty command.";
   if (options.planOnly)
@@ -1013,12 +994,9 @@ function getBlockedBashReason(command: string, options: { planOnly: boolean }): 
   return undefined;
 }
 
-function createAuditRuntimeGuardExtension(options: {
-  cwd: string;
-  turnsUsed?: () => number;
-  maxTurns: number;
-  planOnly: boolean;
-}): ExtensionFactory {
+function createAuditRuntimeGuardExtension(
+  options: CheckoutGuardOptions & Pick<ParsedArgs, "planOnly">,
+): ExtensionFactory {
   return (pi) => {
     const turn = createTurnGuard(options);
 
@@ -1077,12 +1055,7 @@ function createAuditRuntimeGuardExtension(options: {
   };
 }
 
-function buildSystemPrompt(options: {
-  cwd: string;
-  maxTurns: number;
-  maxRunSeconds: number;
-  planOnly: boolean;
-}): string {
+function buildSystemPrompt(options: SystemPromptOptions & Pick<ParsedArgs, "planOnly">): string {
   const executionMode = options.planOnly
     ? "Plan-only mode is active. Do not run project commands with bash. Read instructions and manifests, infer the likely workflow, and report what would be tried plus remaining uncertainty."
     : "Execution mode is active. Try documented setup, build, lint, test, run, and other obvious project commands when they are safe and relevant. A runtime guard blocks deploy/publish/VCS-mutating/destructive commands; if a command is blocked, report it as a workflow/safety finding instead of trying to bypass it.";
@@ -1136,12 +1109,9 @@ Unresolved prerequisites, missing context, or checks that were unsafe/blocked/no
 1-5 concise next actions. If product code or tests need fixing, say that separately from instruction improvements.`;
 }
 
-function buildUserPrompt(options: {
-  cwd: string;
-  focus?: string;
-  initialGitStatus?: string;
-  planOnly: boolean;
-}): string {
+type AuditOptions = Pick<ParsedArgs, "focus" | "planOnly"> & { initialGitStatus?: string };
+
+function buildUserPrompt(options: AuditOptions & { cwd: string }): string {
   return `Task: audit the current repository for agent workflow efficiency.
 
 Local checkout: ${options.cwd}
@@ -1204,23 +1174,7 @@ function updateAuditUi(
   ctx.ui.setWidget(WIDGET_ID, lines, { placement: "belowEditor" });
 }
 
-type UsageRecord = {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cacheWrite1h?: number;
-  reasoning?: number;
-  totalTokens: number;
-  cost: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    total: number;
-    totalFromProvider?: boolean;
-  };
-};
+type UsageBucket = Pick<UsageRecord, "provider" | "model" | "usage">;
 
 // Test seam: lets tests substitute the child session factory and run timeout.
 const runtimeOverrides: {
@@ -1233,8 +1187,8 @@ const num = (value: unknown): number =>
   typeof value === "number" && Number.isFinite(value) ? value : 0;
 
 // Accumulates child-session usage per provider/model and reports it to the parent session once.
-function createUsageRecorder(fallback?: { provider?: string; model?: string }) {
-  const totals = new Map<string, { provider: string; model: string; usage: UsageRecord }>();
+function createUsageRecorder(fallback?: Partial<Pick<UsageBucket, "provider" | "model">>) {
+  const totals = new Map<string, UsageBucket>();
   let flushed = false;
 
   function add(provider: string | undefined, model: string | undefined, raw: unknown): void {
@@ -1342,7 +1296,7 @@ function toParentDetails(details: AuditDetails): AuditDetails {
 async function runAudit(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
-  options: { focus?: string; planOnly: boolean; initialGitStatus?: string },
+  options: AuditOptions,
 ): Promise<{ report: string; details: AuditDetails }> {
   const model = ctx.model;
   if (!model)
@@ -1738,8 +1692,7 @@ export default function agentWorkflowAuditExtension(pi: ExtensionAPI) {
   });
   pi.registerMessageRenderer(CUSTOM_TYPE, (message, options, theme) => {
     const { expanded } = options;
-    const rendererOptions = options as { outputPad?: number };
-    const outputPad = rendererOptions.outputPad ?? 0;
+    const outputPad = options.outputPad ?? 0;
     const details = message.details as AuditDetails | undefined;
     const report = messageContentToText(message.content) || "(no report)";
     const status = details?.status ?? "done";

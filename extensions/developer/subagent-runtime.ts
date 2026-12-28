@@ -277,6 +277,8 @@ export function createSubagentTurnBudget(maxTurns: number) {
 type CreateAgentSessionOptions = NonNullable<
   Parameters<typeof import("@earendil-works/pi-coding-agent").createAgentSession>[0]
 >;
+export type SessionModel = NonNullable<CreateAgentSessionOptions["model"]>;
+
 export function getModelRuntimeOption(ctx: {
   modelRegistry?: unknown;
 }): Pick<CreateAgentSessionOptions, "modelRuntime"> {
@@ -325,8 +327,12 @@ export async function disposeSubagentSession(
   session.dispose();
 }
 
+export type TurnGuardOptions = { maxTurns: number; turnsUsed?: () => number };
+export type CheckoutGuardOptions = TurnGuardOptions & { cwd: string };
+export type SystemPromptOptions = { cwd: string; maxTurns: number; maxRunSeconds: number };
+
 // Use the run budget across fallback sessions, while respecting the host turn index.
-export function createTurnGuard(options: { maxTurns: number; turnsUsed?: () => number }) {
+export function createTurnGuard(options: TurnGuardOptions) {
   let index = 0;
   return {
     start(turnIndex: number) {
