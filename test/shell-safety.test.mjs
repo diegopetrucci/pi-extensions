@@ -746,7 +746,6 @@ test("permission-gate keeps wrapper handling shallow with explicit expected outc
       },
     );
 
-    assert.equal(Boolean(result?.block), blocked, command);
     if (blocked) {
       assert.deepEqual(result, { block: true, reason: "Blocked by user" }, command);
     } else {
