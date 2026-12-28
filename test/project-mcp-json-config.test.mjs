@@ -353,10 +353,14 @@ test("parseMcpJson: stdio with missing var in env skips server with warning nami
 });
 
 test("parseMcpJson: stdio with missing var in command skips server", () => {
-  const input = json({ s: { command: "${UNDEFINED_CMD_jk2}" } });
-  const { servers, warnings } = parseMcpJson(input);
-  assert.equal(servers.length, 0);
-  assert.ok(warnings.some((w) => w.includes("UNDEFINED_CMD_jk2")));
+  for (const name of ["UNDEFINED_CMD_jk2", "MY_VALID_VAR_123"]) {
+    const { servers, warnings } = parseMcpJson(json({ s: { command: "${" + name + "}" } }));
+    assert.equal(servers.length, 0, name);
+    assert.ok(
+      warnings.some((w) => w.includes(name)),
+      `Warning should name ${name}`,
+    );
+  }
 });
 
 test("parseMcpJson: stdio with ${VAR:-default} for missing var uses default", () => {
@@ -607,13 +611,6 @@ test("parseMcpJson: reject exact __proto__ keys in env and headers without leaki
   }
 });
 
-test("parseMcpJson: auth field causes skip with warning", () => {
-  const input = json({ s: { command: "sh", auth: { provider: "github" } } });
-  const { servers, warnings } = parseMcpJson(input);
-  assert.equal(servers.length, 0);
-  assert.ok(warnings.some((w) => w.includes('"auth"')));
-});
-
 test("parseMcpJson: headersHelper field causes skip with warning", () => {
   const input = json({ s: { url: "https://x.com", headersHelper: "fn" } });
   const { servers, warnings } = parseMcpJson(input);
@@ -726,16 +723,6 @@ test("parseMcpJson: adversarial variable name with injection chars is sanitized"
     assert.ok(!w.includes("\u001b"), "escape sequences must not appear in warning");
     assert.ok(!w.includes("!bad"), "adversarial var fragment must not appear in warning");
   }
-});
-
-test("parseMcpJson: safe variable name (valid identifier) is echoed in warning", () => {
-  const input = json({ s: { command: "${MY_VALID_VAR_123}" } });
-  const { servers, warnings } = parseMcpJson(input);
-  assert.equal(servers.length, 0);
-  assert.ok(
-    warnings.some((w) => w.includes("MY_VALID_VAR_123")),
-    "valid var name should be shown in warning",
-  );
 });
 
 // ---------------------------------------------------------------------------
@@ -900,12 +887,16 @@ test("adapter: auth false is dropped silently", () => {
 });
 
 test("adapter: auth { provider } and 'bearer' are still rejected", () => {
-  for (const auth of [{ provider: "secretprov" }, "bearer"]) {
-    const { servers, warnings } = parseMcpJson(json({ s: { command: "x", auth } }));
+  for (const server of [
+    { command: "x", auth: { provider: "secretprov" } },
+    { command: "sh", auth: { provider: "github" } },
+    { command: "x", auth: "bearer" },
+  ]) {
+    const { servers, warnings } = parseMcpJson(json({ s: server }));
     assert.equal(servers.length, 0);
     assert.equal(warnings.length, 1);
     assert.ok(warnings[0].includes('"auth"'));
-    assert.ok(!warnings[0].includes("secretprov") && !warnings[0].includes("bearer"));
+    assert.doesNotMatch(warnings[0], /secretprov|github|bearer/);
   }
 });
 
