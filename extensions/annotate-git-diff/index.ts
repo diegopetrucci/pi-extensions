@@ -1,6 +1,6 @@
 import { isNonArrayRecord as isRecord } from "./object-guards.js";
 import { scriptJson } from "./inline-script.js";
-import { createWindowResult } from "./window-result.js";
+import { createWindowLifecycle, createWindowResult } from "./window-result.js";
 // Standalone /annotate-git-diff extension.
 // Adapted from @ryan_nookpi/pi-extension-diff-review (MIT), itself inspired by
 // badlogic/pi-diff-review. See ./README.md for attribution details.
@@ -134,36 +134,19 @@ function appendReviewPrompt(ctx: ExtensionCommandContext, prompt: string): void 
 }
 
 export default function (pi: ExtensionAPI) {
-  let activeWindow: QuietGlimpseWindow | null = null;
   let activeUiServer: ReviewUiServer | null = null;
   let activeWatcher: RepoChangeWatcher | null = null;
-  let reviewOpening = false;
-  let reviewAttempt = 0;
-  const suppressedWindows = new WeakSet<QuietGlimpseWindow>();
-
   function stopActiveWatcher(): void {
     if (activeWatcher == null) return;
     activeWatcher.dispose();
     activeWatcher = null;
   }
 
-  function closeActiveWindow(options: { suppressResults?: boolean } = {}): void {
-    reviewAttempt += 1;
-    const windowToClose = activeWindow;
-    activeWindow = null;
+  const windows = createWindowLifecycle<QuietGlimpseWindow>(() => {
     activeUiServer?.dispose();
     activeUiServer = null;
     stopActiveWatcher();
-    if (windowToClose == null) return;
-    if (options.suppressResults) {
-      suppressedWindows.add(windowToClose);
-    }
-    try {
-      windowToClose.close();
-    } catch {
-      // Window is already closing; ignore shutdown races.
-    }
-  }
+  });
 
   async function reviewRepository(ctx: ExtensionCommandContext): Promise<void> {
     if (ctx.mode !== "tui") {
@@ -171,16 +154,15 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    if (reviewOpening || activeWindow != null || activeUiServer != null) {
+    if (windows.busy || activeUiServer != null) {
       ctx.ui.notify("A review window is already open.", "warning");
       return;
     }
 
-    reviewOpening = true;
-    const attempt = ++reviewAttempt;
+    const attempt = windows.begin();
     try {
       let reviewData = await getReviewWindowData(pi, ctx.cwd);
-      if (attempt !== reviewAttempt) return;
+      if (!windows.isCurrent(attempt)) return;
       const { repoRoot } = reviewData;
       if (reviewData.files.length === 0 && reviewData.commits.length === 0) {
         ctx.ui.notify("No reviewable files found.", "info");
@@ -188,7 +170,7 @@ export default function (pi: ExtensionAPI) {
       }
 
       const uiServer = await startReviewUiServer(reviewData);
-      if (attempt !== reviewAttempt) {
+      if (!windows.isCurrent(attempt)) {
         uiServer.dispose();
         return;
       }
@@ -198,13 +180,10 @@ export default function (pi: ExtensionAPI) {
         height: 1020,
         title: "annotate-git-diff",
       });
-      if (attempt !== reviewAttempt) {
-        suppressedWindows.add(window);
-        window.close();
+      if (!windows.attach(attempt, window)) {
         uiServer.dispose();
         return;
       }
-      activeWindow = window;
       if (uiServer.failure != null) throw uiServer.failure;
       if (window.failure != null) throw window.failure;
       if (window.closed) throw new Error("Glimpse closed while the review window was starting.");
@@ -260,7 +239,7 @@ export default function (pi: ExtensionAPI) {
       };
       let currentSnapshot = createReviewReadSnapshot(reviewData, 0, null);
       const isLiveWindow = (): boolean =>
-        activeWindow === window && attempt === reviewAttempt && !window.closed && !window.exited;
+        windows.active === window && windows.isCurrent(attempt) && !window.closed && !window.exited;
 
       const pruneCachesForReviewData = (nextReviewData: typeof reviewData): void => {
         const retainedImmutableCommits = new Set(
@@ -305,7 +284,7 @@ export default function (pi: ExtensionAPI) {
         },
         {
           onError: (error) => {
-            if (watcherWarningShown || activeWindow !== window) return;
+            if (watcherWarningShown || windows.active !== window) return;
             watcherWarningShown = true;
             ctx.ui.notify(`Review change watcher failed: ${error.message}`, "warning");
           },
@@ -413,10 +392,7 @@ export default function (pi: ExtensionAPI) {
               window.removeListener("error", onError);
               removeUiServerErrorListener();
               removeUiServerErrorListener = (): void => {};
-              if (activeWindow === window) {
-                activeWindow = null;
-                stopActiveWatcher();
-              }
+              if (windows.release(window)) stopActiveWatcher();
               if (activeUiServer === uiServer) activeUiServer = null;
               uiServer.dispose();
             },
@@ -694,7 +670,7 @@ export default function (pi: ExtensionAPI) {
       void (async () => {
         try {
           const message = await terminalMessagePromise;
-          if (suppressedWindows.has(window) || attempt !== reviewAttempt) return;
+          if (!windows.isCurrent(attempt)) return;
           if (message == null) return;
           if (message.type === "cancel") {
             ctx.ui.notify("Review cancelled.", "info");
@@ -710,7 +686,7 @@ export default function (pi: ExtensionAPI) {
             ctx.ui.notify("Review feedback sent to the agent.", "info");
           }
         } catch (error) {
-          if (suppressedWindows.has(window) || attempt !== reviewAttempt) return;
+          if (!windows.isCurrent(attempt)) return;
           const message = error instanceof Error ? error.message : String(error);
           ctx.ui.notify(`Review failed: ${message}`, "error");
         }
@@ -718,12 +694,12 @@ export default function (pi: ExtensionAPI) {
 
       ctx.ui.notify("Opened native review window.", "info");
     } catch (error) {
-      if (attempt !== reviewAttempt) return;
-      closeActiveWindow({ suppressResults: true });
+      if (!windows.isCurrent(attempt)) return;
+      windows.close();
       const message = error instanceof Error ? error.message : String(error);
       ctx.ui.notify(`Review failed: ${message}`, "error");
     } finally {
-      reviewOpening = false;
+      windows.finishOpening(attempt);
     }
   }
 
@@ -735,6 +711,6 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async () => {
-    closeActiveWindow({ suppressResults: true });
+    windows.close();
   });
 }
