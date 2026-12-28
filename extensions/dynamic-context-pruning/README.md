@@ -42,7 +42,7 @@ and why it hasn't been built yet.
   truncated/incomplete record.
 - **Persisted decisions remain branch-local.** Saved decisions bypass the cost
   gate and size floor. They apply only while pruning is enabled and the result
-  is present, unambiguous and outside the current protections. Repeated call or
+  is present, unambiguous and outside the current protections. Automatic duplicate and supersession decisions also require a replacement in the current context. Repeated call or
   result IDs on the branch stay untouched even when an earlier occurrence is
   hidden by compaction or a context edit.
 

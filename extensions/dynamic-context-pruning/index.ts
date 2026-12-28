@@ -1581,60 +1581,6 @@ export function collectCompletedToolCallOccurrences(
   return occurrences;
 }
 
-function isAutomaticDedupe(record: PruneDecisionRecord): boolean {
-  return (
-    record.strategyId === DEDUPE_STRATEGY_ID &&
-    record.kind === "tool_result_content" &&
-    record.source !== "manual"
-  );
-}
-
-/**
- * Old canonicalization dropped own __proto__ properties at every level.
- * Either side could have supplied the dropped key. Require a later, exact
- * match only for affected groups, even if the dedupe strategy is now off.
- */
-function unverifiedDedupeIds(
-  messages: MinimalMessage[],
-  pairIndex: Map<string, ToolCallPairIndices>,
-  suspectIds?: ReadonlySet<string>,
-): Set<string> {
-  const unverified = new Set(suspectIds);
-  const laterKeys = new Set<string>();
-  const legacyKeysWithDroppedProperties = new Set<string>();
-  const unverifiableLaterTools = new Set<string>();
-  // An ambiguous later ID can still explain an old collision, but only
-  // a complete, unambiguous pair can prove a genuine duplicate.
-  const calls = messages.flatMap((message) =>
-    message.role === "assistant" && Array.isArray(message.content)
-      ? message.content.filter(isToolCall)
-      : [],
-  );
-  for (let i = calls.length - 1; i >= 0; i--) {
-    const call = calls[i];
-    const name = call.name.trim().toLowerCase();
-    if (!withinArgumentDepth(call.arguments)) {
-      // This call cannot prove an exact match and may conceal a dropped key.
-      unverified.add(call.id);
-      unverifiableLaterTools.add(name);
-      continue;
-    }
-    const args = canonicalizeArguments(call.arguments);
-    const key = `${name}::${JSON.stringify(args)}`;
-    const legacy = key.includes('"__proto__":')
-      ? `${name}::${JSON.stringify(args, (k, v) => (k === "__proto__" ? undefined : v))}`
-      : key;
-    if (legacy !== key) legacyKeysWithDroppedProperties.add(legacy);
-    const resultIndex = pairIndex.get(call.id)?.resultIndex;
-    if (resultIndex === undefined || !isUsableResult(messages[resultIndex])) continue;
-    if (laterKeys.has(key)) unverified.delete(call.id);
-    else if (unverifiableLaterTools.has(name) || legacyKeysWithDroppedProperties.has(legacy))
-      unverified.add(call.id);
-    laterKeys.add(key);
-  }
-  return unverified;
-}
-
 // A manual prune or restore owns its target even when an older, previously
 // ineligible automatic decision becomes applicable again on this branch.
 function manualTargetKeys(
@@ -1653,19 +1599,44 @@ function manualTargetKeys(
   return targets;
 }
 
+// A saved automatic replacement still needs a visible, sufficient successor.
+// Reuse the current proposal (including its reference to the latest result).
+// Disabling a strategy stops new prunes but does not restore valid old ones.
 function replayableDecisions(
   decisions: PruneDecisionRecord[],
-  messages: MinimalMessage[],
-  pairIndex: Map<string, ToolCallPairIndices>,
+  input: StrategyProposeInput,
   manualTargets: ReadonlySet<string>,
-  suspectIds?: ReadonlySet<string>,
+  proposals?: ProposedPrune[],
 ): PruneDecisionRecord[] {
-  const eligible = decisions.filter(
-    (d) => d.source === "manual" || !manualTargets.has(buildDecisionTargetKey(d)),
+  const strategies = [dedupeStrategy, supersededFileOpsStrategy];
+  const needed = strategies.filter((s) =>
+    decisions.some((d) => d.source !== "manual" && d.strategyId === s.id),
   );
-  if (!eligible.some(isAutomaticDedupe)) return eligible;
-  const unverified = unverifiedDedupeIds(messages, pairIndex, suspectIds);
-  return eligible.filter((d) => !isAutomaticDedupe(d) || !unverified.has(d.correlation.toolCallId));
+  const matches = new Map<string, ProposedPrune>();
+  if (needed.length) {
+    const evidence = proposals ? [...proposals] : [];
+    for (const strategy of needed) {
+      const key = strategy === dedupeStrategy ? "dedupe" : "supersededFileOps";
+      if (proposals && input.config.strategies[key].enabled) continue;
+      const config = {
+        ...input.config,
+        strategies: { ...input.config.strategies, [key]: { enabled: true } },
+      };
+      try {
+        evidence.push(...strategy.propose({ ...input, config }));
+      } catch {
+        /* Missing evidence leaves the result intact. */
+      }
+    }
+    for (const proposal of evidence) matches.set(buildIdempotencyKey(proposal), proposal);
+  }
+  return decisions.flatMap((d) => {
+    if (d.source === "manual") return [d];
+    if (manualTargets.has(buildDecisionTargetKey(d))) return [];
+    if (!needed.some((s) => s.id === d.strategyId)) return [d];
+    const replacement = matches.get(d.idempotencyKey);
+    return replacement ? [proposalToDecisionRecord(replacement, d.createdAt)] : [];
+  });
 }
 
 /** Placeholder text for a duplicate tool result whose content was replaced. */
@@ -2046,8 +2017,6 @@ function collectProposals(input: StrategyProposeInput): ProposedPrune[] {
 export interface PipelineInput extends Pick<StrategyProposeInput, "messages" | "config" | "cwd"> {
   /** Repeated IDs on the active branch or in the projection, including hidden pairs. */
   ambiguousIds?: ReadonlySet<string>;
-  /** Potential old dedupe collisions, including a later call hidden by an edit. */
-  suspectDedupeIds?: ReadonlySet<string>;
   persistedDecisions: PruneDecisionRecord[];
   /** Idempotency keys already known/persisted; used to avoid re-emitting appendEntry calls. */
   knownIdempotencyKeys: ReadonlySet<string>;
@@ -2118,20 +2087,14 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
     input.persistedDecisions,
     input.restoredIdempotencyKeys,
   );
+  const strategyInput = { pairIndex, messages, config: input.config, cwd: input.cwd };
+  const proposals = collectProposals(strategyInput);
   const replay = replayableDecisions(
     input.persistedDecisions,
-    messages,
-    pairIndex,
+    strategyInput,
     claimedTargetKeys,
-    input.suspectDedupeIds,
+    proposals,
   );
-
-  const proposals = collectProposals({
-    pairIndex,
-    messages,
-    config: input.config,
-    cwd: input.cwd,
-  });
 
   const seenKeys = new Set(input.persistedDecisions.map((decision) => decision.idempotencyKey));
   const freshDecisions = proposals
@@ -2666,7 +2629,6 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
   let history = createPruneHistory([]);
   let statsState = rebuildStatsStateFromEntries([]);
   let lastContextSizeSnapshot: ContextSizeSnapshot | undefined;
-  let suspectDedupeIds = new Set<string>();
   // These already passed the gate and affected the request. Retry only on
   // this branch, and only if the decision can still actually be applied.
   const pendingDecisions = new Map<string, PruneDecisionRecord>();
@@ -2676,12 +2638,6 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
     branchRevision++;
     const branchEntries = ctx.sessionManager.getBranch() as unknown as MinimalSessionEntry[];
     history = createPruneHistory(branchEntries);
-    const persistedDecisions = history.snapshot().activeDecisions;
-    suspectDedupeIds = new Set();
-    if (persistedDecisions.some(isAutomaticDedupe)) {
-      const raw = sessionEntriesToMessages(branchEntries);
-      suspectDedupeIds = unverifiedDedupeIds(raw, buildToolCallPairIndex(raw));
-    }
     statsState = rebuildStatsStateFromEntries(branchEntries);
   };
 
@@ -2762,7 +2718,6 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
     const result = runDynamicContextPruningPipeline({
       messages: event.messages as unknown as MinimalMessage[],
       ambiguousIds: sessionTargets(ctx).ambiguousIds,
-      suspectDedupeIds,
       config,
       persistedDecisions: [...activeDecisions, ...pendingDecisions.values()],
       knownIdempotencyKeys: activeIdempotencyKeys,
@@ -2805,10 +2760,8 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
         const activeByToolCallId = buildActiveResultDecisionMap(
           replayableDecisions(
             persistedDecisions,
-            messages,
-            pairIndex,
+            { messages, pairIndex, config, cwd: ctx.cwd },
             manualTargetKeys(persistedDecisions, restoredIdempotencyKeys),
-            suspectDedupeIds,
           ),
         );
         const restoredToolCallIds = new Set(

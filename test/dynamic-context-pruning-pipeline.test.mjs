@@ -663,3 +663,19 @@ test("a retry must deliver the original read even when the arguments match", () 
   }
   assert.equal(readRun({}).newlyAppliedDecisions[0].strategyId, "dedupe");
 });
+
+test("automatic replay requires a visible covering successor and respects manual prunes", () => {
+  for (const path of ["a.txt", "./a.txt"]) {
+    const prior = readRun({ path }).newlyAppliedDecisions;
+    assert.equal(prior.length, 1);
+    const disabled = defaultConfig();
+    disabled.strategies.dedupe.enabled = disabled.strategies.supersededFileOps.enabled = false;
+    for (const later of [undefined, { path, result: { isError: true } }])
+      assert.match(readRun(later, prior, disabled).messages[2].content[0].text, /original/);
+    assert.match(readRun({ path }, prior, disabled).messages[2].content[0].text, /pruned by/);
+    assert.match(
+      readRun(undefined, [{ ...prior[0], source: "manual" }]).messages[2].content[0].text,
+      /pruned by/,
+    );
+  }
+});
