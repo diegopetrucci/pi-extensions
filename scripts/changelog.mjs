@@ -1,3 +1,4 @@
+import { isReleaseVersion } from "./release-workspace.mjs";
 // Shared changelog helpers. Heading parsing mirrors Pi 1.5.0+, which treats lines starting
 // with "## " as entries and extracts the version with CHANGELOG_VERSION_PATTERN.
 export const CHANGELOG_FILE_NAME = "CHANGELOG.md";
@@ -34,7 +35,7 @@ export function compareVersions(a, b) {
 }
 
 export function formatChangelogHeading(version, date) {
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Invalid version: ${version}`);
+  if (!isReleaseVersion(version, { stable: true })) throw new Error(`Invalid version: ${version}`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`Invalid date (YYYY-MM-DD): ${date}`);
   return `## [${version}] - ${date}`;
 }

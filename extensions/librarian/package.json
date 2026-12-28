@@ -17,6 +17,7 @@
     "directory": "extensions/librarian"
   },
   "files": [
+    "version.ts",
     "mcp-names.ts",
     "*.ts",
     "README.md",

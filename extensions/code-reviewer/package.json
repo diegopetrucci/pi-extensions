@@ -16,6 +16,7 @@
     "directory": "extensions/code-reviewer"
   },
   "files": [
+    "version.ts",
     "mcp-names.ts",
     "model-errors.ts",
     "inspection-guard.ts",

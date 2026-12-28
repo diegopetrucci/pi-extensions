@@ -17,6 +17,7 @@
     "directory": "extensions/web-scout"
   },
   "files": [
+    "version.ts",
     "mcp-names.ts",
     "index.ts",
     "read-range.ts",

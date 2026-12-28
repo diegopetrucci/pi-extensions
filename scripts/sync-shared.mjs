@@ -33,6 +33,24 @@ export const SYNC_PAIRS = Object.freeze([
     "web-scout",
     "oracle",
     "contrarian",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/version/version.mts",
+      destination: `extensions/${role}/version.ts`,
+    }),
+  ),
+  ...[
+    "agent-workflow-audit",
+    "code-reviewer",
+    "developer",
+    "diff-summarizer",
+    "librarian",
+    "repo-scout",
+    "test-runner",
+    "triage-comments",
+    "web-scout",
+    "oracle",
+    "contrarian",
     "token-report",
   ].map((role) =>
     Object.freeze({

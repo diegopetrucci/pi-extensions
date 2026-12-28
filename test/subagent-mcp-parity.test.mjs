@@ -20,6 +20,9 @@ const VERSION_CASES = [
   ["2.0.0", true],
   [undefined, false],
   ["garbage", false],
+  ["1.0.4garbage", false],
+  ["1.0.4.0", false],
+  ["1.0.4+build.2", true],
   ["", false],
   ["1.0.4-alpha.1", true],
 ];

@@ -16,6 +16,7 @@
     "directory": "extensions/diff-summarizer"
   },
   "files": [
+    "version.ts",
     "mcp-names.ts",
     "index.ts",
     "inspection-guard.ts",

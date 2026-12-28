@@ -16,6 +16,7 @@
     "directory": "extensions/contrarian"
   },
   "files": [
+    "version.ts",
     "mcp-names.ts",
     "model-errors.ts",
     "cli-preferences.ts",

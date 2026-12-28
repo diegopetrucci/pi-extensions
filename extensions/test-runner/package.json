@@ -16,6 +16,7 @@
     "directory": "extensions/test-runner"
   },
   "files": [
+    "version.ts",
     "mcp-names.ts",
     "index.ts",
     "subagent-thinking.ts",
