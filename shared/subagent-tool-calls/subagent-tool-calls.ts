@@ -1,3 +1,6 @@
+import { formatDuration } from "./duration.ts";
+import { filePathArgument, formatReadLineRange } from "./read-range.ts";
+
 type ToolHistory<T> = {
   toolCalls: T[];
   // Older session details may contain only the retained list.
@@ -40,14 +43,6 @@ export function formatToolHistory<T>(details: ToolHistory<T>, format: (call: T) 
   return `${label} ${calls.length ? calls.map(format).join("; ") : "none"}`;
 }
 
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const seconds = Math.round(ms / 100) / 10;
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.round((seconds % 60) * 10) / 10;
-  return `${minutes}m ${remainingSeconds}s`;
-}
 export function formatRunSummary<T>(
   details: RunHistory<T> & {
     modelRef?: string;
@@ -58,10 +53,60 @@ export function formatRunSummary<T>(
   formatToolCall: (call: T) => string,
 ): string {
   const toolSummary = formatToolHistory(details, formatToolCall);
-  const duration = formatDuration((details.endedAt ?? Date.now()) - details.startedAt);
+  const duration = formatDuration((details.endedAt ?? Date.now()) - details.startedAt, "compact");
   const modelSummary = details.modelRef ? `model ${details.modelRef}` : "model unknown";
   const thinkingSummary = details.effectiveThinkingLevel
     ? `thinking ${details.effectiveThinkingLevel}${details.thinkingLevelNote ? ` (${details.thinkingLevelNote})` : ""}`
     : "thinking unknown";
   return `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${totalToolCalls(details)} tool call(s); duration ${duration}; cwd ${details.cwd}; ${toolSummary}.`;
+}
+
+/** IDs may be reused across turns and fallback sessions. */
+export function finishToolCall(
+  details: ToolHistory<TrackedToolCall>,
+  id: string,
+  isError: boolean,
+): void {
+  for (let i = details.toolCalls.length - 1; i >= 0; i--) {
+    const call = details.toolCalls[i];
+    if (call.id !== id || call.isError !== undefined) continue;
+    call.isError = isError;
+    if ("startedAt" in call) (call as TimedToolCall).endedAt = Date.now();
+    return;
+  }
+}
+
+export function shorten(text: string, max: number): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  if (oneLine.length <= max) return oneLine;
+  return `${oneLine.slice(0, Math.max(1, max - 1))}…`;
+}
+
+interface PreviewOptions {
+  clip?: (text: string, limit: number) => string;
+  patternLimit?: number;
+  commandLimit?: number;
+  coerce?: boolean;
+}
+
+/** Common native tools. Roles handle any additional tools before delegating here. */
+export function describeToolCall(call: ToolCall, options: PreviewOptions = {}): string {
+  const args =
+    call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
+  const text = (value: unknown, fallback = "") =>
+    options.coerce ? String(value ?? fallback) : typeof value === "string" ? value : fallback;
+  const clip = options.clip ?? ((value: string, limit: number) => value.slice(0, limit));
+  switch (call.name) {
+    case "read":
+      return `read ${filePathArgument(args) ?? ""}${formatReadLineRange(args)}`.trim();
+    case "grep":
+    case "find":
+      return `${call.name} ${clip(text(args.pattern), options.patternLimit ?? 50)} ${text(args.path, ".")}`.trim();
+    case "ls":
+      return `ls ${text(args.path, ".")}`.trim();
+    case "bash":
+      return `bash ${clip(text(args.command), options.commandLimit ?? 120)}`.trim();
+    default:
+      return call.name;
+  }
 }

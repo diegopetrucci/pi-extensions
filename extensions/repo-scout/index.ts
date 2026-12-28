@@ -1,10 +1,10 @@
+import { isolatedSession } from "./isolated-session.ts";
 import {
   inspectionGuard,
   MAX_RUN_MS,
   MAX_TURNS,
   READ_ONLY_TOOL_NAMES,
 } from "./inspection-guard.ts";
-import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import {
   bindAttempt,
   watchCaller,
@@ -12,8 +12,6 @@ import {
   type SystemPromptOptions,
   type SessionModel,
   disposeSubagentSession,
-  getModelRuntimeOption,
-  isolatedLoaderOptions,
   createSubagentRun,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
@@ -26,7 +24,7 @@ import {
 import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import { describeToolCall, formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
 import type { CheckoutRunDetails, ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
@@ -39,13 +37,7 @@ import {
 import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
 
 import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import {
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-  createAgentSession,
-  getAgentDir,
-} from "@earendil-works/pi-coding-agent";
+import { createAgentSession } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
@@ -97,29 +89,7 @@ function buildUserPrompt(input: Omit<Static<typeof RepoScoutParams>, "cwd">, cwd
 }
 
 function formatToolCall(call: ToolCall): string {
-  const args =
-    call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
-  if (call.name === "read") {
-    const readPath = filePathArgument(args) ?? "";
-    const range = formatReadLineRange(args);
-    return `read ${readPath}${range}`.trim();
-  }
-  if (call.name === "grep") {
-    const pattern = typeof args.pattern === "string" ? args.pattern : "";
-    const grepPath = typeof args.path === "string" ? args.path : ".";
-    return `grep ${pattern.slice(0, 50)} ${grepPath}`.trim();
-  }
-  if (call.name === "find") {
-    const pattern = typeof args.pattern === "string" ? args.pattern : "";
-    const findPath = typeof args.path === "string" ? args.path : ".";
-    return `find ${pattern.slice(0, 50)} ${findPath}`.trim();
-  }
-  if (call.name === "ls") return `ls ${typeof args.path === "string" ? args.path : "."}`.trim();
-  if (call.name === "bash") {
-    const command = typeof args.command === "string" ? args.command : "";
-    return `bash ${command.slice(0, 120)}`.trim();
-  }
-  return call.name;
+  return describeToolCall(call);
 }
 
 function appendRunDetails(report: string, details: RunDetails): string {
@@ -220,10 +190,8 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
           );
 
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
-        const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
-        const resourceLoader = new DefaultResourceLoader({
-          ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
+        const { resourceLoader, sessionOptions } = isolatedSession(ctx, cwd, projectTrusted, {
           extensionFactories: [
             createRepoScoutRuntimeGuardExtension({
               cwd,
@@ -238,11 +206,6 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
               maxTurns: MAX_TURNS,
               maxRunSeconds: Math.round(MAX_RUN_MS / 1000),
             }),
-          appendSystemPromptOverride: () => [],
-          skillsOverride: () => ({ skills: [], diagnostics: [] }),
-          promptsOverride: () => ({ prompts: [], diagnostics: [] }),
-          themesOverride: () => ({ themes: [], diagnostics: [] }),
-          agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
         await guard.step(() => resourceLoader.reload());
@@ -254,11 +217,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         const created = await guard.step(
           () =>
             createAgentSession({
-              cwd,
-              ...getModelRuntimeOption(ctx),
-              resourceLoader,
-              settingsManager: isolatedSettingsManager,
-              sessionManager: SessionManager.inMemory(cwd),
+              ...sessionOptions(),
               model,
               thinkingLevel: thinking.effective,
               tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],

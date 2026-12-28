@@ -1,3 +1,4 @@
+import { parseVersion } from "../shared/version/version.mts";
 import { access, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 
@@ -101,17 +102,12 @@ export async function discoverPackages(root) {
   return packages;
 }
 
-const STABLE_VERSION_RE = /^\d+\.\d+\.\d+$/;
 export function isReleaseVersion(value, { tag = false, stable = false } = {}) {
   if (typeof value !== "string") return false;
   if (tag && !value.startsWith("v")) return false;
   const version = tag ? value.slice(1) : value;
-  if (stable) return STABLE_VERSION_RE.test(version);
-  const separator = version.indexOf("-");
-  return separator < 0
-    ? STABLE_VERSION_RE.test(version)
-    : STABLE_VERSION_RE.test(version.slice(0, separator)) &&
-        /^[0-9A-Za-z.-]+$/.test(version.slice(separator + 1));
+  const parts = parseVersion(version);
+  return !!parts && !parts.build && (!stable || !parts.prerelease);
 }
 
 export function assertStablePackageVersion(name, version) {

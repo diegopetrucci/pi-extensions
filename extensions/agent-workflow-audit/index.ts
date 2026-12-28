@@ -1,5 +1,6 @@
-import { filePathArgument, formatReadLineRange } from "./read-range.ts";
-import { addUsage, createEmptyUsage } from "./child-usage.ts";
+import { formatDuration } from "./duration.ts";
+import { isolatedSession } from "./isolated-session.ts";
+import { addUsage, createEmptyUsage, cacheWarmEntry } from "./child-usage.ts";
 import {
   gitCommandParsers,
   READ_ONLY_GIT_SUBCOMMANDS,
@@ -14,15 +15,19 @@ import {
   type SystemPromptOptions,
   createTurnGuard,
   disposeSubagentSession,
-  getModelRuntimeOption,
-  isolatedLoaderOptions,
   createSubagentRun,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { checkInspectionPath, assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { type AssistantOutcome, readFinalAssistant } from "./subagent-answer.ts";
-import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import {
+  describeToolCall,
+  shorten,
+  finishToolCall,
+  recordToolCall,
+  totalToolCalls,
+} from "./subagent-tool-calls.ts";
 import type { RunDetails, TimedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -39,14 +44,7 @@ import type {
   ExtensionCommandContext,
   ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
-import {
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-  createAgentSession,
-  getAgentDir,
-  getMarkdownTheme,
-} from "@earendil-works/pi-coding-agent";
+import { createAgentSession, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import * as piTui from "@earendil-works/pi-tui";
 import { Container, Markdown, matchesKey, Spacer, Text } from "@earendil-works/pi-tui";
 
@@ -148,18 +146,6 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-}
-
-function shorten(text: string, max: number): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  if (oneLine.length <= max) return oneLine;
-  return `${oneLine.slice(0, Math.max(1, max - 1))}…`;
-}
-
-function formatDuration(durationMs: number): string {
-  if (durationMs < 1000) return `${durationMs}ms`;
-  if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`;
-  return `${(durationMs / 60_000).toFixed(1)}m`;
 }
 
 function messageContentToText(content: unknown): string {
@@ -1038,21 +1024,12 @@ Read the repo instructions/manifests, try or plan the workflow according to the 
 }
 
 function formatToolCall(call: ToolCall): string {
-  const args = asRecord(call.args) ?? {};
-  if (call.name === "read") {
-    const readPath = filePathArgument(args) ?? "";
-    const range = formatReadLineRange(args);
-    return `read ${readPath}${range}`.trim();
-  }
-  if (call.name === "grep") {
-    return `grep ${shorten(String(args.pattern ?? ""), 60)} ${String(args.path ?? ".")}`.trim();
-  }
-  if (call.name === "find") {
-    return `find ${shorten(String(args.pattern ?? ""), 60)} ${String(args.path ?? ".")}`.trim();
-  }
-  if (call.name === "ls") return `ls ${String(args.path ?? ".")}`.trim();
-  if (call.name === "bash") return `bash ${shorten(String(args.command ?? ""), 140)}`.trim();
-  return call.name;
+  return describeToolCall(call, {
+    clip: shorten,
+    patternLimit: 60,
+    commandLimit: 140,
+    coerce: true,
+  });
 }
 
 function updateAuditUi(
@@ -1122,14 +1099,9 @@ function createUsageRecorder(fallback?: Partial<Pick<UsageBucket, "provider" | "
         // compaction runs against the child's selected model, so the selected-model bucket is
         // an explicit fallback. Failed/cancelled compactions may emit no usage at all.
         add(fallback?.provider, fallback?.model, event.result.usage);
-      } else if (
-        event?.type === "entry_appended" &&
-        event.entry?.type === "usage" &&
-        event.entry.kind === "cache_warm"
-      ) {
-        // Pi 1.8.0 child-session cache warms carry their own model identity; these are
-        // separate entries from assistant messages/compactions, so there is no overlap.
-        add(event.entry.provider, event.entry.model, event.entry.usage);
+      } else {
+        const warm = cacheWarmEntry(event);
+        if (warm) add(warm.provider, warm.model, warm.usage);
       }
     },
     flush(pi: { appendUsage?: unknown }): void {
@@ -1288,15 +1260,8 @@ async function runAudit(
     emit();
     checkCancelled();
     const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
-    // "streaming" restricts cache warming to the active run, so cache_warm usage
-    // cannot arrive after the recorder unsubscribes. Older Pi ignores the key.
-    const isolatedSettingsManager = SettingsManager.inMemory(
-      { cacheWarming: "streaming" },
-      { projectTrusted },
-    );
     const turns = createSubagentTurnBudget(MAX_TURNS);
-    const resourceLoader = new DefaultResourceLoader({
-      ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
+    const { resourceLoader, sessionOptions } = isolatedSession(ctx, cwd, projectTrusted, {
       extensionFactories: [
         createAuditRuntimeGuardExtension({
           cwd,
@@ -1313,11 +1278,6 @@ async function runAudit(
           maxRunSeconds: Math.round(MAX_RUN_MS / 1000),
           planOnly: options.planOnly,
         }),
-      appendSystemPromptOverride: () => [],
-      skillsOverride: () => ({ skills: [], diagnostics: [] }),
-      promptsOverride: () => ({ prompts: [], diagnostics: [] }),
-      themesOverride: () => ({ themes: [], diagnostics: [] }),
-      agentsFilesOverride: () => ({ agentsFiles: [] }),
     });
 
     await guard.step(() => resourceLoader.reload());
@@ -1327,11 +1287,7 @@ async function runAudit(
     const created = await guard.step(
       () =>
         runtimeOverrides.createAgentSession({
-          cwd,
-          ...getModelRuntimeOption(ctx),
-          resourceLoader,
-          settingsManager: isolatedSettingsManager,
-          sessionManager: SessionManager.inMemory(cwd),
+          ...sessionOptions(),
           model,
           thinkingLevel: pi.getThinkingLevel(),
           tools,
@@ -1395,11 +1351,7 @@ async function runAudit(
           emit();
           break;
         case "tool_execution_end": {
-          const call = details.toolCalls.find((item) => item.id === event.toolCallId);
-          if (call) {
-            call.endedAt = Date.now();
-            call.isError = event.isError;
-          }
+          finishToolCall(details, event.toolCallId, event.isError);
           emit();
           break;
         }

@@ -31,6 +31,8 @@ export function addUsage(total: Usage, usage: Usage): void {
     total.cacheWrite1h = (total.cacheWrite1h ?? 0) + amount(usage.cacheWrite1h);
   if (usage.reasoning !== undefined)
     total.reasoning = (total.reasoning ?? 0) + amount(usage.reasoning);
+  if (usage.imageOutput !== undefined)
+    total.imageOutput = (total.imageOutput ?? 0) + amount(usage.imageOutput);
   // Preserve a reported provider total, even when it excludes cached input.
   // For partial records use Pi's four disjoint token components.
   total.totalTokens += Number.isFinite(usage.totalTokens)
@@ -59,8 +61,16 @@ export function addUsage(total: Usage, usage: Usage): void {
   else delete total.cost.totalFromProvider;
 }
 
-// Only assistant completions and compactions are parent tool spend.
-// The workflow audit records cache warm events separately via appendUsage.
+// Cache refreshes are separate provider requests, never assistant turns.
+export function cacheWarmEntry(event: unknown) {
+  const e = event as {
+    type?: string;
+    entry?: { type?: string; kind?: string; usage?: Usage; model?: string; provider?: string };
+  };
+  if (e?.type === "entry_appended" && e.entry?.type === "usage" && e.entry.kind === "cache_warm")
+    return e.entry;
+}
+
 export function addAssistantMessageUsage(total: Usage, message: unknown): void {
   const assistant = message as { role?: unknown; usage?: unknown };
   if (assistant?.role !== "assistant" || !assistant.usage || typeof assistant.usage !== "object")
@@ -68,6 +78,8 @@ export function addAssistantMessageUsage(total: Usage, message: unknown): void {
   addUsage(total, assistant.usage as Usage);
 }
 export function addSessionEventUsage(total: Usage, event: unknown): void {
+  const warm = cacheWarmEntry(event);
+  if (warm?.usage) return addUsage(total, warm.usage);
   const sessionEvent = event as { type?: string; message?: unknown; result?: { usage?: Usage } };
   if (sessionEvent?.type === "message_end")
     return void addAssistantMessageUsage(total, sessionEvent.message);

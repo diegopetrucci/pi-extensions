@@ -16,6 +16,10 @@
     "directory": "extensions/diff-summarizer"
   },
   "files": [
+    "duration.ts",
+    "isolated-session.ts",
+    "version.ts",
+    "mcp-names.ts",
     "index.ts",
     "inspection-guard.ts",
     "read-range.ts",

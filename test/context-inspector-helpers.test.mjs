@@ -1136,3 +1136,19 @@ test("custom image segments retain the same hidden display flag as their parent"
     }
   }
 });
+
+test("fallback routed model ignores omitted branch messages", () => {
+  const response = (model) => ({
+    type: "message",
+    id: model,
+    message: { role: "assistant", provider: "p", model, content: [{ type: "text", text: model }] },
+  });
+  const current = response("kept");
+  const ctx = createContext({
+    model: { provider: "p", id: "auto", api: "pi-virtual" },
+    branchEntries: [current, response("omitted")],
+    currentEntries: [current],
+  });
+  const report = buildReportData(createPi(), ctx, { defaultDataset: "current", redact: false });
+  assert.equal(report.model.routed.id, "kept");
+});

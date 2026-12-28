@@ -1,3 +1,4 @@
+import { sessionTime } from "./timestamp.ts";
 import { isNonArrayRecord as isObject } from "./object-guards.ts";
 /**
  * Pure tool-call pairing logic.
@@ -97,13 +98,8 @@ function resolveTimestamp(
   entry: Record<string, unknown>,
   message: Record<string, unknown>,
 ): string | null {
-  if (typeof message["timestamp"] === "string" && message["timestamp"]) {
-    return message["timestamp"];
-  }
-  if (typeof entry["timestamp"] === "string" && entry["timestamp"]) {
-    return entry["timestamp"];
-  }
-  return null;
+  const ms = sessionTime(message.timestamp, entry.timestamp);
+  return ms === undefined ? null : new Date(ms).toISOString();
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +131,9 @@ export function pairToolCalls(entries: unknown[]): PairingResult {
   const owners: PairingResult["owners"] = new Map();
   const toolPairs: ToolPair[] = [];
   const seen = new Set<string>();
-  const pending = new Map<string, PendingCall | null>();
+  // A number counts outstanding ambiguous occurrences. Never guess which result belongs to which call.
+  const pending = new Map<string, PendingCall | number>();
+  const duplicates = new Set<string>();
   let unmatchedToolCallCount = 0;
   let unmatchedToolResultCount = 0;
   for (const entry of entries) {
@@ -148,21 +146,29 @@ export function pairToolCalls(entries: unknown[]): PairingResult {
         if (typeof id !== "string" || !id) continue;
         observedToolCallCount++;
         unmatchedToolCallCount++;
-        if (seen.has(id)) duplicateToolCallIdCount++;
+        if (seen.has(id) && !duplicates.has(id)) {
+          duplicates.add(id);
+          duplicateToolCallIdCount++;
+        }
         seen.add(id);
         const call = {
           entry,
           toolName: toolCallName(block),
           timestamp: resolveTimestamp(entry, message),
         };
-        pending.set(id, pending.has(id) ? null : call);
+        const previous = pending.get(id);
+        pending.set(id, typeof previous === "number" ? previous + 1 : previous ? 2 : call);
       }
       continue;
     }
     const id = message.toolCallId;
     if (message.role !== "toolResult" || typeof id !== "string" || !id) continue;
     const call = pending.get(id);
-    if (!call) {
+    if (typeof call === "number" || !call) {
+      if (typeof call === "number") {
+        if (call === 1) pending.delete(id);
+        else pending.set(id, call - 1);
+      }
       unmatchedToolResultCount++;
       continue;
     }

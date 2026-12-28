@@ -569,3 +569,15 @@ test("todo renders the raw Pi failure for incomplete or unknown result details",
     ]);
   }
 });
+
+test("the shared TypeBox string enum owns its values and preserves optional metadata", async () => {
+  const { StringEnum } = await import("../shared/subagent-cli/string-enum.ts");
+  const values = ["list", "add"];
+  const schema = StringEnum(values, { description: "Action", default: "list" });
+  values.push("clear");
+  assert.equal(schema.type, "string");
+  assert.deepEqual(schema.enum, ["list", "add"]);
+  assert.equal(schema.description, "Action");
+  assert.equal(schema.default, "list");
+  assert.equal("default" in StringEnum(values), false);
+});

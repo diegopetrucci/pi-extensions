@@ -70,3 +70,13 @@ test("exact tags and prereleases are distinct from stable package targets", () =
   for (const value of ["1.0", "1.2.3-", "v1.0.0", "1.2.3+meta", undefined, ["1.2.3"]])
     assert.equal(isReleaseVersion(value), false);
 });
+
+test("previous release lookup skips invalid numeric and prerelease components", async () => {
+  const { describeReleaseTag } = await import("../scripts/release-workspace.mjs");
+  for (const bad of ["v01.2.3", "v1.2.3-01", "v1.2.3-a..b", "v1.2.3-..", "v1.2.3-rc_1"]) {
+    assert.equal(
+      await describeReleaseTag(async (args) => (args.includes(bad) ? "v1.2.2" : bad)),
+      "v1.2.2",
+    );
+  }
+});

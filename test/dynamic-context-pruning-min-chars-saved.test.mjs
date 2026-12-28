@@ -279,6 +279,7 @@ test("minCharsSaved: a manual decision bypasses the floor even with a tiny savin
 test("minCharsSaved: an already-persisted decision stays applied regardless of the floor", () => {
   const messages = [
     ...toolCallTurn("call_1", "bash", { cmd: "ls" }, "x".repeat(10)),
+    ...toolCallTurn("call_2", "bash", { cmd: "ls" }, "second result"),
     ...plainTurn("after"),
   ];
   const persistedDecision = proposalToDecisionRecord({

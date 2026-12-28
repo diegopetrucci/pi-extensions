@@ -16,6 +16,11 @@
     "directory": "extensions/contrarian"
   },
   "files": [
+    "string-enum.ts",
+    "duration.ts",
+    "cli-role.ts",
+    "version.ts",
+    "mcp-names.ts",
     "model-errors.ts",
     "cli-preferences.ts",
     "cli-attempts.ts",

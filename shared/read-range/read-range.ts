@@ -1,6 +1,6 @@
 /** Inclusive end for a one-based read. Callers validate or recover their own inputs. */
 export function lastReadLine(start: number, count: number): number {
-  return start + count - 1;
+  return start + (count - 1);
 }
 
 /** Prefer Pi's canonical argument over aliases in historical transcripts. */
@@ -22,11 +22,29 @@ export function formatReadLineRange(record: Record<string, unknown> | undefined)
   const offset = record?.offset;
   const limit = record?.limit;
   if (offset == null && limit == null) return "";
-  const startLine = offset == null ? 1 : parseReadLineNumber(offset);
-  if (startLine === undefined) return "";
-  if (limit == null) return `:${startLine}`;
-  const count = parseReadLineNumber(limit);
-  if (count === undefined) return "";
-  const endLine = lastReadLine(startLine, count);
-  return `:${startLine}${endLine ? `-${endLine}` : ""}`;
+  const range = computeFileReadRange({
+    offset: offset == null ? undefined : (parseReadLineNumber(offset) ?? NaN),
+    limit: limit == null ? undefined : (parseReadLineNumber(limit) ?? NaN),
+  });
+  if (!range) return "";
+  return ":" + range.start + (range.end === undefined ? "" : "-" + range.end);
+}
+/** A read's line range. `end === undefined` means the read continues through end-of-file. */
+export interface FileReadRange {
+  start: number;
+  end: number | undefined;
+}
+
+/** Compute a read's line range from its `offset`/`limit` args (see pi's `read` tool: 1-indexed offset, line-count limit). */
+export function computeFileReadRange(
+  args: Record<string, unknown> | undefined,
+): FileReadRange | undefined {
+  const start = args?.offset === undefined ? 1 : args.offset;
+  const limit = args?.limit;
+  // A supplied but unusable count gives no proof of coverage, even on a successful read.
+  if (typeof start !== "number" || !Number.isSafeInteger(start) || start < 1) return undefined;
+  if (limit === undefined) return { start, end: undefined };
+  if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1) return undefined;
+  const end = lastReadLine(start, limit);
+  return Number.isSafeInteger(end) ? { start, end } : undefined;
 }

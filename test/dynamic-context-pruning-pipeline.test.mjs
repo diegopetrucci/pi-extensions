@@ -630,3 +630,60 @@ test("runDynamicContextPruningPipeline: agentState classified from the message p
   });
   assert.equal(midLoopResult.gate.threshold, 40);
 });
+
+function readRun(later, prior = [], config = defaultConfig()) {
+  const first = toolCallMessages({
+    toolCallId: "a",
+    toolName: "read",
+    resultText: "original".repeat(3000),
+  });
+  first[1].content[0].arguments = { path: "a.txt" };
+  const next = structuredClone(first);
+  next[1].content[0].id = next[2].toolCallId = "b";
+  next[1].content[0].arguments.path = later?.path ?? "a.txt";
+  Object.assign(next[2], { content: [{ type: "text", text: "retry" }] }, later?.result);
+  return runDynamicContextPruningPipeline({
+    messages: [
+      ...first,
+      ...(later ? [...next] : []),
+      ...Array.from({ length: 5 }, () => ({ role: "user", content: "later" })),
+    ],
+    config,
+    cwd: "/repo",
+    persistedDecisions: prior,
+    knownIdempotencyKeys: new Set(prior.map((d) => d.idempotencyKey)),
+  });
+}
+test("a retry must deliver the original read even when the arguments match", () => {
+  for (const result of [
+    { isError: true },
+    ...[0, 2].map((outputLines) => ({ details: { truncation: { truncated: true, outputLines } } })),
+  ]) {
+    assert.match(readRun({ result }).messages[2].content[0].text, /original/);
+  }
+  assert.equal(readRun({}).newlyAppliedDecisions[0].strategyId, "dedupe");
+});
+
+test("automatic replay requires a visible covering successor and respects manual prunes", () => {
+  for (const path of ["a.txt", "./a.txt"]) {
+    const prior = readRun({ path }).newlyAppliedDecisions;
+    assert.equal(prior.length, 1);
+    const disabled = defaultConfig();
+    disabled.strategies.dedupe.enabled = disabled.strategies.supersededFileOps.enabled = false;
+    for (const later of [undefined, { path, result: { isError: true } }])
+      assert.match(readRun(later, prior, disabled).messages[2].content[0].text, /original/);
+    assert.match(readRun({ path }, prior, disabled).messages[2].content[0].text, /pruned by/);
+    assert.match(
+      readRun(undefined, [{ ...prior[0], source: "manual" }]).messages[2].content[0].text,
+      /pruned by/,
+    );
+  }
+});
+
+test("read previews omit unusable ranges while retaining historical numeric strings", async () => {
+  const { formatReadLineRange } = await import("../shared/read-range/read-range.ts");
+  for (const limit of [0, -1, 0.2, "x", Number.MAX_SAFE_INTEGER]) {
+    assert.equal(formatReadLineRange({ offset: 10, limit }), "");
+  }
+  assert.equal(formatReadLineRange({ offset: "10", limit: "2" }), ":10-11");
+});

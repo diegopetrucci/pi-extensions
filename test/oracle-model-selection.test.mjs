@@ -373,3 +373,16 @@ test("Oracle picks GPT-6.1 Sol on cloudflare-ai-gateway when Astra is unavailabl
     assert.match(result.selection.modelRef, /^cloudflare-ai-gateway\/(?:openai\/)?gpt-6\.1-sol$/);
   }
 });
+
+test("model overrides prefer the longest provider prefix and allow exact gateway IDs", async () => {
+  const { findAvailableModel } = await loadOracleTestUtils();
+  const models = [
+    { provider: "a", id: "b/c" },
+    { provider: "a/b", id: "c" },
+    { provider: "gateway", id: "zai/glm-5" },
+  ];
+  const ctx = { model: models[0], modelRegistry: { getAvailable: () => models } };
+  assert.equal(await findAvailableModel(ctx, "A/B/c"), models[1]);
+  assert.equal(await findAvailableModel(ctx, "zai/glm-5"), models[2]);
+  assert.equal(await findAvailableModel(ctx, "a/"), undefined);
+});

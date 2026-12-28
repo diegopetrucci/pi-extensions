@@ -10,14 +10,9 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import * as piCodingAgent from "@earendil-works/pi-coding-agent";
 
-const NATIVE_PREFIX = "mcp__";
-const EXACT_NAMES = [
-  "tool_search",
-  "list_mcp_resources",
-  "list_mcp_resource_templates",
-  "read_mcp_resource",
-] as const;
-
+import { parseVersion } from "./version.ts";
+import { NATIVE_PREFIX, RESOURCE_NAMES } from "./mcp-names.ts";
+const EXACT_NAMES = ["tool_search", ...RESOURCE_NAMES] as const;
 export const SUBAGENT_MCP_TOOLS = [`${NATIVE_PREFIX}*`, ...EXACT_NAMES] as const;
 export function isSubagentMcpTool(toolName: string): boolean {
   return toolName.startsWith(NATIVE_PREFIX) || EXACT_NAMES.some((name) => name === toolName);
@@ -25,12 +20,9 @@ export function isSubagentMcpTool(toolName: string): boolean {
 
 /** Returns true when v is a semver string >=1.0.4 (ignores prerelease; missing/garbage -> false). */
 export function isMcpCompatibleVersion(v: string | undefined): boolean {
-  if (!v) return false;
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v);
-  if (!m) return false;
-  const major = Number(m[1]),
-    minor = Number(m[2]),
-    patch = Number(m[3]);
+  const version = parseVersion(v);
+  if (!version) return false;
+  const { major, minor, patch } = version;
   if (major !== 1) return major > 1;
   if (minor !== 0) return minor > 0;
   return patch >= 4;

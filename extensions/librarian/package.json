@@ -17,6 +17,10 @@
     "directory": "extensions/librarian"
   },
   "files": [
+    "duration.ts",
+    "isolated-session.ts",
+    "version.ts",
+    "mcp-names.ts",
     "*.ts",
     "README.md",
     "CHANGELOG.md",

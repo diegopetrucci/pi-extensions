@@ -7,6 +7,7 @@ import {
   clampThinkingLevel,
   normalizeThinkingLevel,
   parseModelPreference,
+  preferenceParser,
   parseThinkingLevel,
   resolveThinking,
   resolveThinkingWithNote,
@@ -80,4 +81,13 @@ test("a later model attempt replaces the clamp flag and note together", () => {
   assert.equal(details.thinkingLevelClamped, undefined);
   assert.equal(details.thinkingLevelNote, "defaulted to medium");
   assert.deepEqual(selectionThinking(next), { thinkingLevel: "medium" });
+});
+
+test("literal model IDs ending in thinking levels survive preference parsing", async () => {
+  const parse = await preferenceParser(
+    { modelRegistry: { getAvailable: () => [{ provider: "p", id: "m:high" }] } },
+    "p/m:high",
+  );
+  assert.deepEqual(parse("p/m:high"), { model: "p/m:high" });
+  assert.deepEqual(parse("p/m:low"), { model: "p/m", thinkingLevel: "low" });
 });

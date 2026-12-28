@@ -1,6 +1,7 @@
 // Generated copy of shared/subagent-cli/subagent-cli.ts.
 // Edit the canonical source, then run `npm run sync:shared`.
 // Do not edit this package-local copy directly.
+import { cacheWarmEntry } from "./child-usage.ts";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { spawn } from "node:child_process";
@@ -42,6 +43,7 @@ function extractTextFromContent(content: unknown): string {
 }
 export async function runPiChild({
   modelArg,
+  thinkingLevel,
   tools,
   systemPrompt,
   task,
@@ -52,6 +54,7 @@ export async function runPiChild({
   onUsage,
 }: {
   modelArg: string;
+  thinkingLevel: string;
   tools: readonly string[];
   systemPrompt: string;
   task: string;
@@ -76,6 +79,9 @@ export async function runPiChild({
     "--no-session",
     "--model",
     modelArg,
+    // Appending a level can select a different literal ID (e.g. model:high).
+    "--thinking",
+    thinkingLevel,
     "--tools",
     tools.join(","),
     "--append-system-prompt",
@@ -125,7 +131,7 @@ export async function runPiChild({
       }
 
       if (event.type === "message_end" && event.message?.role === "assistant") {
-        finalOutput = extractTextFromContent(event.message.content) || currentText;
+        finalOutput = extractTextFromContent(event.message.content);
         currentText = "";
 
         const stopReason = event.message.stopReason;
@@ -141,6 +147,8 @@ export async function runPiChild({
         return;
       }
 
+      const warm = cacheWarmEntry(event);
+      if (warm?.usage) onUsage(warm.usage);
       if (event.type === "compaction_end") {
         onUsage(event.result?.usage as Usage | undefined);
       }

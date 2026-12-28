@@ -1288,7 +1288,7 @@ test("native MCP names identify direct calls in logs without source metadata", a
     assert.equal(getMcpToolKind(other), undefined);
 });
 
-test("routed replies use the served model for spend and the requested route for cache continuity", () => {
+test("routed replies use the served model for spend and cache continuity", () => {
   const a = assistantEntry("a", null, "2026-07-01T11:00:00Z", {
     model: "router",
     usage: usageRaw({ input: 4000, cacheRead: 3000 }),
@@ -1298,9 +1298,13 @@ test("routed replies use the served model for spend and the requested route for 
     usage: usageRaw({ input: 7000, costInput: 0.021 }),
   });
   a.message.responseModel = "served-a";
+  b.message.responseModel = "served-a";
+  b.message.model = "another-route";
+  assert.equal(analyzeSessionEntries([a, b]).cacheMisses.worst[0].modelChanged, false);
+  b.message.model = "router";
   b.message.responseModel = "served-b";
   const analysis = analyzeSessionEntries([a, b]);
-  assert.equal(analysis.cacheMisses.worst[0].modelChanged, false);
+  assert.equal(analysis.cacheMisses.worst[0].modelChanged, true);
   assert.deepEqual(
     analysis.primaryAssistant.timeline.map((turn) => turn.modelId),
     ["served-a", "served-b"],
@@ -1376,4 +1380,82 @@ test("delayed tool results share one call owner even with reused IDs", () => {
   assert.equal(r.tools.byTool.find((t) => t.toolName === "bash").errorCount, 0);
   const untimed = analyzeSessionEntries(entries.map((e) => ({ ...e, timestamp: undefined })));
   assert.deepEqual(errors(untimed), [1, 0, 1]);
+});
+
+test("native MCP resources and server calls retain attribution with or without the built-in catalog", () => {
+  const names = [
+    "mcp__test__lookup",
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+    "read_mcp_resource",
+  ];
+  const entry = assistantEntry("a", null, "t", {
+    content: names.map((name, i) => ({ type: "toolCall", id: String(i), name, arguments: {} })),
+  });
+  for (const toolCatalog of [
+    [],
+    names.map((name) => ({ name, sourceInfo: { path: "builtin:mcp", source: "builtin" } })),
+  ]) {
+    const result = analyzeSessionEntries([entry], { toolCatalog });
+    assert.equal(result.tools.mcpCalls, 4);
+    assert.equal(result.tools.bySource[0].source.kind, "mcp-direct");
+  }
+});
+
+test("cache idle time tracks provider requests even when entries were saved later", () => {
+  const a = assistantEntry("a", null, "2026-07-01T11:00:00Z", {
+    usage: usageRaw({ input: 4000, cacheRead: 3000 }),
+  });
+  const b = assistantEntry("b", "a", "2026-07-01T11:01:00Z", { usage: usageRaw({ input: 7000 }) });
+  a.message.timestamp = 0;
+  b.message.timestamp = 1000;
+  assert.equal(analyzeSessionEntries([a, b]).cacheMisses.worst[0].idleMs, 1000);
+});
+
+test("numeric tool timestamps work without entry timestamps", async () => {
+  const { pairToolCalls } = await import("../extensions/token-report/tool-pairing.ts");
+  const a = assistantEntry("a", null, undefined, {
+    content: [{ type: "toolCall", id: "b-call", name: "read" }],
+  });
+  const b = toolResultEntry("b", "a", undefined, "read");
+  a.message.timestamp = 0;
+  b.message.timestamp = 125;
+  assert.equal(pairToolCalls([a, b]).toolPairs[0].observedLatencyMs, 125);
+});
+
+test("overlapping IDs do not invalidate later sequential reuse", async () => {
+  const { pairToolCalls } = await import("../extensions/token-report/tool-pairing.ts");
+  const entries = Array.from("ccrrcr", (kind, i) => ({
+    type: "message",
+    message: {
+      timestamp: i,
+      ...(kind === "c"
+        ? { role: "assistant", content: [{ type: "toolCall", id: "r", name: "read" }] }
+        : { role: "toolResult", toolCallId: "r" }),
+    },
+  }));
+  const result = pairToolCalls(entries);
+  assert.equal(result.duplicateToolCallIdCount, 1);
+  assert.equal(result.owners.size, 1);
+  assert.equal(result.owners.get(entries[5]).entry, entries[4]);
+  assert.equal(result.toolPairs.length, 1);
+  assert.equal(result.unmatchedToolCallCount, 2);
+  assert.equal(result.unmatchedToolResultCount, 2);
+});
+
+test("PowerShell is native even when excluded by the developer allowlist", () => {
+  const a = assistantEntry("a", null, "t", {
+    content: [{ type: "toolCall", id: "ps", name: "powershell" }],
+  });
+  const result = analyzeSessionEntries([a], {
+    toolCatalog: [{ name: "powershell", sourceInfo: { source: "builtin" } }],
+  });
+  assert.equal(result.tools.bySource[0].source.kind, "built-in");
+});
+
+test("image payloads use the shared estimate without charging for base64", async () => {
+  const { IMAGE_TOKEN_ESTIMATE } = await import("../shared/token-estimate/token-estimate.ts");
+  const e = toolResultEntry("r", null, "t", "read", {}, false, "abc");
+  e.message.content.push({ type: "image", mimeType: "image/png", data: "A".repeat(4444) });
+  assert.equal(analyzeSessionEntries([e]).tools.bySource[0].approxTokens, 1 + IMAGE_TOKEN_ESTIMATE);
 });

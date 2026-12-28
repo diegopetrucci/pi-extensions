@@ -494,7 +494,7 @@ test("dedupe and picker digests preserve own JSON __proto__ keys, including nest
   assert.equal(Object.getPrototypeOf(dcp.canonicalizeArguments(a)), Object.prototype);
 });
 
-test("replay verifies possible old __proto__ collisions, preserving manual and unrelated legacy decisions", async (t) => {
+test("replay verifies possible old __proto__ collisions, preserving manual decisions and verified matches", async (t) => {
   const proto = JSON.parse('{"__proto__":1}');
   const different = JSON.parse('{"__proto__":2}');
   const saved = dcp.proposalToDecisionRecord({
@@ -510,7 +510,7 @@ test("replay verifies possible old __proto__ collisions, preserving manual and u
     [{}, proto, "auto", false, true],
     [proto, proto, undefined, true],
     [proto, different, "manual", true],
-    [{ q: 1 }, different, undefined, true],
+    [{ q: 1 }, different, undefined, false],
   ]) {
     const visible = entries([
       user(),

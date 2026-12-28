@@ -16,6 +16,10 @@
     "directory": "extensions/developer"
   },
   "files": [
+    "duration.ts",
+    "isolated-session.ts",
+    "version.ts",
+    "mcp-names.ts",
     "index.ts",
     "read-range.ts",
     "subagent-thinking.ts",

@@ -528,7 +528,7 @@ for (const role of ["oracle", "contrarian"]) {
     process.argv = [process.execPath, fileURLToPath(import.meta.url)];
 
     await run(
-      { modelRef: "test/model", thinkingLevel: "off" },
+      { modelRef: "test/model:high", thinkingLevel: "off" },
       { task: "inspect" },
       undefined,
       undefined,
@@ -536,6 +536,8 @@ for (const role of ["oracle", "contrarian"]) {
       spawnImpl,
     );
     const [{ command, args }] = invocations;
+    assert.equal(args[args.indexOf("--model") + 1], "test/model:high");
+    assert.equal(args[args.indexOf("--thinking") + 1], "off");
     assert.equal(command, process.execPath);
     assert.deepEqual(args.slice(0, 3), [
       path.join(getPackageDir(), "dist", "bundle", "cli.js"),
@@ -577,7 +579,7 @@ for (const role of ["oracle", "contrarian"]) {
     assert.ok(!statuses.some((status) => status?.includes("2 active")));
   });
 
-  test(`${role} recovers streamed text from a completed answer after a tool call`, async () => {
+  test(`${role} discards streamed previews when the final answer is empty`, async () => {
     const updates = [];
     const result = await runAssistantTurns(
       role,
@@ -593,8 +595,8 @@ for (const role of ["oracle", "contrarian"]) {
       { onUpdate: (update) => updates.push(update.content[0].text) },
     );
 
-    assert.equal(result.ok, true);
-    assert.equal(result.output, "public final");
+    assert.equal(result.ok, false);
+    assert.match(result.error, /without returning any text/);
     assert.ok(updates.includes("public final"));
     assert.ok(updates.every((text) => !text.includes("private reasoning")));
   });
@@ -1225,4 +1227,51 @@ test("oracle and contrarian decode split multibyte UTF-8 from a real child proce
     assert.equal(result.ok, true, `${role} real stderr: ok`);
     assert.equal(result.details.stderr, "error: \u00fcberfall", `${role} real stderr: text`);
   }
+});
+
+for (const role of ["oracle", "contrarian"])
+  test(role + " measures the entire fallback run", async (t) => {
+    const utils = await loadRoleTestUtils(role);
+    let now = 1000;
+    t.mock.method(Date, "now", () => now);
+    const { spawnImpl } = createSpawnQueue([
+      {
+        start(proc) {
+          now += 5000;
+          emitJsonLines(proc, [
+            messageEndEvent({ stopReason: "error", errorMessage: "404 model not found" }),
+          ]);
+        },
+      },
+      {
+        start(proc) {
+          now += 1000;
+          emitJsonLines(proc, [messageEndEvent({ text: "done" })]);
+        },
+      },
+    ]);
+    const { pi, tools } = createExtensionHarness();
+    (role === "oracle" ? utils.createOracleExtension : utils.createContrarianExtension)(pi, {
+      spawnImpl,
+    });
+    const result = await tools
+      .get(role)
+      .execute(
+        "id",
+        { task: "inspect", model: "openai/ghost" },
+        undefined,
+        undefined,
+        createToolContext({ provider: "openai", id: "fallback", reasoning: true }),
+      );
+    assert.equal(result.details.durationMs, 6000);
+  });
+
+test("cache refreshes contribute CLI spend without changing context or turn counts", async () => {
+  const result = await runAssistantTurns("oracle", [
+    messageEndEvent({ text: "done", usage: { input: 100 } }),
+    { type: "entry_appended", entry: { type: "usage", kind: "cache_warm", usage: { input: 20 } } },
+  ]);
+  assert.equal(result.details.usage.input, 120);
+  assert.equal(result.details.usage.turns, 1);
+  assert.equal(result.details.usage.contextTokens, 100);
 });

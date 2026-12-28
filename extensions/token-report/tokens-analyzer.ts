@@ -1,16 +1,17 @@
-import { BUILTIN_TOOL_NAMES } from "./builtin-tools.ts";
+import { sessionTime } from "./timestamp.ts";
+import { NATIVE_TOOL_NAMES } from "./builtin-tools.ts";
 import type { ExtensionContext, SessionEntry, ToolInfo } from "@earendil-works/pi-coding-agent";
 import { computeMedian, pairToolCalls, resultName, toolCallName } from "./tool-pairing.ts";
 import { getMcpToolKind } from "./mcp-tools.ts";
-import { estimateCharacterTokens } from "./token-estimate.ts";
+import { estimateCharacterTokens, IMAGE_TOKEN_ESTIMATE } from "./token-estimate.ts";
 import { branchIds } from "./session-branch.ts";
 
-// Cache-miss detection ported from pi-coding-agent@0.80.6 core/cache-stats.
+// Cache-miss detection ported from pi-coding-agent@1.12.0 core/cache-stats.
 const NOISE_FLOOR_TOKENS = 1024;
 // The upstream provider prompt-cache TTL is ~5 minutes; large idle gaps between turns tend
 // to cause cache misses because entries expire. Detection reports idleMs but does not gate on the TTL.
 
-const BUILT_IN_TOOL_NAMES = new Set<string>(BUILTIN_TOOL_NAMES);
+const BUILT_IN_TOOL_NAMES = new Set<string>(NATIVE_TOOL_NAMES);
 type TokensAnalysisSessionManager = Pick<
   ExtensionContext["sessionManager"],
   "getEntries" | "getHeader" | "getLeafId" | "getSessionName"
@@ -174,6 +175,7 @@ type CacheMisses = Pick<CacheMissEvent, "missedTokens" | "missedCost"> & {
 };
 
 type CacheMissMessage = {
+  timestamp?: unknown;
   usage?: unknown;
   provider?: unknown;
   model?: unknown;
@@ -505,7 +507,7 @@ export function analyzeSessionEntries(
     const tool = getToolUsage(owner?.toolName ?? resultName(message));
     tool.resultCount++;
     if (message.isError) tool.errorCount++;
-    tool.approxTokens += estimateCharacterTokens(resultContentChars(message.content));
+    tool.approxTokens += estimateResultTokens(message.content);
     const nestedUsage = normalizeUsage((message as { usage?: unknown }).usage);
     if (nestedUsage) {
       addUsage(toolResultTotals, nestedUsage, { turns: 0, assistantMessages: 0 });
@@ -617,7 +619,7 @@ export function analyzeSessionEntries(
       "Primary token and cost totals use provider-reported assistant usage plus session usage entries (cache_warm and other kinds) and compaction/branch-summary spend; usage entries are not assistant messages or turns.",
       "Totals use Pi-native records in the analyzed scope (assistant usage, usage entries, compaction/branch-summary usage, ToolResultMessage.usage). Tokens are input + output + cacheRead + cacheWrite. Assistant spend is grouped by responseModel ?? model.",
       "Tool, MCP, and source attribution are estimates derived from tool names and the current tool catalog.",
-      "Tool I/O token counts are estimated from payload size (~4 chars/token), are not provider-reported, and reflect model-visible tool arguments and result content rather than turn-level token attribution.",
+      `Tool I/O token counts are estimated from payload size (~4 chars/token, ${IMAGE_TOKEN_ESTIMATE} tokens/image), are not provider-reported, and reflect model-visible tool arguments and result content rather than turn-level token attribution.`,
       "Nested spend (LLM calls made inside tools) appears only where Pi attached usage to the tool result; it is shown per tool and is not attributed to individual agents.",
     ],
   };
@@ -639,14 +641,14 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
 
   function requestSnapshot(message: CacheMissMessage, timestamp: string, usage: UsageTotals) {
     const provider = typeof message.provider === "string" ? message.provider : "";
-    // Cache continuity and the pricing catalog use the requested route.
+    // Pricing uses the requested route. Cache identity follows the serving model.
     const requestedModel = typeof message.model === "string" ? message.model : "";
-    const ms = Date.parse(timestamp);
+    const ms = sessionTime(message.timestamp, timestamp);
     return {
       provider,
       model: requestedModel,
-      modelKey: JSON.stringify([provider, requestedModel]),
-      timestamp: Number.isFinite(ms) ? ms : 0,
+      modelKey: JSON.stringify([provider, assistantModelId(message) ?? requestedModel]),
+      timestamp: ms ?? 0,
       promptTokens: usage.inputTokens + cacheTokenCount(usage),
     };
   }
@@ -964,21 +966,17 @@ function safeArgChars(args: unknown): number {
   }
 }
 
-/**
- * Sum the character length of all text items in a tool-result content array.
- * Image and other non-text items are excluded — only derived counts are used.
- */
-function resultContentChars(content: unknown): number {
-  if (!Array.isArray(content)) {
-    return 0;
-  }
-  let total = 0;
+/** Round text once per payload. Never count the encoded bytes of images as text. */
+function estimateResultTokens(content: unknown): number {
+  if (!Array.isArray(content)) return 0;
+  let chars = 0,
+    images = 0;
   for (const item of content) {
-    if (isRecord(item) && item.type === "text" && typeof item.text === "string") {
-      total += item.text.length;
-    }
+    if (!isRecord(item)) continue;
+    if (item.type === "text" && typeof item.text === "string") chars += item.text.length;
+    if (item.type === "image") images++;
   }
-  return total;
+  return estimateCharacterTokens(chars) + images * IMAGE_TOKEN_ESTIMATE;
 }
 
 // ---------------------------------------------------------------------------

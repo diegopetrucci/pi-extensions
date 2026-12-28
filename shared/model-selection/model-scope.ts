@@ -36,12 +36,35 @@ export async function findAvailableModel<M extends ModelIdentity>(
 ): Promise<M | undefined> {
   const available = await ctx.modelRegistry.getAvailable();
   const ref = reference.trim().toLowerCase();
-  const slash = ref.indexOf("/");
-  const provider = slash < 0 ? ctx.model?.provider?.toLowerCase() : ref.slice(0, slash);
-  const id = ref.slice(slash + 1);
+  if (!ref) return undefined;
+  // Provider IDs may themselves contain slashes. Pi gives the longest
+  // authenticated prefix priority, then considers a literal gateway ID.
+  let prefix = "";
+  for (const model of available) {
+    const provider = model.provider.toLowerCase();
+    if (provider.length > prefix.length && ref.startsWith(provider + "/")) prefix = provider;
+  }
+  const current = ctx.model?.provider?.toLowerCase();
+  const provider = prefix || (ref.includes("/") ? undefined : current);
+  const id = prefix ? ref.slice(prefix.length + 1) : ref;
+  if (!id) return undefined;
   const candidates = provider
     ? available.filter((model) => model.provider.toLowerCase() === provider)
     : available;
+  if (prefix) {
+    const exact = candidates.find((model) => model.id.toLowerCase() === id);
+    if (exact) return exact;
+  }
+  if (ref.includes("/")) {
+    const raw = available.filter((model) => model.id.toLowerCase() === ref);
+    if (raw.length)
+      return (
+        raw.find((model) => model.provider.toLowerCase() === prefix) ??
+        raw.find((model) => model.provider.toLowerCase() === current) ??
+        (raw.length === 1 ? raw[0] : undefined)
+      );
+    if (!prefix) return undefined;
+  }
   return (
     candidates.find((model) => model.id.toLowerCase() === id) ??
     candidates.find((model) => model.id.toLowerCase().includes(id))

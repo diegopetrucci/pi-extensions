@@ -1,27 +1,11 @@
-import { registerCliPreferences, notifyCommand } from "./cli-preferences.ts";
-import { cliAttempts, formatDuration, formatUsage } from "./cli-attempts.ts";
-import { formatExpandHint } from "./expand-hint.ts";
-import { classifyAssistantStop } from "./subagent-completion.ts";
-import type {
-  CliSelection as OracleSelection,
-  CliDetails as OracleDetails,
-  CliUiRun as OracleUiRun,
-  CliUpdate,
-  CliOutcome,
-} from "./cli-attempts.ts";
-import type { CliDependencies as OracleExtensionDeps } from "./subagent-cli.ts";
-import { renderCollapsedText, runPiChild } from "./subagent-cli.ts";
-import {
-  isTransientErrorMessage,
-  isUnavailableAfterRetries as isModelAvailabilityError,
-} from "./model-errors.ts";
+import { createCliRole } from "./cli-role.ts";
+import type { CliSelection as OracleSelection } from "./cli-attempts.ts";
+import { isUnavailableAfterRetries as isModelAvailabilityError } from "./model-errors.ts";
 import {
   type ModelSelectionContext as SelectionContext,
   hasModelScope,
   getAutoSelectableModels,
-  isModelInScope,
   findAvailableModel,
-  modelKey,
 } from "./model-scope.ts";
 import {
   createEmptyUsage,
@@ -39,47 +23,16 @@ import {
 import {
   type ThinkingLevel,
   type ThinkingModel,
-  THINKING_LEVELS,
   parseModelPreference,
-  withThinking,
   resolveThinking,
-  selectionThinking,
-  appendThinkingLevelClampReason,
 } from "./subagent-thinking.ts";
-import { spawn } from "node:child_process";
-
 import * as path from "node:path";
-
-import type { Usage } from "@earendil-works/pi-ai";
-import {
-  getAgentDir,
-  getMarkdownTheme,
-  type ExtensionAPI,
-  type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
-import { Type, type Static, type TUnsafe } from "typebox";
-import { cliReadTools, SUBAGENT_MCP_TOOLS } from "./subagent-mcp.ts";
-
-// Local helper: pi-ai 1.5 StringEnum no longer returns a TypeBox schema, which breaks Static inference.
-function StringEnum<const T extends readonly string[]>(
-  values: T,
-  options: { description?: string; default?: T[number] } = {},
-): TUnsafe<T[number]> {
-  return Type.Unsafe<T[number]>({
-    type: "string",
-    enum: [...values],
-    ...(options.description !== undefined && { description: options.description }),
-    ...(options.default !== undefined && { default: options.default }),
-  });
-}
-
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { SUBAGENT_MCP_TOOLS } from "./subagent-mcp.ts";
 type PiModel = Candidate & ThinkingModel;
 type ModelSelectionContext = SelectionContext<PiModel>;
 
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "xhigh";
-const ORACLE_STATUS_ID = "oracle";
-const ORACLE_WIDGET_ID = "oracle";
 const ORACLE_CONFIG_FILE = "oracle.json";
 
 const modelPreferences: ModelPreferences = {
@@ -98,56 +51,8 @@ const ORACLE_SYSTEM_PROMPT = [
   "Prefer short sections and finish with a concise 'Bottom line' summary.",
 ].join("\n");
 
-const OracleParams = Type.Object({
-  task: Type.String({
-    description:
-      "Question or task for the oracle. Include enough context for a stand-alone review or analysis.",
-  }),
-  includeBash: Type.Optional(
-    Type.Boolean({
-      description:
-        "Allow non-mutating bash inspection in addition to read/grep/find/ls. Default: false.",
-      default: false,
-    }),
-  ),
-  model: Type.Optional(
-    Type.String({
-      description:
-        "Optional exact model or model pattern override. If omitted, the extension picks the strongest reasoning model on the current provider/subscription.",
-    }),
-  ),
-  thinkingLevel: Type.Optional(
-    StringEnum(THINKING_LEVELS, {
-      description:
-        "Optional reasoning level override for the oracle subprocess. Defaults request xhigh for reasoning models (base GPT-5.6/6/6.1 Sol models request high instead) and off for non-reasoning models, then clamp to matched model capabilities.",
-    }),
-  ),
-  cwd: Type.Optional(
-    Type.String({ description: "Optional working directory for the oracle subprocess." }),
-  ),
-});
-
 function getOracleConfigPath(): string {
   return path.join(getAgentDir(), "extensions", ORACLE_CONFIG_FILE);
-}
-
-function formatOracleModelError(
-  stopReason: "error" | "aborted",
-  errorMessage: string | undefined,
-): string {
-  const trimmed = errorMessage?.trim();
-  if (stopReason === "aborted") {
-    return trimmed ? `Oracle model turn aborted: ${trimmed}` : "Oracle model turn aborted.";
-  }
-  if (!trimmed) return "Oracle model error (no detail provided by provider).";
-  const base = `Oracle model error: ${trimmed}`;
-  return isTransientErrorMessage(trimmed) ? `${base} (transient; retry may succeed)` : base;
-}
-
-function shorten(text: string, max: number): string {
-  const singleLine = text.replace(/\s+/g, " ").trim();
-  if (singleLine.length <= max) return singleLine;
-  return `${singleLine.slice(0, Math.max(1, max - 3))}...`;
 }
 
 function isGptSolModel(model: PiModel | undefined): boolean {
@@ -157,36 +62,6 @@ function isGptSolModel(model: PiModel | undefined): boolean {
 
 function resolveThinkingLevel(model: PiModel | undefined, override: ThinkingLevel | undefined) {
   return resolveThinking(model, override, isGptSolModel(model) ? "high" : DEFAULT_THINKING_LEVEL);
-}
-
-function toOracleSelection(
-  model: PiModel,
-  thinkingLevelOverride: ThinkingLevel | undefined,
-  reason: string,
-): OracleSelection {
-  const thinking = resolveThinkingLevel(model, thinkingLevelOverride);
-  return {
-    modelRef: `${model.provider}/${model.id}`,
-    provider: model.provider,
-    modelId: model.id,
-    modelName: model.name,
-    ...selectionThinking(thinking),
-    autoSelected: true,
-    selectionReason: appendThinkingLevelClampReason(reason, thinking),
-  };
-}
-
-function buildSessionFallbackSelection(
-  ctx: ModelSelectionContext,
-  thinkingLevelOverride: ThinkingLevel | undefined,
-): OracleSelection | undefined {
-  const model = ctx.model;
-  if (!model || !isModelInScope(ctx, model)) return undefined;
-  return toOracleSelection(
-    model,
-    thinkingLevelOverride,
-    `Used the current session model ${model.provider}/${model.id} as a final fallback.`,
-  );
 }
 
 async function selectOracleModel(
@@ -253,150 +128,38 @@ async function selectOracleModel(
   return { ok: true, selection: ordered[0], ordered };
 }
 
-function updateOracleUi(ctx: ExtensionContext, activeRuns: Map<string, OracleUiRun>): void {
-  if (!ctx.hasUI) return;
-  const theme = ctx.ui.theme;
-  if (activeRuns.size === 0) {
-    ctx.ui.setStatus(ORACLE_STATUS_ID, undefined);
-    ctx.ui.setWidget(ORACLE_WIDGET_ID, undefined);
-    return;
-  }
-
-  const runs = [...activeRuns.values()].sort((a, b) => b.startedAt - a.startedAt);
-  const primary = runs[0];
-  const activeCount = runs.length;
-  const modelText = primary.selection?.modelId ?? "selecting…";
-  const thinkingText =
-    primary.selection?.thinkingLevel && primary.selection.thinkingLevel !== "off"
-      ? ` ${primary.selection.thinkingLevel}`
-      : "";
-  const elapsed = formatDuration(Date.now() - primary.startedAt);
-  const mode = primary.includeBash ? "read-only+bash" : "read-only";
-  const status =
-    theme.fg("accent", "🔮 oracle") +
-    theme.fg("dim", ` ${modelText}${thinkingText} · ${mode} · ${elapsed}`) +
-    (activeCount > 1 ? theme.fg("warning", ` · ${activeCount} active`) : "");
-  ctx.ui.setStatus(ORACLE_STATUS_ID, status);
-
-  const lines = [
-    `🔮 Oracle ${activeCount > 1 ? `(${activeCount} active)` : ""}`.trim(),
-    `${primary.selection?.modelRef ?? "selecting model…"} · ${mode} · ${elapsed}`,
-    `task: ${shorten(primary.task, 110)}`,
-  ];
-  if (primary.preview && primary.preview.trim())
-    lines.push(`preview: ${shorten(primary.preview, 110)}`);
-  ctx.ui.setWidget(ORACLE_WIDGET_ID, lines, { placement: "belowEditor" });
-}
-
-async function runOracle(
-  selection: OracleSelection,
-  params: Pick<Static<typeof OracleParams>, "task" | "includeBash" | "cwd">,
-  signal: AbortSignal | undefined,
-  onUpdate: ((result: CliUpdate) => void) | undefined,
-  defaultCwd: string,
-  spawnImpl: typeof spawn = spawn,
-): Promise<CliOutcome> {
-  const cwd = params.cwd ?? defaultCwd;
-  const includeBash = params.includeBash ?? false;
-  const tools = cliReadTools(includeBash);
-  const startedAt = Date.now();
-  const usage = createEmptyUsage();
-  const details: OracleDetails = {
-    ...selection,
-    includeBash,
-    usage,
-    stderr: "",
-    exitCode: 0,
-    durationMs: 0,
-    cwd,
-  };
-
-  const onProgress = (text: string, stderr: string) => {
-    details.stderr = stderr;
-    details.durationMs = Date.now() - startedAt;
-    onUpdate?.({
-      content: [{ type: "text", text: text || "Consulting oracle..." }],
-      details,
-    });
-  };
-
-  const modelArg = withThinking(selection.modelRef, selection.thinkingLevel);
-  const { exitStatus, stderr, wasAborted, lastStopReason, lastErrorMessage, finalOutput } =
-    await runPiChild({
-      modelArg,
-      tools,
-      systemPrompt: ORACLE_SYSTEM_PROMPT,
-      task: params.task,
-      cwd,
-      signal,
-      spawnImpl,
-      onProgress,
-      onUsage: (source, options) => addUsageStats(usage, source, options),
-    });
-  details.stderr = stderr.trim();
-  details.exitCode = typeof exitStatus === "number" ? exitStatus : 1;
-  details.durationMs = Date.now() - startedAt;
-
-  if (wasAborted) {
-    if (details.exitCode === 0) details.exitCode = 1;
-    return { ok: false, error: "Oracle was aborted.", details };
-  }
-
-  if (typeof exitStatus === "string") {
-    return { ok: false, error: `Oracle subprocess terminated by ${exitStatus}.`, details };
-  }
-
-  // The pi subprocess in `--mode json` does not promote an errored assistant
-  // turn to a non-zero exit code or stderr; the error is only carried on the
-  // streamed assistant message via stopReason/errorMessage. Surface that here
-  // so callers can distinguish transient provider errors from a genuinely
-  // empty response.
-  const stop = classifyAssistantStop(lastStopReason);
-  if (stop.kind === "failed") {
-    if (details.exitCode === 0) details.exitCode = 1;
-    return {
-      ok: false,
-      error: formatOracleModelError(stop.stopReason, lastErrorMessage),
-      modelUnavailable: stop.stopReason === "error" && isModelAvailabilityError(lastErrorMessage),
-      details,
-    };
-  }
-
-  if (stop.kind === "incomplete") {
-    if (details.exitCode === 0) details.exitCode = 1;
-    return {
-      ok: false,
-      error: exitStatus !== 0 && details.stderr ? details.stderr : `Oracle ${stop.reason}.`,
-      details,
-    };
-  }
-
-  if (exitStatus !== 0) {
-    return {
-      ok: false,
-      error: details.stderr || finalOutput || "Oracle subprocess failed.",
-      details,
-    };
-  }
-
-  if (!finalOutput.trim()) {
-    details.exitCode = 1;
-    return {
-      ok: false,
-      error: details.stderr || "Oracle finished without returning any text.",
-      details,
-    };
-  }
-
-  return {
-    ok: true,
-    output: finalOutput.trim(),
-    details,
-  };
-}
-
+const {
+  register: createOracleExtension,
+  runAttempt: runOracle,
+  toSelection: toOracleSelection,
+  buildSessionFallbackSelection,
+} = createCliRole({
+  label: "Oracle",
+  systemPrompt: ORACLE_SYSTEM_PROMPT,
+  defaultThinking: DEFAULT_THINKING_LEVEL,
+  getConfigPath: getOracleConfigPath,
+  selectModel: selectOracleModel,
+  resolveThinkingLevel,
+  modelDescription:
+    "Optional exact model or model pattern override. If omitted, the extension picks the strongest reasoning model on the current provider/subscription.",
+  thinkingDescription:
+    "Optional reasoning level override for the oracle subprocess. Defaults request xhigh for reasoning models (base GPT-5.6/6/6.1 Sol models request high instead) and off for non-reasoning models, then clamp to matched model capabilities.",
+  description:
+    "Consult a separate oracle subprocess with read-only built-in tools and configured MCP tools for deep analysis, code review, debugging, planning, and second opinions.",
+  promptSnippet:
+    "Consult an oracle subprocess that auto-selects the strongest reasoning model on the current provider/subscription; exposes read-only built-in tools plus any configured MCP tools.",
+  promptGuidelines: [
+    "Use oracle sparingly when you want a second opinion, deeper analysis, code review, debugging help, or a higher-reasoning pass.",
+    "Do not use oracle for routine low-value work; oracle is slower than the main agent.",
+    "The oracle tool exposes read-only built-in tools (read, grep, find, and ls) plus any configured MCP tools; oracle includeBash adds the bash inspection tool.",
+    "Set oracle includeBash only when the extra bash inspection tool is genuinely useful; keep oracle relying on read, grep, find, and ls otherwise.",
+    "Configured MCP tools are available to oracle and run without confirmation inside the subagent; they may have side effects — use them only for gathering evidence, not for state-changing actions unless the task explicitly asks. MCP access requires host Pi >=1.0.4; older hosts degrade to no MCP, no error.",
+    "The oracle tool requests xhigh by default for reasoning models (base GPT-5.6/6/6.1 Sol models request high instead); oracle defaults and explicit thinkingLevel overrides are clamped to the effective model-supported level when the model is matched.",
+  ],
+});
 export const __test__ = {
   modelPreferences,
+  SUBAGENT_MCP_TOOLS,
   addUsageStats,
   createEmptyUsage,
   mergeUsageStats,
@@ -411,238 +174,4 @@ export const __test__ = {
   selectOracleModel,
 };
 
-export default function oracleExtension(pi: ExtensionAPI) {
-  createOracleExtension(pi);
-}
-
-function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {}) {
-  const spawnImpl = deps.spawnImpl ?? spawn;
-  const activeRuns = new Map<string, OracleUiRun>();
-  const settings = registerCliPreferences(pi, "Oracle", getOracleConfigPath, (ctx) => {
-    activeRuns.clear();
-    updateOracleUi(ctx, activeRuns);
-  });
-
-  pi.registerCommand("oracle-model", {
-    description: "Show which model the oracle would use right now",
-    handler: async (_args, ctx) => {
-      if (settings.error) return notifyCommand(ctx, settings.error, "error");
-      const preferences = settings.current;
-      const defaultModel = parseModelPreference(preferences.model);
-      if (defaultModel.model) {
-        const matched = await findAvailableModel(ctx, defaultModel.model);
-        const thinking = resolveThinkingLevel(
-          matched,
-          preferences.thinkingLevel ?? defaultModel.thinkingLevel,
-        );
-        const modelRef = matched ? `${matched.provider}/${matched.id}` : defaultModel.model;
-        const suffix = matched
-          ? appendThinkingLevelClampReason("Configured default oracle model is active.", thinking)
-          : "Configured default oracle model is active, but it was not matched against the authenticated model list.";
-        notifyCommand(ctx, `Oracle: ${modelRef} (${thinking.effective}) — ${suffix}`);
-        return;
-      }
-      const selectionResult = await selectOracleModel(ctx, preferences.thinkingLevel);
-      if (!selectionResult.ok) {
-        notifyCommand(ctx, selectionResult.error, "error");
-        return;
-      }
-
-      const { selection } = selectionResult;
-      const message = `Oracle: ${selection.modelRef} (${selection.thinkingLevel}) — ${selection.selectionReason}`;
-      notifyCommand(ctx, message);
-    },
-  });
-
-  pi.on("tool_result", async (event) => {
-    if (event.toolName !== "oracle") return undefined;
-    const details = event.details as OracleDetails | undefined;
-    if ((details?.exitCode ?? 0) === 0) return undefined;
-    return { isError: true };
-  });
-
-  pi.registerTool({
-    name: "oracle",
-    label: "Oracle",
-    description:
-      "Consult a separate oracle subprocess with read-only built-in tools and configured MCP tools for deep analysis, code review, debugging, planning, and second opinions.",
-    promptSnippet:
-      "Consult an oracle subprocess that auto-selects the strongest reasoning model on the current provider/subscription; exposes read-only built-in tools plus any configured MCP tools.",
-    promptGuidelines: [
-      "Use oracle sparingly when you want a second opinion, deeper analysis, code review, debugging help, or a higher-reasoning pass.",
-      "Do not use oracle for routine low-value work; oracle is slower than the main agent.",
-      "The oracle tool exposes read-only built-in tools (read, grep, find, and ls) plus any configured MCP tools; oracle includeBash adds the bash inspection tool.",
-      "Set oracle includeBash only when the extra bash inspection tool is genuinely useful; keep oracle relying on read, grep, find, and ls otherwise.",
-      "Configured MCP tools are available to oracle and run without confirmation inside the subagent; they may have side effects — use them only for gathering evidence, not for state-changing actions unless the task explicitly asks. MCP access requires host Pi >=1.0.4; older hosts degrade to no MCP, no error.",
-      "The oracle tool requests xhigh by default for reasoning models (base GPT-5.6/6/6.1 Sol models request high instead); oracle defaults and explicit thinkingLevel overrides are clamped to the effective model-supported level when the model is matched.",
-    ],
-    parameters: OracleParams,
-
-    async execute(toolCallId, params, signal, onUpdate, ctx) {
-      const rawTask = params.task;
-      const task = typeof rawTask === "string" ? rawTask.trim() : "";
-      if (!task) throw new Error("Invalid parameters: expected task to be a non-empty string.");
-
-      const { configuredModel, configuredThinkingLevel, explicitModel } = settings.resolve(params);
-      const uiRun: OracleUiRun = {
-        task,
-        includeBash: params.includeBash ?? false,
-        startedAt: Date.now(),
-      };
-      activeRuns.set(toolCallId, uiRun);
-      try {
-        updateOracleUi(ctx, activeRuns);
-        const { pushAttempt, finalizeResult, run } = cliAttempts<OracleSelection, OracleDetails>(
-          modelKey,
-        );
-
-        if (configuredModel) {
-          const modelRef = configuredModel;
-          const matched = await findAvailableModel(ctx, modelRef);
-          const provider =
-            matched?.provider ??
-            (modelRef.includes("/") ? modelRef.split("/")[0] : (ctx.model?.provider ?? "unknown"));
-          const modelId =
-            matched?.id ??
-            (modelRef.includes("/") ? modelRef.split("/").slice(1).join("/") : modelRef);
-          const thinking = resolveThinkingLevel(matched, configuredThinkingLevel);
-          const usedToolOverride = !!explicitModel.model;
-          const selectionReason = matched
-            ? appendThinkingLevelClampReason(
-                usedToolOverride
-                  ? "Used the explicit model override provided in the tool call."
-                  : "Used the configured default oracle model.",
-                thinking,
-              )
-            : usedToolOverride
-              ? "Used the explicit model override provided in the tool call. The model was not matched against the authenticated model list, so the reasoning level fallback was applied."
-              : "Used the configured default oracle model. The model was not matched against the authenticated model list, so the reasoning level fallback was applied.";
-          pushAttempt({
-            modelRef: matched ? `${matched.provider}/${matched.id}` : modelRef,
-            provider,
-            modelId,
-            modelName: matched?.name,
-            ...selectionThinking(thinking),
-            autoSelected: false,
-            selectionReason,
-          });
-        } else {
-          const selectionResult = await selectOracleModel(ctx, configuredThinkingLevel);
-          if (!selectionResult.ok) {
-            return finalizeResult({
-              content: [{ type: "text", text: selectionResult.error }],
-              details: {
-                modelRef: "",
-                provider: ctx.model?.provider ?? "unknown",
-                modelId: "",
-                modelName: undefined,
-                thinkingLevel: configuredThinkingLevel ?? DEFAULT_THINKING_LEVEL,
-                autoSelected: true,
-                selectionReason: selectionResult.error,
-                includeBash: params.includeBash ?? false,
-                usage: createEmptyUsage(),
-                stderr: "",
-                exitCode: 1,
-                durationMs: 0,
-                cwd: params.cwd ?? ctx.cwd,
-              },
-            });
-          }
-          for (const candidate of selectionResult.ordered) pushAttempt(candidate);
-        }
-
-        pushAttempt(buildSessionFallbackSelection(ctx, configuredThinkingLevel));
-
-        const handleUpdate = (partial: CliUpdate) => {
-          uiRun.preview = partial.content[0]?.text ?? uiRun.preview;
-          updateOracleUi(ctx, activeRuns);
-          onUpdate?.(partial);
-        };
-
-        return await run(signal, (attempt) => {
-          uiRun.selection = attempt;
-          updateOracleUi(ctx, activeRuns);
-          return runOracle(attempt, { ...params, task }, signal, handleUpdate, ctx.cwd, spawnImpl);
-        });
-      } finally {
-        activeRuns.delete(toolCallId);
-        updateOracleUi(ctx, activeRuns);
-      }
-    },
-
-    renderCall(args, theme) {
-      const rawTask = typeof args.task === "string" && args.task ? args.task : "Waiting for task…";
-      const task = rawTask.length > 90 ? `${rawTask.slice(0, 90)}...` : rawTask;
-      const mode = args.includeBash ? "read-only+bash" : "read-only";
-      const override = args.model ? ` ${theme.fg("muted", `[${args.model}]`)}` : "";
-      const thinking = args.thinkingLevel
-        ? ` ${theme.fg("warning", `(${args.thinkingLevel})`)}`
-        : "";
-      return new Text(
-        `${theme.fg("toolTitle", theme.bold("oracle "))}${theme.fg("accent", mode)}${override}${thinking}\n  ${theme.fg("dim", task)}`,
-        0,
-        0,
-      );
-    },
-
-    renderResult(result, { expanded, isPartial }, theme, context) {
-      const details = result.details as OracleDetails | undefined;
-      const body = result.content[0]?.type === "text" ? result.content[0].text : "(no output)";
-      if (!details) return new Text(body, 0, 0);
-
-      const isError = !isPartial && (details.exitCode ?? 0) !== 0;
-      const icon = isPartial
-        ? theme.fg("warning", "⏳")
-        : isError
-          ? theme.fg("error", "✗")
-          : theme.fg("success", "✓");
-      const header = `${icon} ${theme.fg("toolTitle", theme.bold("oracle "))}${theme.fg("accent", details.modelRef || "(auto)")}`;
-      const subheader = [
-        details.thinkingLevel !== "off" ? details.thinkingLevel : undefined,
-        details.includeBash ? "read-only+bash" : "read-only",
-        formatDuration(details.durationMs),
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      const usage = formatUsage(details.usage);
-
-      if (!expanded) {
-        let text = header;
-        if (subheader) text += `\n${theme.fg("dim", subheader)}`;
-        text += `\n\n${theme.fg("toolOutput", renderCollapsedText(body))}`;
-        if (usage) text += `\n\n${theme.fg("dim", usage)}`;
-        if (isError && details.stderr)
-          text += `\n${theme.fg("error", renderCollapsedText(details.stderr, 4))}`;
-        text += `\n${formatExpandHint(theme, context)}`;
-        return new Text(text, 0, 0);
-      }
-
-      const container = new Container();
-      container.addChild(new Text(header, 0, 0));
-      if (subheader) container.addChild(new Text(theme.fg("dim", subheader), 0, 0));
-      container.addChild(new Spacer(1));
-      container.addChild(new Text(theme.fg("muted", "Selection"), 0, 0));
-      container.addChild(new Text(theme.fg("dim", details.selectionReason), 0, 0));
-      container.addChild(new Spacer(1));
-      container.addChild(new Text(theme.fg("muted", "Output"), 0, 0));
-      container.addChild(new Markdown(body.trim(), 0, 0, getMarkdownTheme()));
-      if (usage) {
-        container.addChild(new Spacer(1));
-        container.addChild(new Text(theme.fg("muted", "Usage"), 0, 0));
-        container.addChild(new Text(theme.fg("dim", usage), 0, 0));
-      }
-      if (details.stderr) {
-        container.addChild(new Spacer(1));
-        container.addChild(new Text(theme.fg("muted", "stderr"), 0, 0));
-        container.addChild(
-          new Text(
-            isError ? theme.fg("error", details.stderr) : theme.fg("dim", details.stderr),
-            0,
-            0,
-          ),
-        );
-      }
-      return container;
-    },
-  });
-}
+export default createOracleExtension;

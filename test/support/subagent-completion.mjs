@@ -7,6 +7,8 @@ export function testAssistantCompletion(role, run) {
     { stopReason: " toolUse ", error: /tool call.*final answer/i },
     { stopReason: " error ", error: /model unavailable/i, errorMessage: "model unavailable" },
     { stopReason: " aborted ", error: /abort/i },
+    { stopReason: "pending", error: /not finished/i },
+    { stopReason: "deferred", error: /not finished/i },
     { stopReason: "stop" },
     { stopReason: undefined },
   ]) {

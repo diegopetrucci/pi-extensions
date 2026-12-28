@@ -1,4 +1,4 @@
-import { filePathArgument, formatReadLineRange } from "./read-range.ts";
+import { isolatedSession } from "./isolated-session.ts";
 import { isModelAvailabilityError } from "./model-errors.ts";
 import { formatExpandHint } from "./expand-hint.ts";
 import {
@@ -8,8 +8,6 @@ import {
   type SessionModel,
   createTurnGuard,
   disposeSubagentSession,
-  getModelRuntimeOption,
-  isolatedLoaderOptions,
   createSubagentRun,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
@@ -32,6 +30,7 @@ import {
   parseThinkingLevel,
   clampThinkingLevel as resolveThinkingLevel,
   parseModelPreference as splitModelPreference,
+  preferenceParser,
 } from "./subagent-thinking.ts";
 import { randomUUID } from "node:crypto";
 import type { Dirent, Stats } from "node:fs";
@@ -43,7 +42,13 @@ import { firstOutsideToolPath } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { readFinalAssistant, type AssistantLikeMessage } from "./subagent-answer.ts";
 import type { AssistantOutcome } from "./subagent-answer.ts";
-import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import {
+  describeToolCall,
+  shorten,
+  finishToolCall,
+  recordToolCall,
+  totalToolCalls,
+} from "./subagent-tool-calls.ts";
 import type { RunDetails, TimedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -60,14 +65,7 @@ import type {
   ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
-import {
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-  createAgentSession,
-  getAgentDir,
-  getMarkdownTheme,
-} from "@earendil-works/pi-coding-agent";
+import { createAgentSession, getAgentDir, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
@@ -193,12 +191,6 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
   const parsed = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(max, Math.max(min, Math.floor(parsed)));
-}
-
-function shorten(text: string, max: number): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  if (oneLine.length <= max) return oneLine;
-  return `${oneLine.slice(0, Math.max(1, max - 1))}…`;
 }
 
 function getUserCacheReposRoot(): string {
@@ -649,8 +641,8 @@ function parseCacheMode(value: unknown): CacheMode | undefined {
   return undefined;
 }
 
-function parseModelPreference(value: unknown): ModelDefaults {
-  const preference = splitModelPreference(value);
+function parseModelPreference(value: unknown, parse = splitModelPreference): ModelDefaults {
+  const preference = parse(value);
   const model = preference.model?.trim();
   if (!model || model.toLowerCase() === "auto" || model.toLowerCase() === "current") {
     return preference.thinkingLevel ? { thinkingLevel: preference.thinkingLevel } : {};
@@ -658,7 +650,7 @@ function parseModelPreference(value: unknown): ModelDefaults {
   return { ...preference, model };
 }
 
-async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
+async function readLibrarianPreferences(ctx: ModelSelectionContext): Promise<LibrarianPreferences> {
   try {
     const raw = await fs.readFile(getCacheConfigPath(), "utf8");
     const parsed = JSON.parse(raw) as StoredDefaults & {
@@ -666,7 +658,8 @@ async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
       cacheEnabled?: unknown;
       cache?: { mode?: unknown; enabled?: unknown };
     };
-    const defaults = readModelDefaults(parsed, parseModelPreference);
+    const parse = await preferenceParser(ctx, parsed.model, parsed.defaultModel);
+    const defaults = readModelDefaults(parsed, (value) => parseModelPreference(value, parse));
     return {
       cacheMode:
         parseCacheMode(parsed.cacheMode) ??
@@ -1131,18 +1124,8 @@ function formatInternalFailure(details: LibrarianDetails, reason: string): strin
 }
 
 function formatToolCall(call: ToolCall): string {
-  const args =
-    call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
-  if (call.name === "read") {
-    const readPath = filePathArgument(args) ?? "";
-    const range = formatReadLineRange(args);
-    return `read ${readPath}${range}`.trim();
-  }
-  if (call.name === "bash") {
-    const command = typeof args.command === "string" ? args.command : "";
-    return `bash ${shorten(command, 120)}`.trim();
-  }
-  return call.name;
+  if (call.name !== "bash" && call.name !== "read") return call.name;
+  return describeToolCall(call, { clip: shorten });
 }
 
 function renderAnswer(details: LibrarianDetails): string {
@@ -1195,8 +1178,8 @@ export default function librarianExtension(pi: ExtensionAPI) {
     await Promise.all(Array.from(retiring, removeRunWorkspace));
   });
 
-  pi.on("session_start", async () => {
-    const preferences = await readLibrarianPreferences();
+  pi.on("session_start", async (_event, ctx) => {
+    const preferences = await readLibrarianPreferences(ctx);
     cachePreference = preferences.cacheMode;
     modelPreference = preferences.model;
     thinkingPreference = preferences.thinkingLevel;
@@ -1269,7 +1252,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
           );
           return;
         }
-        const parsedModel = parseModelPreference(value);
+        const parsedModel = parseModelPreference(value, await preferenceParser(ctx, value));
         const next =
           normalized === "auto" || normalized === "clear" || normalized === "default"
             ? { ...currentPreferences(), model: undefined }
@@ -1428,17 +1411,16 @@ export default function librarianExtension(pi: ExtensionAPI) {
         DEFAULT_MAX_SEARCH_RESULTS,
       );
       const rawModel = params.model;
-      const explicitModel = parseModelPreference(rawModel);
-      // An explicit "auto" parses to no model and bypasses the saved override for this call.
-      const requestedModel =
-        typeof rawModel === "string" && rawModel.trim() ? explicitModel.model : modelPreference;
-      const thinkingLevel =
-        parseThinkingLevel(params.thinkingLevel) ??
-        explicitModel.thinkingLevel ??
-        thinkingPreference;
-      const selection = await guard.prepare(signal, () =>
-        buildLibrarianCandidates(ctx, requestedModel, thinkingLevel),
-      );
+      const selection = await guard.prepare(signal, async () => {
+        const explicitModel = parseModelPreference(rawModel, await preferenceParser(ctx, rawModel));
+        const requestedModel =
+          typeof rawModel === "string" && rawModel.trim() ? explicitModel.model : modelPreference;
+        const thinkingLevel =
+          parseThinkingLevel(params.thinkingLevel) ??
+          explicitModel.thinkingLevel ??
+          thinkingPreference;
+        return buildLibrarianCandidates(ctx, requestedModel, thinkingLevel);
+      });
       if (!selection.ok) return selection.result;
       const candidates = selection.value;
       const selectedModel = candidates[0];
@@ -1541,10 +1523,8 @@ export default function librarianExtension(pi: ExtensionAPI) {
         // workspace is a temp clone dir — always a different dir from ctx.cwd,
         // so projectTrusted is always false here (project .pi/mcp.json is never loaded).
         const projectTrusted = resolveSubagentProjectTrusted(ctx, workspace);
-        const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
-        const resourceLoader = new DefaultResourceLoader({
-          ...isolatedLoaderOptions(workspace, getAgentDir(), isolatedSettingsManager),
+        const { resourceLoader, sessionOptions } = isolatedSession(ctx, workspace, projectTrusted, {
           extensionFactories: [
             createLibrarianRuntimeGuardExtension({
               turnsUsed: turns.used,
@@ -1556,8 +1536,6 @@ export default function librarianExtension(pi: ExtensionAPI) {
             ...createMcpSubagentFactories(),
           ],
           systemPromptOverride: () => systemPrompt,
-          skillsOverride: () => ({ skills: [], diagnostics: [] }),
-          agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
         await guard.step(() => resourceLoader.reload());
@@ -1571,11 +1549,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
           const created = await guard.step(
             () =>
               createAgentSession({
-                cwd: workspace,
-                ...getModelRuntimeOption(ctx),
-                resourceLoader,
-                settingsManager: isolatedSettingsManager,
-                sessionManager: SessionManager.inMemory(workspace),
+                ...sessionOptions(),
                 model: candidate.model,
                 thinkingLevel: candidate.details.thinkingLevel,
                 tools: ["read", "bash", ...SUBAGENT_MCP_TOOLS],
@@ -1612,14 +1586,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
                   emit();
                   break;
                 case "tool_execution_end": {
-                  // A fallback session can reuse a previous attempt's call IDs.
-                  for (let i = details.toolCalls.length - 1; i >= 0; i--) {
-                    const call = details.toolCalls[i];
-                    if (call.id !== event.toolCallId) continue;
-                    call.endedAt = Date.now();
-                    call.isError = event.isError;
-                    break;
-                  }
+                  finishToolCall(details, event.toolCallId, event.isError);
                   emit();
                   break;
                 }

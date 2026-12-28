@@ -7,13 +7,14 @@
  * "/work/mcp-experiments/tools" carries no reliable MCP evidence.
  */
 
+import { isNativeMcpName } from "./mcp-names.ts";
 import type { ToolInfo } from "@earendil-works/pi-coding-agent";
 
 /**
  * Classifies a tool as an MCP proxy, a direct MCP tool, or non-MCP.
  *
  * Returns "proxy" when the tool name is "mcp", "direct" when sourceInfo.source
- * matches /^(npm|git):/ and /mcp/i, or when a native MCP name has no source.
+ * matches /^(npm|git):/ and /mcp/i, or for native MCP names with built-in or absent metadata.
  * Attribution is an estimate and grants no permission to run a tool.
  */
 export function getMcpToolKind(
@@ -24,7 +25,7 @@ export function getMcpToolKind(
     return "proxy";
   }
   const source = toolInfo?.sourceInfo?.source;
-  if (!source && /^mcp__.+/.test(toolName)) return "direct";
+  if ((!source || source === "builtin") && isNativeMcpName(toolName)) return "direct";
   if (typeof source === "string" && /^(npm|git):/.test(source) && /mcp/i.test(source)) {
     return "direct";
   }

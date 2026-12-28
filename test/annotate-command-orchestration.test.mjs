@@ -3843,3 +3843,35 @@ test(
     );
   },
 );
+
+test("shutdown retires an opening window without disturbing a subsequent attempt", async () => {
+  const { createWindowLifecycle } = await import("../shared/window-result/window-result.ts");
+  const windows = createWindowLifecycle();
+  const closed = [];
+  const first = windows.begin();
+  windows.close();
+  const second = windows.begin();
+  const late = {
+    close() {
+      closed.push(1);
+      throw new Error("exited");
+    },
+  };
+  assert.equal(windows.attach(first, late), false);
+  windows.finishOpening(first);
+  assert.equal(windows.busy, true);
+  const current = {
+    close() {
+      closed.push(2);
+    },
+  };
+  assert.equal(windows.attach(second, current), true);
+  windows.finishOpening(second);
+  assert.equal(windows.release(late), false);
+  assert.equal(windows.active, current);
+  assert.equal(windows.isCurrent(first), false);
+  assert.equal(windows.release(current), true);
+  assert.equal(windows.isCurrent(second), true);
+  assert.equal(windows.busy, false);
+  assert.deepEqual(closed, [1]);
+});

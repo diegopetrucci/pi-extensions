@@ -21,6 +21,42 @@ const SDK_ROLES = [
 
 // Keep this allowlist explicit: only these package-local copies are generated.
 export const SYNC_PAIRS = Object.freeze([
+  ...["oracle", "contrarian", "gnosis", "todo"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-cli/string-enum.ts",
+      destination: `extensions/${role}/string-enum.ts`,
+    }),
+  ),
+  ...[...SDK_ROLES, "oracle", "contrarian"].map((role) =>
+    Object.freeze({
+      source: "shared/child-usage/duration.ts",
+      destination: `extensions/${role}/duration.ts`,
+    }),
+  ),
+  ...SDK_ROLES.map((role) =>
+    Object.freeze({
+      source: "shared/subagent-runtime/isolated-session.ts",
+      destination: `extensions/${role}/isolated-session.ts`,
+    }),
+  ),
+  ...["oracle", "contrarian"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-cli/cli-role.ts",
+      destination: `extensions/${role}/cli-role.ts`,
+    }),
+  ),
+  ...[...SDK_ROLES, "oracle", "contrarian"].map((role) =>
+    Object.freeze({
+      source: "shared/version/version.mts",
+      destination: `extensions/${role}/version.ts`,
+    }),
+  ),
+  ...[...SDK_ROLES, "oracle", "contrarian", "token-report"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-mcp/mcp-names.ts",
+      destination: `extensions/${role}/mcp-names.ts`,
+    }),
+  ),
   ...["oracle", "contrarian", "code-reviewer", "librarian"].map((role) =>
     Object.freeze({
       source: "shared/model-errors/model-errors.ts",
@@ -285,6 +321,7 @@ export const SYNC_PAIRS = Object.freeze([
     "repo-scout",
     "triage-comments",
     "web-scout",
+    "test-runner",
     "quiet-tools",
     "context-inspector",
     "dynamic-context-pruning",

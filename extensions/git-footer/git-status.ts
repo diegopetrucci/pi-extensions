@@ -68,7 +68,7 @@ export const GIT_STATUS_ARGS = [
   "--porcelain=v2",
   "--branch",
 ] as const;
-export const GH_PR_VIEW_ARGS = ["pr", "view", "--json", "number"] as const;
+export const GH_PR_VIEW_ARGS = ["pr", "view", "--json", "number,headRefName", "--"] as const;
 
 function createEmptyGitStatus(): GitStatusSnapshot {
   return {
@@ -176,7 +176,10 @@ export function formatGitFooterStatus(
   return parts.length > 0 ? parts.join(STATUS_SEPARATOR) : undefined;
 }
 
-export function parsePullRequestJson(stdout: string): PullRequestSnapshot | undefined {
+export function parsePullRequestJson(
+  stdout: string,
+  branch?: string,
+): PullRequestSnapshot | undefined {
   const trimmed = stdout.trim();
   if (!trimmed) return undefined;
   let parsed: unknown;
@@ -188,6 +191,13 @@ export function parsePullRequestJson(stdout: string): PullRequestSnapshot | unde
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
 
   const record = parsed as Record<string, unknown>;
+  // gh interprets numeric branch names as PR numbers. Reject unrelated heads.
+  if (
+    branch &&
+    (record.headRefName !== undefined || /^\d+$/.test(branch)) &&
+    record.headRefName !== branch
+  )
+    return undefined;
   const snapshot: PullRequestSnapshot = {};
   if (typeof record.number === "number" || typeof record.number === "string") {
     snapshot.number = record.number;
@@ -406,7 +416,7 @@ export class GitFooterCache {
       return;
     }
 
-    const pr = await this.fetchPullRequest();
+    const pr = await this.fetchPullRequest(branch);
     if (!this.checkRefreshAllowed(version)) return;
     if (pr.kind === "ok") this.pullRequestSnapshot = pr.pullRequest;
     else if (pr.kind === "not-found" || pr.kind === "unavailable")
@@ -442,15 +452,21 @@ export class GitFooterCache {
     return { kind: "ok", status: parseGitStatusPorcelainV2(result.result.stdout) };
   }
 
-  private async fetchPullRequest(): Promise<
+  private async fetchPullRequest(
+    branch: string,
+  ): Promise<
     | { kind: "ok"; pullRequest: PullRequestSnapshot | undefined }
     | { kind: "not-found" }
     | CommandFailure
   > {
-    const result = await this.runCommandSafely("gh", GH_PR_VIEW_ARGS, this.ghTimeoutMs);
+    const result = await this.runCommandSafely(
+      "gh",
+      [...GH_PR_VIEW_ARGS, branch],
+      this.ghTimeoutMs,
+    );
     if (result.kind !== "ok") return result;
     if (result.result.exitCode !== 0) return { kind: "not-found" };
-    return { kind: "ok", pullRequest: parsePullRequestJson(result.result.stdout) };
+    return { kind: "ok", pullRequest: parsePullRequestJson(result.result.stdout, branch) };
   }
 
   private async runCommandSafely(

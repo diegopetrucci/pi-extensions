@@ -1,10 +1,10 @@
+import { isolatedSession } from "./isolated-session.ts";
 import {
   inspectionGuard,
   MAX_RUN_MS,
   MAX_TURNS,
   READ_ONLY_TOOL_NAMES,
 } from "./inspection-guard.ts";
-import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { formatExpandHint } from "./expand-hint.ts";
 import {
   bindAttempt,
@@ -12,15 +12,19 @@ import {
   classifyRunFailure,
   type SystemPromptOptions,
   disposeSubagentSession,
-  getModelRuntimeOption,
-  isolatedLoaderOptions,
   createSubagentRun,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
 import * as path from "node:path";
 import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import {
+  describeToolCall,
+  shorten,
+  finishToolCall,
+  recordToolCall,
+  totalToolCalls,
+} from "./subagent-tool-calls.ts";
 import type { CheckoutRunDetails, TrackedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { commandInterruption } from "./command-interruption.ts";
 import { pullRequestNumber, currentBranchName } from "./git-references.ts";
@@ -41,14 +45,7 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
-import {
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-  createAgentSession,
-  getAgentDir,
-  getMarkdownTheme,
-} from "@earendil-works/pi-coding-agent";
+import { createAgentSession, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 
@@ -278,12 +275,6 @@ function prepareArguments(args: unknown): any {
   return prepared;
 }
 
-function shorten(text: string, max: number): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  if (oneLine.length <= max) return oneLine;
-  return `${oneLine.slice(0, Math.max(1, max - 1))}…`;
-}
-
 function formatJsonForPrompt(value: unknown): string {
   if (value === undefined) return "(not provided)";
   return JSON.stringify(value, null, 2);
@@ -336,31 +327,7 @@ const createTriageRuntimeGuardExtension = inspectionGuard({
 });
 
 function formatToolCall(call: ToolCall): string {
-  const args =
-    call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
-  if (call.name === "read") {
-    const readPath = filePathArgument(args) ?? "";
-    const range = formatReadLineRange(args);
-    return `read ${readPath}${range}`.trim();
-  }
-  if (call.name === "grep") {
-    const pattern = typeof args.pattern === "string" ? args.pattern : "";
-    const grepPath = typeof args.path === "string" ? args.path : ".";
-    return `grep ${shorten(pattern, 50)} ${grepPath}`.trim();
-  }
-  if (call.name === "find") {
-    const pattern = typeof args.pattern === "string" ? args.pattern : "";
-    const findPath = typeof args.path === "string" ? args.path : ".";
-    return `find ${shorten(pattern, 50)} ${findPath}`.trim();
-  }
-  if (call.name === "ls") {
-    return `ls ${typeof args.path === "string" ? args.path : "."}`.trim();
-  }
-  if (call.name === "bash") {
-    const command = typeof args.command === "string" ? args.command : "";
-    return `bash ${shorten(command, 120)}`.trim();
-  }
-  return call.name;
+  return describeToolCall(call, { clip: shorten });
 }
 
 function renderAnswer(details: TriageDetails): string {
@@ -632,10 +599,21 @@ function normalizePullRequestContext(raw: unknown, target: string): PullRequestC
   if (!record)
     throw new Error("Could not parse PR metadata from `gh pr view`: expected a JSON object.");
 
-  const number =
-    record.number == null ? parsePullRequestUrl(target)?.number : pullRequestNumber(record.number);
+  const requested = parsePullRequestUrl(target);
+  const expectedNumber = requested?.number ?? pullRequestNumber(target);
+  const number = record.number == null ? requested?.number : pullRequestNumber(record.number);
   const url = asTrimmedString(record.url);
-  const parsedUrl = (url ? parsePullRequestUrl(url) : undefined) ?? parsePullRequestUrl(target);
+  const parsedUrl = url ? parsePullRequestUrl(url) : requested;
+  if (
+    (expectedNumber !== undefined && number !== expectedNumber) ||
+    (requested &&
+      parsedUrl &&
+      (requested.host !== parsedUrl.host ||
+        requested.owner.toLowerCase() !== parsedUrl.owner.toLowerCase() ||
+        requested.repo.toLowerCase() !== parsedUrl.repo.toLowerCase()))
+  ) {
+    throw new Error("Returned PR metadata does not match the requested pull request.");
+  }
   if (number === undefined || (parsedUrl && parsedUrl.number !== number)) {
     throw new Error("Could not parse the PR number from `gh pr view` output.");
   }
@@ -1727,20 +1705,13 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
 
         // Keep the guarded subagent from inheriting user/project shell prefix or shell path settings.
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
-        const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
-        const resourceLoader = new DefaultResourceLoader({
-          ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
+        const { resourceLoader, sessionOptions } = isolatedSession(ctx, cwd, projectTrusted, {
           extensionFactories: [
             createTriageRuntimeGuardExtension({ cwd, turnsUsed: turns.used, maxTurns: MAX_TURNS }),
             ...createMcpSubagentFactories(),
           ],
           systemPromptOverride: () => systemPrompt,
-          appendSystemPromptOverride: () => [],
-          skillsOverride: () => ({ skills: [], diagnostics: [] }),
-          promptsOverride: () => ({ prompts: [], diagnostics: [] }),
-          themesOverride: () => ({ themes: [], diagnostics: [] }),
-          agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
         await guard.step(() => resourceLoader.reload());
@@ -1749,11 +1720,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         const created = await guard.step(
           () =>
             createAgentSession({
-              cwd,
-              ...getModelRuntimeOption(ctx),
-              resourceLoader,
-              settingsManager: isolatedSettingsManager,
-              sessionManager: SessionManager.inMemory(cwd),
+              ...sessionOptions(),
               model: ctx.model,
               thinkingLevel: pi.getThinkingLevel(),
               tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
@@ -1778,10 +1745,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
             if (collectingUsage) addSessionEventUsage(usage, event);
           },
           tool: (name, args, id) => recordToolCall(details, { id, name, args }),
-          finished: (id, isError) => {
-            const call = details.toolCalls.find((item) => item.id === id);
-            if (call) call.isError = isError;
-          },
+          finished: (id, isError) => finishToolCall(details, id, isError),
         });
 
         if (!caller.aborted) {

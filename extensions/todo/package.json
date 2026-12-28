@@ -16,6 +16,7 @@
     "directory": "extensions/todo"
   },
   "files": [
+    "string-enum.ts",
     "index.ts",
     "README.md",
     "CHANGELOG.md",

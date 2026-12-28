@@ -454,3 +454,30 @@ test("triage_comments collapsed result uses host keyHint when provided", async (
   assert.match(output, /\(\[app\.tools\.expand\|CUSTOM\+X to expand\]\)/);
   assert.doesNotMatch(output, /Ctrl\+O/);
 });
+
+test("triage rejects a different PR number or repository before requesting comments", async () => {
+  for (const [target, number] of [
+    ["7", 8],
+    ["https://github.com/acme/widgets/pull/7", 7],
+  ]) {
+    let apiCalls = 0;
+    const harness = createExtensionHarness({
+      execImpl(command, args) {
+        if (args[0] === "api") apiCalls++;
+        return {
+          code: 0,
+          stderr: "",
+          stdout:
+            args[0] === "pr"
+              ? JSON.stringify({ number, url: "https://github.com/other/repo/pull/" + number })
+              : "",
+        };
+      },
+    });
+    triageCommentsExtension(harness.pi);
+    const { ctx, notifications } = createCommandContext();
+    await getCommand(harness, "triage-comments").handler("pr " + target, ctx);
+    assert.equal(apiCalls, 0);
+    assert.match(notifications.at(-1).message, /does not match/);
+  }
+});

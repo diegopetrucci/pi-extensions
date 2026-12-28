@@ -16,6 +16,8 @@
     "directory": "extensions/token-report"
   },
   "files": [
+    "timestamp.ts",
+    "mcp-names.ts",
     "index.ts",
     "object-guards.ts",
     "report.ts",
