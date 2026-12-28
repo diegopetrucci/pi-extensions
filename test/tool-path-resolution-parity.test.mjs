@@ -106,6 +106,7 @@ for (const [label, mod] of Object.entries(modules)) {
       );
     }
     for (const [desc, raw, cwd] of throwingCorpus) {
+      assert.throws(() => pi.readCandidates(raw, cwd), undefined, `pi ${desc}`);
       assert.throws(() => mod.readCandidates(raw, cwd), undefined, desc);
     }
   });
