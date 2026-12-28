@@ -222,12 +222,6 @@ function renderLineContent(container, rawText, lineType) {
     return;
   }
 
-  // Plain line: classify and render inline markdown.
-  if (rawText.trim().length === 0) {
-    container.textContent = " ";
-    return;
-  }
-
   renderClassifiedLine(container, globalThis.__tlhMdRenderer.classifyLine(rawText));
 }
 
