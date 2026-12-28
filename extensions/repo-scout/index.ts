@@ -1,6 +1,14 @@
 import {
+  inspectionGuard,
+  MAX_RUN_MS,
+  MAX_TURNS,
+  READ_ONLY_TOOL_NAMES,
+} from "./inspection-guard.ts";
+import { filePathArgument, formatReadLineRange } from "./read-range.ts";
+import {
+  bindAttempt,
+  watchCaller,
   classifyRunFailure,
-  createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -28,7 +36,7 @@ import {
 } from "./subagent-mcp.ts";
 import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
 
-import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   DefaultResourceLoader,
   SessionManager,
@@ -40,12 +48,8 @@ import { Type } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
-const MAX_TURNS = 8;
-const MAX_RUN_MS = 8 * 60 * 1000;
-const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const DEFAULT_THINKING_LEVEL = "medium";
 
-const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
 const { getBlockedBashReason, guardBashCommand, buildSafeGitCommand } =
   createReadOnlyBash("Repo scout bash");
 
@@ -101,59 +105,12 @@ function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLev
 
 const inspectFinalAssistant = createFinalAssistantInspector("repo_scout");
 
-function createRepoScoutRuntimeGuardExtension(options: {
-  cwd: string;
-  turnsUsed?: () => number;
-  maxTurns: number;
-}): ExtensionFactory {
-  return (pi) => {
-    const turn = createTurnGuard(options);
-
-    pi.on("turn_start", async (event) => {
-      turn.start(event.turnIndex);
-    });
-
-    pi.on("tool_call", async (event) => {
-      if (!READ_ONLY_TOOL_NAMES.has(event.toolName) && !isSubagentMcpTool(event.toolName)) {
-        return {
-          block: true,
-          reason: `repo_scout exposes read-only built-in tools and MCP tools; ${event.toolName} is not allowed.`,
-        };
-      }
-
-      if (turn.isFinal()) {
-        return {
-          block: true,
-          reason: `Tool use is disabled on final repo_scout turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
-        };
-      }
-
-      const pathReason = await checkInspectionPath(options.cwd, event.toolName, event.input);
-      if (pathReason) return { block: true, reason: pathReason };
-
-      if (event.toolName === "bash") {
-        const input = event.input as { command?: unknown; timeout?: unknown };
-        if (typeof input.timeout !== "number") input.timeout = DEFAULT_BASH_TIMEOUT_SECONDS;
-        const command = typeof input.command === "string" ? input.command : "";
-        const guarded = await guardBashCommand(command, options.cwd);
-        if (guarded.reason !== undefined) return { block: true, reason: guarded.reason };
-        input.command = guarded.command;
-      }
-
-      return undefined;
-    });
-
-    pi.on("tool_result", async (event) => ({
-      content: [
-        ...(event.content ?? []),
-        {
-          type: "text",
-          text: `\n\n[repo_scout turn budget] turn ${turn.label()}`,
-        },
-      ],
-    }));
-  };
-}
+const createRepoScoutRuntimeGuardExtension = inspectionGuard({
+  role: "repo_scout",
+  isSubagentMcpTool,
+  checkInspectionPath,
+  guardBashCommand,
+});
 
 function buildSystemPrompt(options: {
   cwd: string;
@@ -171,11 +128,8 @@ function formatToolCall(call: ToolCall): string {
   const args =
     call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
   if (call.name === "read") {
-    const readPath = typeof args.path === "string" ? args.path : "";
-    const offset = typeof args.offset === "number" ? args.offset : undefined;
-    const limit = typeof args.limit === "number" ? args.limit : undefined;
-    const range =
-      offset || limit ? `:${offset ?? 1}${limit ? `-${(offset ?? 1) + limit - 1}` : ""}` : "";
+    const readPath = filePathArgument(args) ?? "";
+    const range = formatReadLineRange(args);
     return `read ${readPath}${range}`.trim();
   }
   if (call.name === "grep") {
@@ -268,8 +222,6 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
       let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let abortListenerAdded = false;
-      let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
 
       const emit = () => {
@@ -279,21 +231,11 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         });
       };
 
-      const abortFromCaller = () => {
-        if (details.status !== "running") return;
-        callerAborted = true;
-        details.status = "aborted";
-        details.endedAt = Date.now();
+      const caller = watchCaller(signal, details, () => {
         lastContent = "Aborted";
         emit();
         guard.stop(session);
-      };
-
-      if (signal?.aborted) abortFromCaller();
-      if (signal && !signal.aborted) {
-        signal.addEventListener("abort", abortFromCaller);
-        abortListenerAdded = true;
-      }
+      });
 
       try {
         emit();
@@ -353,38 +295,21 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         );
         session = created.session;
         signal?.throwIfAborted();
-        await guard.bind(created.session);
-        signal?.throwIfAborted();
-        turns.bind(created.session, guard.check);
-        unsubscribe = session.subscribe((event) => {
-          guard.onEvent(created.session, event.type);
-          addSessionEventUsage(usage, event);
-          if (details.status !== "running") return;
-          switch (event.type) {
-            case "turn_end":
-              details.turns = turns.used();
-              emit();
-              break;
-            case "tool_execution_start":
-              recordToolCall(details, {
-                name: event.toolName,
-                args: event.args,
-              });
-              emit();
-              break;
-            case "message_start":
-              if (event.message?.role === "assistant") lastContent = "";
-              break;
-            case "message_update":
-              if (event.assistantMessageEvent?.type === "text_delta") {
-                lastContent += event.assistantMessageEvent.delta ?? "";
-                emit();
-              }
-              break;
-          }
+        unsubscribe = await bindAttempt({
+          session: created.session,
+          signal,
+          guard,
+          turns,
+          details,
+          emit,
+          usage: (event) => addSessionEventUsage(usage, event),
+          tool: (name, args) => recordToolCall(details, { name, args }),
+          preview: (text) => {
+            lastContent = text;
+          },
         });
 
-        if (!callerAborted) {
+        if (!caller.aborted) {
           await guard.prompt(created.session, () =>
             created.session.prompt(buildUserPrompt(input, cwd), {
               expandPromptTemplates: false,
@@ -393,7 +318,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         }
 
         const outcome = inspectFinalAssistant(session.state.messages);
-        if (callerAborted) {
+        if (caller.aborted) {
           lastContent = "Aborted";
           details.status = "aborted";
         } else if (outcome.ok) {
@@ -408,8 +333,8 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: report }], details, usage };
       } catch (error) {
-        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
-        const failure = classifyRunFailure(error, callerAborted);
+        if (caller.aborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
+        const failure = classifyRunFailure(error, caller.aborted);
         details.status = failure.status;
         details.error = failure.error;
         details.endedAt = Date.now();
@@ -424,7 +349,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
-        if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
+        caller.dispose();
         await guard.cleanup(async () => {
           unsubscribe?.();
           await disposeSubagentSession(session);

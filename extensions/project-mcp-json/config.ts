@@ -1,3 +1,4 @@
+import { isNonArrayRecord as isRecord } from "./object-guards.ts";
 /**
  * Parse Claude Code-style .mcp.json files into Pi McpServerConfig objects.
  *
@@ -228,10 +229,6 @@ export function expandVars(template: string, env: Record<string, string>): Expan
     return { ok: false, missingVar };
   }
   return { ok: true, value: result };
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 function isStringArray(v: unknown): v is string[] {

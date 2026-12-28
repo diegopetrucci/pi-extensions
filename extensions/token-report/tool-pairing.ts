@@ -1,3 +1,4 @@
+import { isNonArrayRecord as isObject } from "./object-guards.ts";
 /**
  * Pure tool-call pairing logic.
  *
@@ -35,6 +36,8 @@ export interface ToolPair {
 /** Result returned by {@link pairToolCalls}. */
 interface PairingResult {
   toolPairs: ToolPair[];
+  /** Attribution is independent of timestamp availability. */
+  owners: Map<unknown, { entry: unknown; toolName: string }>;
   /** Tool calls with no matching tool result (session may still be active). */
   unmatchedToolCallCount: number;
   /** Tool results with no matching tool call (e.g. call was in a prior file). */
@@ -46,7 +49,7 @@ interface PairingResult {
   observedToolCallCount: number;
   /**
    * Number of tool-call IDs that appeared more than once on the call side.
-   * These create pairing ambiguity; the last occurrence wins in the map.
+   * Sequential reuse pairs separately. Overlapping calls cannot be attributed safely.
    */
   duplicateToolCallIdCount: number;
   /**
@@ -80,10 +83,6 @@ export function computeMedian(values: number[]): number | null {
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /**
  * Return the best available timestamp from a message entry.
@@ -131,108 +130,69 @@ export function pairToolCalls(entries: unknown[]): PairingResult {
   let duplicateToolCallIdCount = 0;
   let invalidTimestampPairCount = 0;
 
-  // pending tool calls: toolCallId -> { toolName, callTimestamp }
-  const pendingCalls = new Map<string, { toolName: string; callTimestamp: string }>();
-  // pending tool results: toolCallId -> { resultTimestamp, isError, details }
-  const pendingResults = new Map<string, { resultTimestamp: string; isError: boolean }>();
-
-  for (const parsed of entries) {
-    if (!isObject(parsed)) continue;
-    if (parsed["type"] !== "message") continue;
-
-    const message = parsed["message"];
-    if (!isObject(message)) continue;
-
-    const role = message["role"];
-
-    if (role === "assistant") {
-      const ts = resolveTimestamp(parsed, message);
-      if (!ts) continue;
-
-      const content = message["content"];
-      if (!Array.isArray(content)) continue;
-
-      for (const item of content) {
-        if (!isObject(item)) continue;
-        if (item["type"] !== "toolCall") continue;
-
-        // Accept both "toolCallId" (Pi session format) and "id" (some fixtures)
-        const toolCallId =
-          typeof item["toolCallId"] === "string"
-            ? item["toolCallId"]
-            : typeof item["id"] === "string"
-              ? item["id"]
-              : null;
-        if (!toolCallId) continue;
-
-        const toolName = toolCallName(item) ?? "";
-
-        // Count every occurrence; track duplicates explicitly.
+  const owners: PairingResult["owners"] = new Map();
+  const toolPairs: ToolPair[] = [];
+  const seen = new Set<string>();
+  type Call = { entry: unknown; toolName?: string; timestamp: string | null };
+  const pending = new Map<string, Call | null>();
+  let unmatchedToolCallCount = 0;
+  let unmatchedToolResultCount = 0;
+  for (const entry of entries) {
+    if (!isObject(entry) || entry.type !== "message" || !isObject(entry.message)) continue;
+    const message = entry.message;
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (!isObject(block) || block.type !== "toolCall") continue;
+        const id = typeof block.toolCallId === "string" ? block.toolCallId : block.id;
+        if (typeof id !== "string" || !id) continue;
         observedToolCallCount++;
-        if (pendingCalls.has(toolCallId)) {
-          duplicateToolCallIdCount++;
-        }
-        pendingCalls.set(toolCallId, { toolName, callTimestamp: ts });
+        unmatchedToolCallCount++;
+        if (seen.has(id)) duplicateToolCallIdCount++;
+        seen.add(id);
+        const call = {
+          entry,
+          toolName: toolCallName(block),
+          timestamp: resolveTimestamp(entry, message),
+        };
+        pending.set(id, pending.has(id) ? null : call);
       }
       continue;
     }
-
-    if (role === "toolResult") {
-      // Accept both "toolCallId" (Pi session format) and fallback
-      const toolCallId = typeof message["toolCallId"] === "string" ? message["toolCallId"] : null;
-      if (!toolCallId) continue;
-
-      const ts = resolveTimestamp(parsed, message);
-      if (!ts) continue;
-
-      const isError = Boolean(message["isError"]);
-
-      pendingResults.set(toolCallId, { resultTimestamp: ts, isError });
-    }
-  }
-
-  // Pair calls with results
-  const toolPairs: ToolPair[] = [];
-  let unmatchedToolCallCount = 0;
-  let unmatchedToolResultCount = 0;
-
-  for (const [toolCallId, call] of pendingCalls) {
-    const result = pendingResults.get(toolCallId);
-    if (result) {
-      // Validate timestamps before computing latency.
-      const callMs = new Date(call.callTimestamp).getTime();
-      const resultMs = new Date(result.resultTimestamp).getTime();
-      if (!isFinite(callMs) || !isFinite(resultMs)) {
-        invalidTimestampPairCount++;
-        continue;
-      }
-      const latencyMs = resultMs - callMs;
-      if (latencyMs < 0) {
-        // Negative latency is physically impossible; count as invalid.
-        invalidTimestampPairCount++;
-        continue;
-      }
-      toolPairs.push({
-        toolCallId,
-        toolName: call.toolName,
-        callTimestamp: call.callTimestamp,
-        resultTimestamp: result.resultTimestamp,
-        observedLatencyMs: latencyMs,
-        isError: result.isError,
-      });
-    } else {
-      unmatchedToolCallCount++;
-    }
-  }
-
-  for (const toolCallId of pendingResults.keys()) {
-    if (!pendingCalls.has(toolCallId)) {
+    const id = message.toolCallId;
+    if (message.role !== "toolResult" || typeof id !== "string" || !id) continue;
+    const call = pending.get(id);
+    if (!call) {
       unmatchedToolResultCount++;
+      continue;
     }
+    pending.delete(id);
+    unmatchedToolCallCount--;
+    const toolName = call.toolName ?? resultName(message);
+    owners.set(entry, { entry: call.entry, toolName });
+    const callTimestamp = call.timestamp;
+    const resultTimestamp = resolveTimestamp(entry, message);
+    if (!callTimestamp || !resultTimestamp) {
+      invalidTimestampPairCount++;
+      continue;
+    }
+    const observedLatencyMs = Date.parse(resultTimestamp) - Date.parse(callTimestamp);
+    if (!Number.isFinite(observedLatencyMs) || observedLatencyMs < 0) {
+      invalidTimestampPairCount++;
+      continue;
+    }
+    toolPairs.push({
+      toolCallId: id,
+      toolName,
+      callTimestamp,
+      resultTimestamp,
+      observedLatencyMs,
+      isError: Boolean(message.isError),
+    });
   }
 
   return {
     toolPairs,
+    owners,
     unmatchedToolCallCount,
     unmatchedToolResultCount,
     observedToolCallCount,
@@ -249,4 +209,8 @@ export function toolCallName(item: unknown): string | undefined {
     : typeof item.name === "string"
       ? item.name
       : undefined;
+}
+
+export function resultName(message: { toolName?: unknown }): string {
+  return typeof message.toolName === "string" ? message.toolName : "unknown";
 }

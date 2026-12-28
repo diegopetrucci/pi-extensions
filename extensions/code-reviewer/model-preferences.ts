@@ -112,6 +112,52 @@ const AZURE_MODEL_PREFERENCES = [
   "gpt-5.4-mini",
 ];
 
+const MINIMAX_PREFERENCES = [
+  "MiniMax-M4",
+  "MiniMax-M3",
+  "MiniMax-M2.7-highspeed",
+  "MiniMax-M2.7",
+] as const;
+
+const QWEN_TOKEN_PLAN_PREFERENCES = [
+  "qwen4-max",
+  "qwen3.8-max",
+  "qwen3.7-max",
+  "qwen3.7-plus",
+  "qwen3.6-plus",
+  "deepseek-v4-pro",
+  { idSuffix: "glm-5.4" },
+  { idSuffix: "glm-5.3" },
+  "glm-5.2",
+  { idSuffix: "kimi-k3.1-pro" },
+  { idSuffix: "kimi-k2.7-code" },
+  "deepseek-v4.1-flash",
+] as const;
+
+const QWEN_TOKEN_PLAN_INDIVIDUAL_PREFERENCES = [
+  "qwen4-max",
+  "qwen3.8-max",
+  "qwen3.7-max",
+  "qwen3.7-plus",
+  "qwen3.6-flash",
+  "deepseek-v4-pro",
+  { idSuffix: "glm-5.3" },
+  "glm-5.2",
+  "deepseek-v4.1-flash",
+  "deepseek-v4-flash-0731",
+] as const;
+
+const XIAOMI_TOKEN_PLAN_PREFERENCES = ["mimo-v2.6-pro", "mimo-v2.6-flash"] as const;
+
+const MOONSHOTAI_PREFERENCES = [
+  { idSuffix: "kimi-k3.1-pro" },
+  "kimi-k3.1-pro-highspeed",
+  "kimi-k3",
+  { idSuffix: "kimi-k2.7-code" },
+  "kimi-k2.7-code-highspeed",
+  "kimi-k2.6",
+] as const;
+
 export const PROVIDER_MODEL_PREFERENCES: ProviderPreferences = {
   "amazon-bedrock": [
     { idSuffix: "global.anthropic.claude-opus-5-6" },
@@ -319,8 +365,8 @@ export const PROVIDER_MODEL_PREFERENCES: ProviderPreferences = {
     "kimi-for-coding-highspeed",
   ],
   meta: [{ idSuffix: "muse-spark-1.3" }, { idSuffix: "muse-spark-1.2" }, "muse-spark-1.1"],
-  minimax: ["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
-  "minimax-cn": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7-highspeed", "MiniMax-M2.7"],
+  minimax: MINIMAX_PREFERENCES,
+  "minimax-cn": MINIMAX_PREFERENCES,
   mistral: [
     { idSuffix: "mistral-large-4" },
     "mistral-medium-2604",
@@ -497,58 +543,10 @@ export const PROVIDER_MODEL_PREFERENCES: ProviderPreferences = {
     "z-ai/glm-5.2",
     "z-ai/glm-5.1",
   ],
-  "qwen-token-plan": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-plus",
-    "deepseek-v4-pro",
-    { idSuffix: "glm-5.4" },
-    { idSuffix: "glm-5.3" },
-    "glm-5.2",
-    { idSuffix: "kimi-k3.1-pro" },
-    { idSuffix: "kimi-k2.7-code" },
-    "deepseek-v4.1-flash",
-  ],
-  "qwen-token-plan-cn": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-plus",
-    "deepseek-v4-pro",
-    { idSuffix: "glm-5.4" },
-    { idSuffix: "glm-5.3" },
-    "glm-5.2",
-    { idSuffix: "kimi-k3.1-pro" },
-    { idSuffix: "kimi-k2.7-code" },
-    "deepseek-v4.1-flash",
-  ],
-  "qwen-token-plan-individual": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-flash",
-    "deepseek-v4-pro",
-    { idSuffix: "glm-5.3" },
-    "glm-5.2",
-    "deepseek-v4.1-flash",
-    "deepseek-v4-flash-0731",
-  ],
-  "qwen-token-plan-individual-cn": [
-    "qwen4-max",
-    "qwen3.8-max",
-    "qwen3.7-max",
-    "qwen3.7-plus",
-    "qwen3.6-flash",
-    "deepseek-v4-pro",
-    { idSuffix: "glm-5.3" },
-    "glm-5.2",
-    "deepseek-v4.1-flash",
-    "deepseek-v4-flash-0731",
-  ],
+  "qwen-token-plan": QWEN_TOKEN_PLAN_PREFERENCES,
+  "qwen-token-plan-cn": QWEN_TOKEN_PLAN_PREFERENCES,
+  "qwen-token-plan-individual": QWEN_TOKEN_PLAN_INDIVIDUAL_PREFERENCES,
+  "qwen-token-plan-individual-cn": QWEN_TOKEN_PLAN_INDIVIDUAL_PREFERENCES,
   radius: [
     { idSuffix: "gpt-6.3-astra" },
     { idSuffix: "gpt-6.2-astra" },
@@ -661,26 +659,12 @@ export const PROVIDER_MODEL_PREFERENCES: ProviderPreferences = {
   ],
   xai: [{ idSuffix: "grok-4.7" }, "grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3"],
   xiaomi: ["mimo-v2.6-pro-ultraspeed", "mimo-v2.6-pro", "mimo-v2.6-flash"],
-  "xiaomi-token-plan-ams": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
-  "xiaomi-token-plan-cn": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
-  "xiaomi-token-plan-sgp": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
+  "xiaomi-token-plan-ams": XIAOMI_TOKEN_PLAN_PREFERENCES,
+  "xiaomi-token-plan-cn": XIAOMI_TOKEN_PLAN_PREFERENCES,
+  "xiaomi-token-plan-sgp": XIAOMI_TOKEN_PLAN_PREFERENCES,
   nvidia: ["nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"],
   zai: [{ idSuffix: "glm-5.4" }, { idSuffix: "glm-5.3" }],
   "zai-coding-cn": [{ idSuffix: "glm-5.4" }, { idSuffix: "glm-5.3" }, "glm-5.3-flash"],
-  moonshotai: [
-    { idSuffix: "kimi-k3.1-pro" },
-    "kimi-k3.1-pro-highspeed",
-    "kimi-k3",
-    { idSuffix: "kimi-k2.7-code" },
-    "kimi-k2.7-code-highspeed",
-    "kimi-k2.6",
-  ],
-  "moonshotai-cn": [
-    { idSuffix: "kimi-k3.1-pro" },
-    "kimi-k3.1-pro-highspeed",
-    "kimi-k3",
-    { idSuffix: "kimi-k2.7-code" },
-    "kimi-k2.7-code-highspeed",
-    "kimi-k2.6",
-  ],
+  moonshotai: MOONSHOTAI_PREFERENCES,
+  "moonshotai-cn": MOONSHOTAI_PREFERENCES,
 };
