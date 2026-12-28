@@ -5,7 +5,7 @@ import { getMcpToolKind } from "./mcp-tools.ts";
 import { estimateCharacterTokens } from "./token-estimate.ts";
 import { branchIds } from "./session-branch.ts";
 
-// Cache-miss detection ported from pi-coding-agent@0.80.6 core/cache-stats.
+// Cache-miss detection ported from pi-coding-agent@1.12.0 core/cache-stats.
 const NOISE_FLOOR_TOKENS = 1024;
 // The upstream provider prompt-cache TTL is ~5 minutes; large idle gaps between turns tend
 // to cause cache misses because entries expire. Detection reports idleMs but does not gate on the TTL.
@@ -643,13 +643,13 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
 
   function requestSnapshot(message: CacheMissMessage, timestamp: string, usage: UsageTotals) {
     const provider = typeof message.provider === "string" ? message.provider : "";
-    // Cache continuity and the pricing catalog use the requested route.
+    // Pricing uses the requested route. Cache identity follows the serving model.
     const requestedModel = typeof message.model === "string" ? message.model : "";
     const ms = Date.parse(timestamp);
     return {
       provider,
       model: requestedModel,
-      modelKey: JSON.stringify([provider, requestedModel]),
+      modelKey: JSON.stringify([provider, assistantModelId(message) ?? requestedModel]),
       timestamp: Number.isFinite(ms) ? ms : 0,
       promptTokens: usage.inputTokens + cacheTokenCount(usage),
     };
@@ -665,7 +665,7 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
       state.previous = undefined;
     },
     record(message, timestamp, usage) {
-      // Cache-miss detection is ported from pi-coding-agent@0.80.6 core/cache-stats.
+      // Cache-miss detection is ported from pi-coding-agent@1.12.0 core/cache-stats.
       // Raw per-message cost breakdown is read directly here; normalizeUsage collapses
       // cost to a single total and is NOT sufficient for the per-component rate math.
       const rawMsgUsage = isRecord(message.usage) ? message.usage : undefined;

@@ -1312,7 +1312,7 @@ test("native MCP names identify direct calls in logs without source metadata", a
     assert.equal(getMcpToolKind(other), undefined);
 });
 
-test("routed replies use the served model for spend and the requested route for cache continuity", () => {
+test("routed replies use the served model for spend and cache continuity", () => {
   const a = assistantEntry("a", null, "2026-07-01T11:00:00Z", {
     model: "router",
     usage: usageRaw({ input: 4000, cacheRead: 3000 }),
@@ -1322,9 +1322,13 @@ test("routed replies use the served model for spend and the requested route for 
     usage: usageRaw({ input: 7000, costInput: 0.021 }),
   });
   a.message.responseModel = "served-a";
+  b.message.responseModel = "served-a";
+  b.message.model = "another-route";
+  assert.equal(analyzeSessionEntries([a, b]).cacheMisses.worst[0].modelChanged, false);
+  b.message.model = "router";
   b.message.responseModel = "served-b";
   const analysis = analyzeSessionEntries([a, b]);
-  assert.equal(analysis.cacheMisses.worst[0].modelChanged, false);
+  assert.equal(analysis.cacheMisses.worst[0].modelChanged, true);
   assert.deepEqual(
     analysis.primaryAssistant.timeline.map((turn) => turn.modelId),
     ["served-a", "served-b"],
