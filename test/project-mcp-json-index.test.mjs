@@ -123,7 +123,7 @@ async function fireSessionStart(handlers, ctx) {
   await handler({ type: "session_start", reason: "startup" }, ctx);
 }
 
-async function startWithServers(t, mcpServers) {
+async function startWithServers(t, mcpServers, { hasUI = true } = {}) {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
   createPiResources(projectDir);
@@ -131,7 +131,7 @@ async function startWithServers(t, mcpServers) {
 
   const { pi, handlers, registered } = makePi();
   extension(pi);
-  const { ctx, notifications } = makeCtx({ cwd: projectDir });
+  const { ctx, notifications } = makeCtx({ cwd: projectDir, hasUI });
   await fireSessionStart(handlers, ctx);
   return { registered, notifications };
 }
@@ -523,6 +523,19 @@ test("parse warning + no UI: does not notify", async (t) => {
   assert.equal(notifications.length, 0, "parse warnings must not notify without UI");
 });
 
+test("headless startup skips an invalid server and registers its valid peer silently", async (t) => {
+  const { registered, notifications } = await startWithServers(
+    t,
+    { invalid: { command: "" }, valid: { command: "node" } },
+    { hasUI: false },
+  );
+  assert.deepEqual(
+    registered.map((server) => server.name),
+    ["valid"],
+  );
+  assert.deepEqual(notifications, []);
+});
+
 test("registration failure + no UI: does not notify", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
@@ -530,16 +543,17 @@ test("registration failure + no UI: does not notify", async (t) => {
   writeFileSync(path.join(projectDir, ".mcp.json"), STDIO_MCP_JSON);
   createPiResources(projectDir);
 
-  const { pi, handlers, registered } = makePi();
-  pi.registerMcpServer = () => {
+  const { pi, handlers } = makePi();
+  pi.registerMcpServer = t.mock.fn(() => {
     throw new Error("internal-pi-error-detail-xyz");
-  };
+  });
   extension(pi);
 
   const { ctx, notifications } = makeCtx({ cwd: projectDir, hasUI: false });
   await fireSessionStart(handlers, ctx);
 
-  assert.equal(registered.length, 0);
+  assert.equal(pi.registerMcpServer.mock.callCount(), 1);
+  assert.equal(pi.registerMcpServer.mock.calls[0].arguments[0], "myserver");
   assert.equal(notifications.length, 0, "registration failures must not notify without UI");
 });
 
