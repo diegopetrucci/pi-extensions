@@ -125,7 +125,7 @@ export async function runPiChild({
       }
 
       if (event.type === "message_end" && event.message?.role === "assistant") {
-        finalOutput = extractTextFromContent(event.message.content) || currentText;
+        finalOutput = extractTextFromContent(event.message.content);
         currentText = "";
 
         const stopReason = event.message.stopReason;

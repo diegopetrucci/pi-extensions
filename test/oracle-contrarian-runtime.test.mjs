@@ -609,7 +609,7 @@ for (const role of ["oracle", "contrarian"]) {
     assert.ok(!statuses.some((status) => status?.includes("2 active")));
   });
 
-  test(`${role} recovers streamed text from a completed answer after a tool call`, async () => {
+  test(`${role} discards streamed previews when the final answer is empty`, async () => {
     const updates = [];
     const result = await runAssistantTurns(
       role,
@@ -625,8 +625,8 @@ for (const role of ["oracle", "contrarian"]) {
       { onUpdate: (update) => updates.push(update.content[0].text) },
     );
 
-    assert.equal(result.ok, true);
-    assert.equal(result.output, "public final");
+    assert.equal(result.ok, false);
+    assert.match(result.error, /without returning any text/);
     assert.ok(updates.includes("public final"));
     assert.ok(updates.every((text) => !text.includes("private reasoning")));
   });
