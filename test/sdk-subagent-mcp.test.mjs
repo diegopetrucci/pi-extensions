@@ -318,20 +318,28 @@ async function makeTrustFixture(root) {
   return { agentDir, projectDir, globalPidFile, projectPidFile };
 }
 
-test("trust integration: host untrusted → global server connects, project server NOT spawned", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "sdk-mcp-trust-untrusted-"));
+async function checkUntrustedSession(t, isProjectTrusted) {
+  const kind = isProjectTrusted ? "untrusted" : "oldhost";
+  const root = await mkdtemp(path.join(os.tmpdir(), `sdk-mcp-trust-${kind}-`));
   t.after(() => rm(root, { recursive: true, force: true }));
 
   const { agentDir, projectDir, globalPidFile, projectPidFile } = await makeTrustFixture(root);
   setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
 
   const mod = await loadExtension("extensions/code-reviewer/index.ts");
-  const { SUBAGENT_MCP_TOOLS, createCodeReviewerRuntimeGuardExtension } = mod.__test__;
+  const {
+    SUBAGENT_MCP_TOOLS,
+    createCodeReviewerRuntimeGuardExtension,
+    resolveSubagentProjectTrusted,
+  } = mod.__test__;
+  const ctx = isProjectTrusted ? { cwd: projectDir, isProjectTrusted } : { cwd: projectDir };
+  const projectTrusted = resolveSubagentProjectTrusted(ctx, projectDir);
+  assert.equal(projectTrusted, false, `${kind} must produce projectTrusted=false`);
 
   const { session, dispose } = await makeSession(t, mod, {
     cwd: projectDir,
     agentDir,
-    projectTrusted: false, // host is NOT trusted
+    projectTrusted,
     guardFactory: createCodeReviewerRuntimeGuardExtension({ cwd: projectDir, maxTurns: 5 }),
     tools: ["read", ...SUBAGENT_MCP_TOOLS],
   });
@@ -344,7 +352,7 @@ test("trust integration: host untrusted → global server connects, project serv
 
   // Project server must NOT be spawned.
   // Wait briefly to allow any spurious spawn (it should not happen).
-  await new Promise((r) => setTimeout(r, 200));
+  await new Promise((r) => setTimeout(r, 300));
   assert.equal(
     existsSync(projectPidFile),
     false,
@@ -365,7 +373,10 @@ test("trust integration: host untrusted → global server connects, project serv
     const killed = await waitUntil(() => !isAlive(globalPid), { timeoutMs: 4000 });
     assert.ok(killed, "global mcp server must exit after session shutdown");
   }
-});
+}
+
+test("trust integration: host untrusted → global server connects, project server NOT spawned", (t) =>
+  checkUntrustedSession(t, () => false));
 
 test("trust integration: host trusted + same cwd → project server connects", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "sdk-mcp-trust-trusted-same-"));
@@ -447,40 +458,8 @@ test("trust integration: host trusted + different cwd → project server NOT spa
   await dispose();
 });
 
-test("trust integration: older-host stub (no isProjectTrusted) → project server NOT spawned", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "sdk-mcp-trust-oldhost-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-
-  const { agentDir, projectDir, projectPidFile } = await makeTrustFixture(root);
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
-
-  const mod = await loadExtension("extensions/code-reviewer/index.ts");
-  const { resolveSubagentProjectTrusted } = mod.__test__;
-
-  // Simulate what the extension does on an older host: ctx has no isProjectTrusted.
-  const stubCtx = { cwd: projectDir }; // no isProjectTrusted method
-  const projectTrusted = resolveSubagentProjectTrusted(stubCtx, projectDir);
-  assert.equal(projectTrusted, false, "older host stub must produce projectTrusted=false");
-
-  // Build session with projectTrusted=false (fail-closed result)
-  const { SUBAGENT_MCP_TOOLS, createCodeReviewerRuntimeGuardExtension } = mod.__test__;
-  const { session, dispose } = await makeSession(t, mod, {
-    cwd: projectDir,
-    agentDir,
-    projectTrusted: false,
-    guardFactory: createCodeReviewerRuntimeGuardExtension({ cwd: projectDir, maxTurns: 5 }),
-    tools: ["read", ...SUBAGENT_MCP_TOOLS],
-  });
-
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(
-    existsSync(projectPidFile),
-    false,
-    "project mcp server must NOT be spawned on older-host (fail-closed)",
-  );
-
-  await dispose();
-});
+test("trust integration: older-host stub (no isProjectTrusted) → project server NOT spawned", (t) =>
+  checkUntrustedSession(t));
 
 // ============================================================================
 // C. direct-exposure per extension — tool active, dangerous absent, server exits

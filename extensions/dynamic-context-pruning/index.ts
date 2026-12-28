@@ -1895,65 +1895,59 @@ export const supersededFileOpsStrategy: PruneStrategy = {
 
       for (let i = group.length - 1; i >= 0; i--) {
         const occurrence = group[i];
-        // Never supersede the newest operation for this path (rule: "never
-        // supersede the newest op for a path") — but still fold it into the
-        // tracking state below so earlier occurrences can see it as "later".
-        if (i !== group.length - 1) {
-          if (occurrence.kind === "read") {
-            // Rule 3 takes priority: any later successful write/edit makes
-            // this read stale outright, regardless of read-vs-read coverage.
-            if (nearestLaterSuccessfulWrite) {
-              if (occurrence.resultTextLength > 0) {
-                proposals.push({
-                  strategyId: SUPERSEDED_FILE_OPS_STRATEGY_ID,
-                  toolCallId: occurrence.toolCallId,
-                  kind: "tool_result_content",
-                  reason: `${occurrence.normalizedPath} has since been modified (see ${nearestLaterSuccessfulWrite.kind} call ${nearestLaterSuccessfulWrite.toolCallId})`,
-                  placeholder: buildFileChangedPlaceholder(
-                    occurrence.normalizedPath,
-                    nearestLaterSuccessfulWrite.kind,
-                    nearestLaterSuccessfulWrite.toolCallId,
-                  ),
-                });
-              }
-            } else if (occurrence.range !== undefined) {
-              // Rules 1+2: superseded by a later read whose range covers this one's.
-              const occurrenceRange = occurrence.range;
-              const laterCoveringRead = nearestCoveringReads.find(
-                (candidate) =>
-                  candidate.range !== undefined &&
-                  readRangeCovers(candidate.range, occurrenceRange),
-              );
-              if (laterCoveringRead && occurrence.resultTextLength > 0) {
-                proposals.push({
-                  strategyId: SUPERSEDED_FILE_OPS_STRATEGY_ID,
-                  toolCallId: occurrence.toolCallId,
-                  kind: "tool_result_content",
-                  reason: `superseded by newer read of ${occurrence.normalizedPath} (call ${laterCoveringRead.toolCallId})`,
-                  placeholder: buildSupersededReadPlaceholder(
-                    occurrence.normalizedPath,
-                    laterCoveringRead.toolCallId,
-                  ),
-                });
-              }
-            }
-          } else if (nearestLaterSuccessfulWrite) {
-            // occurrence.kind is "write" or "edit": rule 4 — superseded only by a
-            // LATER *successful* write/edit (an errored later write/edit never
-            // supersedes; reads never supersede writes/edits).
+        if (occurrence.kind === "read") {
+          // Rule 3 takes priority: any later successful write/edit makes
+          // this read stale outright, regardless of read-vs-read coverage.
+          if (nearestLaterSuccessfulWrite) {
             if (occurrence.resultTextLength > 0) {
               proposals.push({
                 strategyId: SUPERSEDED_FILE_OPS_STRATEGY_ID,
                 toolCallId: occurrence.toolCallId,
                 kind: "tool_result_content",
-                reason: `superseded by newer ${nearestLaterSuccessfulWrite.kind} of ${occurrence.normalizedPath} (call ${nearestLaterSuccessfulWrite.toolCallId})`,
-                placeholder: buildSupersededWritePlaceholder(
+                reason: `${occurrence.normalizedPath} has since been modified (see ${nearestLaterSuccessfulWrite.kind} call ${nearestLaterSuccessfulWrite.toolCallId})`,
+                placeholder: buildFileChangedPlaceholder(
                   occurrence.normalizedPath,
                   nearestLaterSuccessfulWrite.kind,
                   nearestLaterSuccessfulWrite.toolCallId,
                 ),
               });
             }
+          } else if (occurrence.range !== undefined) {
+            // Rules 1+2: superseded by a later read whose range covers this one's.
+            const occurrenceRange = occurrence.range;
+            const laterCoveringRead = nearestCoveringReads.find(
+              (candidate) =>
+                candidate.range !== undefined && readRangeCovers(candidate.range, occurrenceRange),
+            );
+            if (laterCoveringRead && occurrence.resultTextLength > 0) {
+              proposals.push({
+                strategyId: SUPERSEDED_FILE_OPS_STRATEGY_ID,
+                toolCallId: occurrence.toolCallId,
+                kind: "tool_result_content",
+                reason: `superseded by newer read of ${occurrence.normalizedPath} (call ${laterCoveringRead.toolCallId})`,
+                placeholder: buildSupersededReadPlaceholder(
+                  occurrence.normalizedPath,
+                  laterCoveringRead.toolCallId,
+                ),
+              });
+            }
+          }
+        } else if (nearestLaterSuccessfulWrite) {
+          // occurrence.kind is "write" or "edit": rule 4 — superseded only by a
+          // LATER *successful* write/edit (an errored later write/edit never
+          // supersedes; reads never supersede writes/edits).
+          if (occurrence.resultTextLength > 0) {
+            proposals.push({
+              strategyId: SUPERSEDED_FILE_OPS_STRATEGY_ID,
+              toolCallId: occurrence.toolCallId,
+              kind: "tool_result_content",
+              reason: `superseded by newer ${nearestLaterSuccessfulWrite.kind} of ${occurrence.normalizedPath} (call ${nearestLaterSuccessfulWrite.toolCallId})`,
+              placeholder: buildSupersededWritePlaceholder(
+                occurrence.normalizedPath,
+                nearestLaterSuccessfulWrite.kind,
+                nearestLaterSuccessfulWrite.toolCallId,
+              ),
+            });
           }
         }
 
