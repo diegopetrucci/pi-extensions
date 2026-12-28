@@ -230,7 +230,6 @@ test("quiet-tools fallback: status remains read-only without rendering support",
   quietToolsExtension(harness.pi);
 
   const command = getQuietToolsCommand(harness);
-  assert.ok(command, "command is registered even on fallback host");
   assert.deepEqual(command.getArgumentCompletions(""), [{ value: "status", label: "status" }]);
 
   const { ctx, notifications } = createCommandContext();
