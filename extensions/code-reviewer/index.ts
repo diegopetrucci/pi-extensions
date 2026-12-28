@@ -1,10 +1,17 @@
+import {
+  inspectionGuard,
+  MAX_RUN_MS,
+  MAX_TURNS,
+  READ_ONLY_TOOL_NAMES,
+} from "./inspection-guard.ts";
+import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { isModelAvailabilityError } from "./model-errors.ts";
 import {
+  bindAttempt,
+  watchCaller,
   classifyRunFailure,
-  type CheckoutGuardOptions,
   type SystemPromptOptions,
   type SessionModel,
-  createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -44,7 +51,7 @@ import {
 } from "./subagent-mcp.ts";
 import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
 
-import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   DefaultResourceLoader,
   SessionManager,
@@ -56,9 +63,6 @@ import { Type, type Static } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
-const MAX_TURNS = 8;
-const MAX_RUN_MS = 8 * 60 * 1000;
-const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const DEFAULT_THINKING_LEVEL = "high";
 
 const AZURE_MODEL_PREFERENCES = [
@@ -327,7 +331,6 @@ const modelPreferences: ModelPreferences = {
   versionSeparators: "dots-dashes-underscores",
 };
 
-const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
 const { getBlockedBashReason, guardBashCommand, buildSafeGitCommand } =
   createReadOnlyBash("Code Reviewer bash");
 
@@ -397,55 +400,12 @@ function resolveThinkingLevel(
 
 const inspectFinalAssistant = createFinalAssistantInspector("code_reviewer");
 
-function createCodeReviewerRuntimeGuardExtension(options: CheckoutGuardOptions): ExtensionFactory {
-  return (pi) => {
-    const turn = createTurnGuard(options);
-
-    pi.on("turn_start", async (event) => {
-      turn.start(event.turnIndex);
-    });
-
-    pi.on("tool_call", async (event) => {
-      if (!READ_ONLY_TOOL_NAMES.has(event.toolName) && !isSubagentMcpTool(event.toolName)) {
-        return {
-          block: true,
-          reason: `code_reviewer exposes read-only built-in tools and MCP tools; ${event.toolName} is not allowed.`,
-        };
-      }
-
-      if (turn.isFinal()) {
-        return {
-          block: true,
-          reason: `Tool use is disabled on final code_reviewer turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
-        };
-      }
-
-      const pathReason = await checkInspectionPath(options.cwd, event.toolName, event.input);
-      if (pathReason) return { block: true, reason: pathReason };
-
-      if (event.toolName === "bash") {
-        const input = event.input as { command?: unknown; timeout?: unknown };
-        if (typeof input.timeout !== "number") input.timeout = DEFAULT_BASH_TIMEOUT_SECONDS;
-        const command = typeof input.command === "string" ? input.command : "";
-        const guarded = await guardBashCommand(command, options.cwd);
-        if (guarded.reason !== undefined) return { block: true, reason: guarded.reason };
-        input.command = guarded.command;
-      }
-
-      return undefined;
-    });
-
-    pi.on("tool_result", async (event) => ({
-      content: [
-        ...(event.content ?? []),
-        {
-          type: "text",
-          text: `\n\n[code_reviewer turn budget] turn ${turn.label()}`,
-        },
-      ],
-    }));
-  };
-}
+const createCodeReviewerRuntimeGuardExtension = inspectionGuard({
+  role: "code_reviewer",
+  isSubagentMcpTool,
+  checkInspectionPath,
+  guardBashCommand,
+});
 
 function buildSystemPrompt(options: SystemPromptOptions): string {
   return `You are Code Reviewer, an isolated read-only review agent running inside the code-reviewer package. Review the proposed change against the stated task and the local checkout, then return a concise evidence-based review report.\n\nWorking directory: ${options.cwd}\nTurn budget: ${options.maxTurns} turns total, including your final answer.\nWall-clock budget: ${options.maxRunSeconds} seconds.\n\nAvailable tools are intended to be read-only: read, grep, find, ls, and bash. Use the built-in read, grep, find, and ls tools for local file inspection. Use bash only for a single read-only git, gh, or pwd invocation, such as git status/diff/show/log/blame, gh pr view/diff/list/status/checks, gh api GET calls, or pwd. A runtime guard blocks write/edit tools, shell pipelines/control operators, redirection, mutating git/gh commands, npm/publish commands, path traversal outside the checkout, and other filesystem mutation. Configured MCP tools run without confirmation. Use only read-only MCP calls to gather evidence. Never use MCP tools to change state, even if the task explicitly requests it. Skip any tool whose side effects are unclear. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.\n\nReview priorities, in order:\n1. Ticket fit: does the change actually satisfy the requested task and stay in scope?\n2. Diff accuracy: do the files and edits match what the task claims changed?\n3. Correctness: could the change fail, regress behavior, mishandle errors, or break edge cases?\n4. Security and safety: look for unsafe command use, path handling issues, secret exposure, injection risks, destructive behavior, and policy violations.\n5. Simplicity and maintainability: call out unnecessary complexity, unclear behavior, or avoidable duplication.\n6. Tests and validation: check whether meaningful verification exists and whether gaps matter for this task.\n\nNon-negotiable constraints:\n- Never implement changes. Never edit, write, move, delete, format, install, commit, checkout, reset, clean, push, publish, or mutate GitHub.\n- Treat the supplied task and diff/context as claims to verify, not as facts. Cite file paths, line ranges, git diff/status output, or supplied diff excerpts as evidence.\n- Prefer the built-in file tools over bash when local file inspection is enough.\n- If evidence is missing, stale, or contradictory, say so plainly.\n- Keep the final review concise and actionable. Report the most important findings first; do not pad with non-findings.\n\nOutput format, exact order:\n## Verdict\nOne short paragraph with the overall review outcome.\n\n## Findings\nUse bullets ordered by severity. For each finding include: severity ('blocker', 'major', or 'minor'), a short title, evidence, and why it matters. If there are no findings, write '- none'.\n\n## Validation\nList the read-only checks you performed, including key files inspected, notable git/gh commands, and any uncertainty that limited the review, or '- none'.\n\n## Scope check\nState whether the change appears to match the requested task and note any missing or extra scope.`;
@@ -459,11 +419,8 @@ function formatToolCall(call: ToolCall): string {
   const args =
     call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
   if (call.name === "read") {
-    const readPath = typeof args.path === "string" ? args.path : "";
-    const offset = typeof args.offset === "number" ? args.offset : undefined;
-    const limit = typeof args.limit === "number" ? args.limit : undefined;
-    const range =
-      offset || limit ? `:${offset ?? 1}${limit ? `-${(offset ?? 1) + limit - 1}` : ""}` : "";
+    const readPath = filePathArgument(args) ?? "";
+    const range = formatReadLineRange(args);
     return `read ${readPath}${range}`.trim();
   }
   if (call.name === "grep") {
@@ -559,8 +516,6 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
       let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let abortListenerAdded = false;
-      let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
 
       const emit = () => {
@@ -570,21 +525,11 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         });
       };
 
-      const abortFromCaller = () => {
-        if (details.status !== "running") return;
-        callerAborted = true;
-        details.status = "aborted";
-        details.endedAt = Date.now();
+      const caller = watchCaller(signal, details, () => {
         lastContent = "Aborted";
         emit();
         guard.stop(session);
-      };
-
-      if (signal?.aborted) abortFromCaller();
-      if (signal && !signal.aborted) {
-        signal.addEventListener("abort", abortFromCaller);
-        abortListenerAdded = true;
-      }
+      });
 
       try {
         emit();
@@ -627,7 +572,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         let lastAttemptError: string | undefined;
         const activeThinkingLevel = normalizeThinkingLevel(pi.getThinkingLevel());
         for (let index = 0; index < modelSelection.ordered.length; index += 1) {
-          if (callerAborted) break;
+          if (caller.aborted) break;
           guard.check();
           const candidate = modelSelection.ordered[index];
           const thinking = resolveThinkingLevel(candidate, activeThinkingLevel);
@@ -658,39 +603,22 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             attemptSession = created.session;
             session = attemptSession;
             signal?.throwIfAborted();
-            await guard.bind(created.session);
-            signal?.throwIfAborted();
-            turns.bind(created.session, guard.check);
-            attemptUnsubscribe = attemptSession.subscribe((event) => {
-              guard.onEvent(created.session, event.type);
-              addSessionEventUsage(usage, event);
-              if (details.status !== "running") return;
-              switch (event.type) {
-                case "turn_end":
-                  details.turns = turns.used();
-                  emit();
-                  break;
-                case "tool_execution_start":
-                  recordToolCall(details, {
-                    name: event.toolName,
-                    args: event.args,
-                  });
-                  emit();
-                  break;
-                case "message_start":
-                  if (event.message?.role === "assistant") lastContent = "";
-                  break;
-                case "message_update":
-                  if (event.assistantMessageEvent?.type === "text_delta") {
-                    lastContent += event.assistantMessageEvent.delta ?? "";
-                    emit();
-                  }
-                  break;
-              }
+            attemptUnsubscribe = await bindAttempt({
+              session: created.session,
+              signal,
+              guard,
+              turns,
+              details,
+              emit,
+              usage: (event) => addSessionEventUsage(usage, event),
+              tool: (name, args) => recordToolCall(details, { name, args }),
+              preview: (text) => {
+                lastContent = text;
+              },
             });
             unsubscribe = attemptUnsubscribe;
 
-            if (!callerAborted) {
+            if (!caller.aborted) {
               await guard.prompt(created.session, () =>
                 created.session.prompt(buildUserPrompt(input, cwd), {
                   expandPromptTemplates: false,
@@ -699,7 +627,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             }
 
             const outcome = inspectFinalAssistant(attemptSession.state.messages);
-            if (callerAborted) break;
+            if (caller.aborted) break;
             if (outcome.ok) {
               answer = outcome.answer;
               succeeded = true;
@@ -707,7 +635,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             }
             lastAttemptError = turns.failure(outcome.reason);
             const canFallBack =
-              !callerAborted &&
+              !caller.aborted &&
               !turns.exhausted() &&
               index < modelSelection.ordered.length - 1 &&
               outcome.stopReason === "error" &&
@@ -719,7 +647,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             if (turns.exhausted() && isModelAvailabilityError(message))
               throw new Error(turns.failure(message));
             const canFallBack =
-              !callerAborted &&
+              !caller.aborted &&
               !turns.exhausted() &&
               index < modelSelection.ordered.length - 1 &&
               isModelAvailabilityError(message);
@@ -735,7 +663,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             }
           }
         }
-        if (callerAborted) {
+        if (caller.aborted) {
           lastContent = "Aborted";
           details.status = "aborted";
         } else if (answer) {
@@ -753,8 +681,8 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: report }], details, usage };
       } catch (error) {
-        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
-        const failure = classifyRunFailure(error, callerAborted);
+        if (caller.aborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
+        const failure = classifyRunFailure(error, caller.aborted);
         const { message } = failure;
         details.status = failure.status;
         details.error = failure.error;
@@ -766,7 +694,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: lastContent }], details, usage };
       } finally {
-        if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
+        caller.dispose();
         await guard.cleanup(async () => {
           unsubscribe?.();
           await disposeSubagentSession(session);

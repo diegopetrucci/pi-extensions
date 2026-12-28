@@ -1,102 +1,14 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import path from "node:path";
 import { PassThrough } from "node:stream";
-import test, { after } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import ts from "typescript";
+import test from "node:test";
+import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
 
 const require = createRequire(import.meta.url);
-
-const testDir = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(testDir, "..");
-const moduleCache = new Map();
-const transpileRoot = await mkdtemp(path.join(repoRoot, ".tmp-footer-status-"));
-after(async () => {
-  await rm(transpileRoot, { recursive: true, force: true });
-});
-
-function resolveRelativeTsImport(fromFile, specifier) {
-  const basePath = path.resolve(path.dirname(fromFile), specifier);
-  const candidates = specifier.endsWith(".ts")
-    ? [basePath]
-    : [`${basePath}.ts`, path.join(basePath, "index.ts")];
-
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-
-  throw new Error(`Could not resolve local TypeScript import ${specifier} from ${fromFile}`);
-}
-
-function rewriteRelativeImportSpecifiers(outputText, specifiers) {
-  let rewritten = outputText;
-  for (const specifier of specifiers) {
-    const replacement = specifier.endsWith(".ts")
-      ? `${specifier.slice(0, -3)}.mjs`
-      : `${specifier}.mjs`;
-    rewritten = rewritten.replaceAll(`"${specifier}"`, `"${replacement}"`);
-    rewritten = rewritten.replaceAll(`'${specifier}'`, `'${replacement}'`);
-  }
-  return rewritten;
-}
-
-async function transpileTsModule(absolutePath, seen = new Set()) {
-  if (seen.has(absolutePath)) return;
-  seen.add(absolutePath);
-
-  const relativePath = path.relative(repoRoot, absolutePath);
-  const outputPath = path.join(transpileRoot, relativePath).replace(/\.ts$/, ".mjs");
-  const sourceText = await readFile(absolutePath, "utf8");
-  const relativeSpecifiers = [];
-
-  for (const importedFile of ts.preProcessFile(sourceText, true, true).importedFiles) {
-    const specifier = importedFile.fileName;
-    if (!specifier.startsWith("./") && !specifier.startsWith("../")) continue;
-    relativeSpecifiers.push(specifier);
-    await transpileTsModule(resolveRelativeTsImport(absolutePath, specifier), seen);
-  }
-
-  const transpiled = ts.transpileModule(sourceText, {
-    fileName: absolutePath,
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-    reportDiagnostics: true,
-  });
-
-  const diagnostics = transpiled.diagnostics ?? [];
-  assert.equal(
-    diagnostics.length,
-    0,
-    diagnostics
-      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))
-      .join("\n"),
-  );
-
-  await mkdir(path.dirname(outputPath), { recursive: true });
-  await writeFile(
-    outputPath,
-    rewriteRelativeImportSpecifiers(transpiled.outputText, relativeSpecifiers),
-  );
-}
-
-async function importTsModule(relativePath) {
-  const absolutePath = path.join(repoRoot, relativePath);
-  const cached = moduleCache.get(absolutePath);
-  if (cached) return cached;
-
-  await transpileTsModule(absolutePath);
-  const outputPath = path.join(transpileRoot, relativePath).replace(/\.ts$/, ".mjs");
-  const moduleUrl = pathToFileURL(outputPath).href;
-  const loaded = await import(moduleUrl);
-  moduleCache.set(absolutePath, loaded);
-  return loaded;
-}
 
 function createFakeClock() {
   const handles = [];
@@ -191,9 +103,9 @@ function createCommandUnavailableError(command) {
   return error;
 }
 
-const gitFooterModule = await importTsModule("extensions/git-footer/index.ts");
+const gitFooterModule = await extensionRuntimeLoader("git-footer")();
 const gitFooterTesting = gitFooterModule.__testing;
-const minimalFooterModule = await importTsModule("extensions/minimal-footer/index.ts");
+const minimalFooterModule = await extensionRuntimeLoader("minimal-footer")();
 const minimalFooterTesting = minimalFooterModule.__testing;
 
 const SAFE_GIT_STATUS_ARGS = [
@@ -457,6 +369,11 @@ test("footer status helpers handle formatting oddities without rendering junk", 
           behind: 4.7,
         }),
         "~1 ↓4",
+      );
+      assert.equal(testing.formatPullRequestFooterSegment({ number: "007" }), "PR #7");
+      assert.equal(
+        testing.formatPullRequestFooterSegment({ number: "9007199254740992" }),
+        undefined,
       );
       assert.equal(testing.formatPullRequestFooterSegment({ number: 4.2 }), undefined);
       assert.equal(
@@ -1456,14 +1373,16 @@ test("minimal-footer stays stopped after disposal without detaching a replacemen
   const calls = installSpawnSpy(t);
   const timers = installIntervalSpy(t);
   const agentDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = transpileRoot;
+  const workspace = await mkdtemp(join(tmpdir(), "footer-status-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  process.env.PI_CODING_AGENT_DIR = workspace;
   t.after(() => {
     if (agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = agentDir;
   });
   let footer;
   const ctx = {
-    cwd: transpileRoot,
+    cwd: workspace,
     sessionManager: {},
     mode: "interactive",
     hasUI: true,
@@ -1606,3 +1525,34 @@ test(
     await handlers.get("session_shutdown")({}, ctx);
   },
 );
+
+test("branch changes clear cached status and PR before refreshing", async (t) => {
+  for (const { testing } of suites) {
+    const { runner } = createScriptedRunner(
+      ["old", "new"].flatMap((branch, i) => [
+        {
+          command: "git",
+          result: { stdout: createStatusOutput({ branch }), stderr: "", exitCode: 0 },
+        },
+        {
+          command: "gh",
+          result: { stdout: JSON.stringify({ number: i + 1 }), stderr: "", exitCode: 0 },
+        },
+      ]),
+    );
+    const cache = new testing.GitFooterCache({
+      cwd: () => "/tmp/footer-status",
+      clock: createFakeClock().clock,
+      runner,
+    });
+    t.after(() => cache.dispose());
+    await cache.refresh();
+    assert.equal(cache.getPullRequestSnapshot().number, 1);
+    const pending = cache.branchChanged();
+    assert.equal(cache.getStatusSnapshot(), undefined);
+    assert.equal(cache.getPullRequestSnapshot(), undefined);
+    await pending;
+    assert.equal(cache.getStatusSnapshot().branch, "new");
+    assert.equal(cache.getPullRequestSnapshot().number, 2);
+  }
+});

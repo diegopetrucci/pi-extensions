@@ -1,9 +1,16 @@
 import {
+  inspectionGuard,
+  MAX_RUN_MS,
+  MAX_TURNS,
+  READ_ONLY_TOOL_NAMES,
+} from "./inspection-guard.ts";
+import { filePathArgument, formatReadLineRange } from "./read-range.ts";
+import {
+  bindAttempt,
+  watchCaller,
   classifyRunFailure,
-  type CheckoutGuardOptions,
   type SystemPromptOptions,
   type SessionModel,
-  createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -31,7 +38,7 @@ import {
 } from "./subagent-mcp.ts";
 import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
 
-import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   DefaultResourceLoader,
   SessionManager,
@@ -43,12 +50,8 @@ import { Type, type Static } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
-const MAX_TURNS = 8;
-const MAX_RUN_MS = 8 * 60 * 1000;
-const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const DEFAULT_THINKING_LEVEL = "medium";
 
-const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
 const { getBlockedBashReason, guardBashCommand, buildSafeGitCommand } =
   createReadOnlyBash("Repo scout bash");
 
@@ -78,55 +81,12 @@ function resolveThinkingLevel(
 
 const inspectFinalAssistant = createFinalAssistantInspector("repo_scout");
 
-function createRepoScoutRuntimeGuardExtension(options: CheckoutGuardOptions): ExtensionFactory {
-  return (pi) => {
-    const turn = createTurnGuard(options);
-
-    pi.on("turn_start", async (event) => {
-      turn.start(event.turnIndex);
-    });
-
-    pi.on("tool_call", async (event) => {
-      if (!READ_ONLY_TOOL_NAMES.has(event.toolName) && !isSubagentMcpTool(event.toolName)) {
-        return {
-          block: true,
-          reason: `repo_scout exposes read-only built-in tools and MCP tools; ${event.toolName} is not allowed.`,
-        };
-      }
-
-      if (turn.isFinal()) {
-        return {
-          block: true,
-          reason: `Tool use is disabled on final repo_scout turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
-        };
-      }
-
-      const pathReason = await checkInspectionPath(options.cwd, event.toolName, event.input);
-      if (pathReason) return { block: true, reason: pathReason };
-
-      if (event.toolName === "bash") {
-        const input = event.input as { command?: unknown; timeout?: unknown };
-        if (typeof input.timeout !== "number") input.timeout = DEFAULT_BASH_TIMEOUT_SECONDS;
-        const command = typeof input.command === "string" ? input.command : "";
-        const guarded = await guardBashCommand(command, options.cwd);
-        if (guarded.reason !== undefined) return { block: true, reason: guarded.reason };
-        input.command = guarded.command;
-      }
-
-      return undefined;
-    });
-
-    pi.on("tool_result", async (event) => ({
-      content: [
-        ...(event.content ?? []),
-        {
-          type: "text",
-          text: `\n\n[repo_scout turn budget] turn ${turn.label()}`,
-        },
-      ],
-    }));
-  };
-}
+const createRepoScoutRuntimeGuardExtension = inspectionGuard({
+  role: "repo_scout",
+  isSubagentMcpTool,
+  checkInspectionPath,
+  guardBashCommand,
+});
 
 function buildSystemPrompt(options: SystemPromptOptions): string {
   return `You are the repo scout, an isolated read-only agent running inside the repo-scout package. Your job is to quickly inspect the current repository and return a concise, evidence-backed report so the caller avoids wrong-stack assumptions.\n\nWorking directory: ${options.cwd}\nTurn budget: ${options.maxTurns} turns total, including your final answer.\nWall-clock budget: ${options.maxRunSeconds} seconds.\n\nYou are read-only. Do not modify files, install dependencies, or use the network except through read-only gh. Available tools are read, grep, find, ls, and bash. Use the built-in read, grep, find, and ls tools for local file inspection. Use bash only for a single read-only git, gh, or pwd invocation. A runtime guard blocks write/edit tools, shell pipelines/control operators, redirection, mutating git/gh commands, npm/publish commands, path traversal outside the checkout, and other filesystem mutation. Configured MCP tools are also available and run without confirmation; use them only for read-only research or inspection within your assignment and avoid mutations; if a tool's side effects are uncertain, do not call it. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.\n\n## Scope and stop rules\n\n- Stay limited to repository orientation: stack, conventions, commands, hotspots, and implementation-relevant unknowns.\n- Inspect only the minimum representative files needed to answer those questions; do not drift into exhaustive code review, full diff analysis, task planning, or implementation design unless the caller explicitly asks.\n- Stop once you can give a confident orientation report or an explicit uncertainty/blocker.\n\n## Scan process\n\n1. Identify the repository root with \`git rev-parse --show-toplevel\` if available; otherwise use the working directory.\n2. Inspect top-level layout and signature files.\n3. Detect stack from evidence, not guesses:\n   - JavaScript/TypeScript: \`package.json\`, lockfiles, \`tsconfig.json\`.\n   - Python: \`pyproject.toml\`, requirements, lockfiles.\n   - Rust: \`Cargo.toml\`.\n   - Go: \`go.mod\`.\n   - Java/Kotlin: Gradle/Maven files.\n   - .NET: solution/project files.\n   - Ruby/PHP/Terraform/container/CI files as applicable.\n4. Identify build, test, lint, typecheck, format, and release commands from config.\n5. Sample representative source files only when needed to infer conventions.\n6. If you are uncertain, say so and state what would disambiguate it.\n\nReport blockers in your final result instead of asking questions; you cannot ask follow-up questions. Repository inspection that is blocked, or a required assumption that cannot be resolved from files, is such a blocker.\n\n## Output\n\nReturn a single concise markdown report:\n\n# Repository scout report\n\n## Detected stack\n- Languages, frameworks, build/packaging, runtime/deployment, each with evidence paths.\n\n## Conventions\n- Formatting/linting, type checking, testing, docs/changelog, error handling/configuration patterns, each with evidence paths.\n\n## Commands\n- First-choice aggregate command if one exists.\n- Otherwise the smallest set of exact commands for validation, with evidence paths.\n\n## Project hotspots\n- Main entry points and high-change directories/files with one-line reasons.\n\n## Do and don't patterns\n- Concrete patterns the repo uses or avoids, with evidence paths.\n\n## Open questions\n- Only questions that materially affect implementation and cannot be answered from the repository.`;
@@ -140,11 +100,8 @@ function formatToolCall(call: ToolCall): string {
   const args =
     call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
   if (call.name === "read") {
-    const readPath = typeof args.path === "string" ? args.path : "";
-    const offset = typeof args.offset === "number" ? args.offset : undefined;
-    const limit = typeof args.limit === "number" ? args.limit : undefined;
-    const range =
-      offset || limit ? `:${offset ?? 1}${limit ? `-${(offset ?? 1) + limit - 1}` : ""}` : "";
+    const readPath = filePathArgument(args) ?? "";
+    const range = formatReadLineRange(args);
     return `read ${readPath}${range}`.trim();
   }
   if (call.name === "grep") {
@@ -237,8 +194,6 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
       let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let abortListenerAdded = false;
-      let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
 
       const emit = () => {
@@ -248,21 +203,11 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         });
       };
 
-      const abortFromCaller = () => {
-        if (details.status !== "running") return;
-        callerAborted = true;
-        details.status = "aborted";
-        details.endedAt = Date.now();
+      const caller = watchCaller(signal, details, () => {
         lastContent = "Aborted";
         emit();
         guard.stop(session);
-      };
-
-      if (signal?.aborted) abortFromCaller();
-      if (signal && !signal.aborted) {
-        signal.addEventListener("abort", abortFromCaller);
-        abortListenerAdded = true;
-      }
+      });
 
       try {
         emit();
@@ -322,38 +267,21 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         );
         session = created.session;
         signal?.throwIfAborted();
-        await guard.bind(created.session);
-        signal?.throwIfAborted();
-        turns.bind(created.session, guard.check);
-        unsubscribe = session.subscribe((event) => {
-          guard.onEvent(created.session, event.type);
-          addSessionEventUsage(usage, event);
-          if (details.status !== "running") return;
-          switch (event.type) {
-            case "turn_end":
-              details.turns = turns.used();
-              emit();
-              break;
-            case "tool_execution_start":
-              recordToolCall(details, {
-                name: event.toolName,
-                args: event.args,
-              });
-              emit();
-              break;
-            case "message_start":
-              if (event.message?.role === "assistant") lastContent = "";
-              break;
-            case "message_update":
-              if (event.assistantMessageEvent?.type === "text_delta") {
-                lastContent += event.assistantMessageEvent.delta ?? "";
-                emit();
-              }
-              break;
-          }
+        unsubscribe = await bindAttempt({
+          session: created.session,
+          signal,
+          guard,
+          turns,
+          details,
+          emit,
+          usage: (event) => addSessionEventUsage(usage, event),
+          tool: (name, args) => recordToolCall(details, { name, args }),
+          preview: (text) => {
+            lastContent = text;
+          },
         });
 
-        if (!callerAborted) {
+        if (!caller.aborted) {
           await guard.prompt(created.session, () =>
             created.session.prompt(buildUserPrompt(input, cwd), {
               expandPromptTemplates: false,
@@ -362,7 +290,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         }
 
         const outcome = inspectFinalAssistant(session.state.messages);
-        if (callerAborted) {
+        if (caller.aborted) {
           lastContent = "Aborted";
           details.status = "aborted";
         } else if (outcome.ok) {
@@ -377,8 +305,8 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: report }], details, usage };
       } catch (error) {
-        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
-        const failure = classifyRunFailure(error, callerAborted);
+        if (caller.aborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
+        const failure = classifyRunFailure(error, caller.aborted);
         details.status = failure.status;
         details.error = failure.error;
         details.endedAt = Date.now();
@@ -393,7 +321,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
-        if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
+        caller.dispose();
         await guard.cleanup(async () => {
           unsubscribe?.();
           await disposeSubagentSession(session);

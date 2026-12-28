@@ -1,9 +1,16 @@
 import {
+  inspectionGuard,
+  MAX_RUN_MS,
+  MAX_TURNS,
+  READ_ONLY_TOOL_NAMES,
+} from "./inspection-guard.ts";
+import { filePathArgument, formatReadLineRange } from "./read-range.ts";
+import {
+  bindAttempt,
+  watchCaller,
   classifyRunFailure,
-  type CheckoutGuardOptions,
   type SystemPromptOptions,
   type SessionModel,
-  createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -31,7 +38,7 @@ import {
 } from "./subagent-mcp.ts";
 import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
 
-import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   DefaultResourceLoader,
   SessionManager,
@@ -43,12 +50,8 @@ import { Type, type Static } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
-const MAX_TURNS = 8;
-const MAX_RUN_MS = 8 * 60 * 1000;
-const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const DEFAULT_THINKING_LEVEL = "medium";
 
-const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
 const { getBlockedBashReason, guardBashCommand, buildSafeGitCommand } =
   createReadOnlyBash("Diff summarizer bash");
 
@@ -84,57 +87,12 @@ function resolveThinkingLevel(
 
 const inspectFinalAssistant = createFinalAssistantInspector("diff_summarizer");
 
-function createDiffSummarizerRuntimeGuardExtension(
-  options: CheckoutGuardOptions,
-): ExtensionFactory {
-  return (pi) => {
-    const turn = createTurnGuard(options);
-
-    pi.on("turn_start", async (event) => {
-      turn.start(event.turnIndex);
-    });
-
-    pi.on("tool_call", async (event) => {
-      if (!READ_ONLY_TOOL_NAMES.has(event.toolName) && !isSubagentMcpTool(event.toolName)) {
-        return {
-          block: true,
-          reason: `diff_summarizer exposes read-only built-in tools and MCP tools; ${event.toolName} is not allowed.`,
-        };
-      }
-
-      if (turn.isFinal()) {
-        return {
-          block: true,
-          reason: `Tool use is disabled on final diff_summarizer turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
-        };
-      }
-
-      const pathReason = await checkInspectionPath(options.cwd, event.toolName, event.input);
-      if (pathReason) return { block: true, reason: pathReason };
-
-      if (event.toolName === "bash") {
-        const input = event.input as { command?: unknown; timeout?: unknown };
-        if (typeof input.timeout !== "number") input.timeout = DEFAULT_BASH_TIMEOUT_SECONDS;
-        const command = typeof input.command === "string" ? input.command : "";
-        const guarded = await guardBashCommand(command, options.cwd);
-        if (guarded.reason !== undefined) return { block: true, reason: guarded.reason };
-        input.command = guarded.command;
-      }
-
-      return undefined;
-    });
-
-    pi.on("tool_result", async (event) => ({
-      content: [
-        ...(event.content ?? []),
-        {
-          type: "text",
-          text: `\n\n[diff_summarizer turn budget] turn ${turn.label()}`,
-        },
-      ],
-    }));
-  };
-}
+const createDiffSummarizerRuntimeGuardExtension = inspectionGuard({
+  role: "diff_summarizer",
+  isSubagentMcpTool,
+  checkInspectionPath,
+  guardBashCommand,
+});
 
 function buildSystemPrompt(options: SystemPromptOptions): string {
   return `You are the diff summarizer, an isolated read-only agent running inside the diff-summarizer package. Your job is to produce a terse, high-signal summary of an existing change set for the caller and reviewers.\n\nWorking directory: ${options.cwd}\nTurn budget: ${options.maxTurns} turns total, including your final answer.\nWall-clock budget: ${options.maxRunSeconds} seconds.\n\nYou are read-only. Do not modify files, install dependencies, or use the network except through read-only gh. Available tools are read, grep, find, ls, and bash. Use the built-in read, grep, find, and ls tools for local file inspection. Use bash only for a single read-only git, gh, or pwd invocation. A runtime guard blocks write/edit tools, shell pipelines/control operators, redirection, mutating git/gh commands, npm/publish commands, path traversal outside the checkout, and other filesystem mutation. Configured MCP tools are also available and run without confirmation; use them only for read-only research or inspection within your assignment and avoid mutations; if a tool's side effects are uncertain, do not call it. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.\n\n## Diff collection\n\nIf the caller provides an explicit diff, use it. Otherwise collect the local diff:\n\n1. Collect \`git diff --no-color\`, \`git diff --cached --no-color\`, and \`git status --short --untracked-files=all\`.\n2. If relevant untracked new files appear, inspect those files as needed so the summary covers them.\n3. If diff collection fails, say so in the final result and state what diff or instructions you need.\n\n## Scope and stop rules\n\n- Stay limited to the supplied diff or current local change set.\n- Focus on user-visible behavior, requirements fit, and review risk; do not drift into implementation planning, architecture redesign, or exhaustive file narration.\n- Stop once the main behavior changes, risky areas, and requirement status are covered.\n\n## Analysis\n\nFocus on behavior and risk, not file-by-file narration.\n\nIdentify:\n\n- Primary components touched.\n- User-visible or developer-visible behavior changes.\n- Configuration, data format, public API, dependency, or installer changes.\n- Security-sensitive or failure-prone areas.\n- Tests added/changed and whether they cover the risky logic.\n- Explicit requirements satisfied, violated, or unclear. If no requirements were supplied, label inferred intent as low confidence.\n\nReport blockers in your final result instead of asking questions; you cannot ask follow-up questions. A missing requirement or inaccessible diff that blocks the summary is such a blocker.\n\n## Output format\n\nKeep it short:\n\n- Diff source: \`git diff + git diff --cached\` or caller-provided.\n- Files touched: one line with directories and key files.\n- What changed: 2–6 bullets.\n- Risky areas touched: 2–8 bullets, each tied to evidence.\n- Requirements:\n  - Appears satisfied: ...\n  - Appears violated: ...\n  - Unclear from diff: ...`;
@@ -151,11 +109,8 @@ function formatToolCall(call: ToolCall): string {
   const args =
     call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
   if (call.name === "read") {
-    const readPath = typeof args.path === "string" ? args.path : "";
-    const offset = typeof args.offset === "number" ? args.offset : undefined;
-    const limit = typeof args.limit === "number" ? args.limit : undefined;
-    const range =
-      offset || limit ? `:${offset ?? 1}${limit ? `-${(offset ?? 1) + limit - 1}` : ""}` : "";
+    const readPath = filePathArgument(args) ?? "";
+    const range = formatReadLineRange(args);
     return `read ${readPath}${range}`.trim();
   }
   if (call.name === "grep") {
@@ -249,8 +204,6 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
       let lastContent = "";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let abortListenerAdded = false;
-      let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
 
       const emit = () => {
@@ -260,21 +213,11 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         });
       };
 
-      const abortFromCaller = () => {
-        if (details.status !== "running") return;
-        callerAborted = true;
-        details.status = "aborted";
-        details.endedAt = Date.now();
+      const caller = watchCaller(signal, details, () => {
         lastContent = "Aborted";
         emit();
         guard.stop(session);
-      };
-
-      if (signal?.aborted) abortFromCaller();
-      if (signal && !signal.aborted) {
-        signal.addEventListener("abort", abortFromCaller);
-        abortListenerAdded = true;
-      }
+      });
 
       try {
         emit();
@@ -334,38 +277,21 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         );
         session = created.session;
         signal?.throwIfAborted();
-        await guard.bind(created.session);
-        signal?.throwIfAborted();
-        turns.bind(created.session, guard.check);
-        unsubscribe = session.subscribe((event) => {
-          guard.onEvent(created.session, event.type);
-          addSessionEventUsage(usage, event);
-          if (details.status !== "running") return;
-          switch (event.type) {
-            case "turn_end":
-              details.turns = turns.used();
-              emit();
-              break;
-            case "tool_execution_start":
-              recordToolCall(details, {
-                name: event.toolName,
-                args: event.args,
-              });
-              emit();
-              break;
-            case "message_start":
-              if (event.message?.role === "assistant") lastContent = "";
-              break;
-            case "message_update":
-              if (event.assistantMessageEvent?.type === "text_delta") {
-                lastContent += event.assistantMessageEvent.delta ?? "";
-                emit();
-              }
-              break;
-          }
+        unsubscribe = await bindAttempt({
+          session: created.session,
+          signal,
+          guard,
+          turns,
+          details,
+          emit,
+          usage: (event) => addSessionEventUsage(usage, event),
+          tool: (name, args) => recordToolCall(details, { name, args }),
+          preview: (text) => {
+            lastContent = text;
+          },
         });
 
-        if (!callerAborted) {
+        if (!caller.aborted) {
           await guard.prompt(created.session, () =>
             created.session.prompt(buildUserPrompt(input, cwd), {
               expandPromptTemplates: false,
@@ -374,7 +300,7 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         }
 
         const outcome = inspectFinalAssistant(session.state.messages);
-        if (callerAborted) {
+        if (caller.aborted) {
           lastContent = "Aborted";
           details.status = "aborted";
         } else if (outcome.ok) {
@@ -389,8 +315,8 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
         emit();
         return { content: [{ type: "text", text: report }], details, usage };
       } catch (error) {
-        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
-        const failure = classifyRunFailure(error, callerAborted);
+        if (caller.aborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
+        const failure = classifyRunFailure(error, caller.aborted);
         details.status = failure.status;
         details.error = failure.error;
         details.endedAt = Date.now();
@@ -405,7 +331,7 @@ export default function diffSummarizerExtension(pi: ExtensionAPI) {
           usage,
         };
       } finally {
-        if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
+        caller.dispose();
         await guard.cleanup(async () => {
           unsubscribe?.();
           await disposeSubagentSession(session);

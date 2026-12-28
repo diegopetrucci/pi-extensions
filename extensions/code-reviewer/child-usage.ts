@@ -18,30 +18,38 @@ export function createEmptyUsage(): Usage {
 // Absent entry = empty accumulator (flag omitted).
 const providerBilledCostState = new WeakMap<Usage, boolean>();
 
+function amount(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
 export function addUsage(total: Usage, usage: Usage): void {
-  total.input += usage.input || 0;
-  total.output += usage.output || 0;
-  total.cacheRead += usage.cacheRead || 0;
-  total.cacheWrite += usage.cacheWrite || 0;
+  total.input += amount(usage.input);
+  total.output += amount(usage.output);
+  total.cacheRead += amount(usage.cacheRead);
+  total.cacheWrite += amount(usage.cacheWrite);
   if (usage.cacheWrite1h !== undefined)
-    total.cacheWrite1h = (total.cacheWrite1h ?? 0) + usage.cacheWrite1h;
-  if (usage.reasoning !== undefined) total.reasoning = (total.reasoning ?? 0) + usage.reasoning;
+    total.cacheWrite1h = (total.cacheWrite1h ?? 0) + amount(usage.cacheWrite1h);
+  if (usage.reasoning !== undefined)
+    total.reasoning = (total.reasoning ?? 0) + amount(usage.reasoning);
   // Preserve a reported provider total, even when it excludes cached input.
   // For partial records use Pi's four disjoint token components.
   total.totalTokens += Number.isFinite(usage.totalTokens)
     ? usage.totalTokens
-    : (usage.input || 0) + (usage.output || 0) + (usage.cacheRead || 0) + (usage.cacheWrite || 0);
-  total.cost.input += usage.cost?.input || 0;
-  total.cost.output += usage.cost?.output || 0;
-  total.cost.cacheRead += usage.cost?.cacheRead || 0;
-  total.cost.cacheWrite += usage.cost?.cacheWrite || 0;
+    : amount(usage.input) +
+      amount(usage.output) +
+      amount(usage.cacheRead) +
+      amount(usage.cacheWrite);
+  total.cost.input += amount(usage.cost?.input);
+  total.cost.output += amount(usage.cost?.output);
+  total.cost.cacheRead += amount(usage.cost?.cacheRead);
+  total.cost.cacheWrite += amount(usage.cost?.cacheWrite);
   const hasCostTotal = Number.isFinite(usage.cost?.total);
   total.cost.total += hasCostTotal
     ? usage.cost.total
-    : (usage.cost?.input || 0) +
-      (usage.cost?.output || 0) +
-      (usage.cost?.cacheRead || 0) +
-      (usage.cost?.cacheWrite || 0);
+    : amount(usage.cost?.input) +
+      amount(usage.cost?.output) +
+      amount(usage.cost?.cacheRead) +
+      amount(usage.cost?.cacheWrite);
   const allProviderBilled =
     (providerBilledCostState.get(total) ?? true) &&
     hasCostTotal &&

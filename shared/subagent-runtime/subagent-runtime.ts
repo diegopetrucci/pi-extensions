@@ -368,3 +368,86 @@ export function createSubagentAbortController(abortChild: () => void, onCallerAb
     },
   };
 }
+
+type Session = import("@earendil-works/pi-coding-agent").AgentSession;
+type Run = ReturnType<typeof createSubagentRun>;
+type Budget = ReturnType<typeof createSubagentTurnBudget>;
+
+export function watchCaller(
+  signal: AbortSignal | undefined,
+  details: { status: string; endedAt?: number },
+  onAbort: () => void,
+  expired?: AbortSignal,
+) {
+  let aborted = Boolean(signal?.aborted);
+  function abort() {
+    if (details.status !== "running" || expired?.aborted) return;
+    aborted = true;
+    details.status = "aborted";
+    details.endedAt = Date.now();
+    onAbort();
+  }
+  if (aborted) abort();
+  else signal?.addEventListener("abort", abort);
+  return {
+    get aborted() {
+      return aborted;
+    },
+    dispose: () => signal?.removeEventListener("abort", abort),
+  };
+}
+
+/** Bind each attempt to its run-wide budget before subscribing to Pi events. */
+export async function bindAttempt(options: {
+  session: Session;
+  guard: Run;
+  turns: Budget;
+  signal: AbortSignal | undefined;
+  details: { status: string; turns: number };
+  usage: (event: unknown) => void;
+  emit: () => void;
+  tool: (name: string, args: unknown, id: string) => void;
+  finished?: (id: string, isError: boolean) => void;
+  preview?: (text: string) => void;
+  expired?: AbortSignal;
+}) {
+  const { session, guard, turns, signal, details, emit } = options;
+  await guard.bind(session);
+  signal?.throwIfAborted();
+  turns.bind(session, guard.check);
+  let preview = "";
+  return session.subscribe((event) => {
+    guard.onEvent(session, event.type);
+    options.usage(event);
+    if (details.status !== "running" || options.expired?.aborted) return;
+    switch (event.type) {
+      case "turn_end":
+        details.turns = turns.used();
+        emit();
+        break;
+      case "tool_execution_start":
+        options.tool(event.toolName, event.args, event.toolCallId);
+        emit();
+        break;
+      case "tool_execution_end":
+        if (options.finished) {
+          options.finished(event.toolCallId, event.isError);
+          emit();
+        }
+        break;
+      case "message_start":
+        if (event.message?.role === "assistant") {
+          preview = "";
+          options.preview?.(preview);
+        }
+        break;
+      case "message_update":
+        if (options.preview && event.assistantMessageEvent?.type === "text_delta") {
+          preview += event.assistantMessageEvent.delta ?? "";
+          options.preview(preview);
+          emit();
+        }
+        break;
+    }
+  });
+}

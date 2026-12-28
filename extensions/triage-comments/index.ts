@@ -1,9 +1,16 @@
+import {
+  inspectionGuard,
+  MAX_RUN_MS,
+  MAX_TURNS,
+  READ_ONLY_TOOL_NAMES,
+} from "./inspection-guard.ts";
+import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { formatExpandHint } from "./expand-hint.ts";
 import {
+  bindAttempt,
+  watchCaller,
   classifyRunFailure,
-  type CheckoutGuardOptions,
   type SystemPromptOptions,
-  createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -32,7 +39,6 @@ import type {
   ExecResult,
   ExtensionAPI,
   ExtensionCommandContext,
-  ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
@@ -47,10 +53,7 @@ import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 
 const MAX_COMMENTS = 50;
-const MAX_TURNS = 8;
-const MAX_RUN_MS = 8 * 60 * 1000;
 const FINAL_USAGE_WAIT_MS = 1000;
-const DEFAULT_BASH_TIMEOUT_SECONDS = 30;
 const COLLAPSED_PREVIEW_LINES = 18;
 const GH_COMMAND_TIMEOUT_MS = 30_000;
 const GH_PR_METADATA_FIELDS = "number,title,url,headRefName,headRefOid,baseRefName,baseRefOid";
@@ -84,7 +87,6 @@ const TRIAGE_COMMAND_USAGE =
 const IMPLEMENTATION_NOTE =
   "Do not implement changes from this triage automatically; ask the parent/user which option to take before implementation.";
 
-const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash"]);
 const { getBlockedBashReason, guardBashCommand, buildSafeGitCommand } =
   createReadOnlyBash("Triage bash");
 
@@ -326,65 +328,19 @@ function ensureImplementationNote(text: string): string {
 
 const inspectFinalAssistant = createFinalAssistantInspector("triage_comments");
 
-function createTriageRuntimeGuardExtension(options: CheckoutGuardOptions): ExtensionFactory {
-  return (pi) => {
-    const turn = createTurnGuard(options);
-
-    pi.on("turn_start", async (event) => {
-      turn.start(event.turnIndex);
-    });
-
-    pi.on("tool_call", async (event) => {
-      if (!READ_ONLY_TOOL_NAMES.has(event.toolName) && !isSubagentMcpTool(event.toolName)) {
-        return {
-          block: true,
-          reason: `triage_comments exposes read-only built-in tools and MCP tools; ${event.toolName} is not allowed.`,
-        };
-      }
-
-      if (turn.isFinal()) {
-        return {
-          block: true,
-          reason: `Tool use is disabled on final triage_comments turn ${options.maxTurns}/${options.maxTurns}. Answer now with the evidence already gathered.`,
-        };
-      }
-
-      const pathReason = await checkInspectionPath(options.cwd, event.toolName, event.input);
-      if (pathReason) return { block: true, reason: pathReason };
-
-      if (event.toolName === "bash") {
-        const input = event.input as { command?: unknown; timeout?: unknown };
-        if (typeof input.timeout !== "number") input.timeout = DEFAULT_BASH_TIMEOUT_SECONDS;
-        const command = typeof input.command === "string" ? input.command : "";
-        const guarded = await guardBashCommand(command, options.cwd);
-        if (guarded.reason !== undefined) return { block: true, reason: guarded.reason };
-        input.command = guarded.command;
-      }
-
-      return undefined;
-    });
-
-    pi.on("tool_result", async (event) => ({
-      content: [
-        ...(event.content ?? []),
-        {
-          type: "text",
-          text: `\n\n[triage_comments turn budget] turn ${turn.label()}`,
-        },
-      ],
-    }));
-  };
-}
+const createTriageRuntimeGuardExtension = inspectionGuard({
+  role: "triage_comments",
+  isSubagentMcpTool,
+  checkInspectionPath,
+  guardBashCommand,
+});
 
 function formatToolCall(call: ToolCall): string {
   const args =
     call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
   if (call.name === "read") {
-    const readPath = typeof args.path === "string" ? args.path : "";
-    const offset = typeof args.offset === "number" ? args.offset : undefined;
-    const limit = typeof args.limit === "number" ? args.limit : undefined;
-    const range =
-      offset || limit ? `:${offset ?? 1}${limit ? `-${(offset ?? 1) + limit - 1}` : ""}` : "";
+    const readPath = filePathArgument(args) ?? "";
+    const range = formatReadLineRange(args);
     return `read ${readPath}${range}`.trim();
   }
   if (call.name === "grep") {
@@ -697,10 +653,11 @@ function normalizePullRequestContext(raw: unknown, target: string): PullRequestC
   if (!record)
     throw new Error("Could not parse PR metadata from `gh pr view`: expected a JSON object.");
 
-  const number = asFiniteNumber(record.number) ?? parsePullRequestUrl(target)?.number;
+  const number =
+    record.number == null ? parsePullRequestUrl(target)?.number : pullRequestNumber(record.number);
   const url = asTrimmedString(record.url);
   const parsedUrl = (url ? parsePullRequestUrl(url) : undefined) ?? parsePullRequestUrl(target);
-  if (!number || !Number.isInteger(number) || number <= 0) {
+  if (number === undefined || (parsedUrl && parsedUrl.number !== number)) {
     throw new Error("Could not parse the PR number from `gh pr view` output.");
   }
   if (!parsedUrl) {
@@ -1031,7 +988,7 @@ function assignDisplayNumbers(comments: CommandComment[]): CommandComment[] {
 
 function prContextFallbackTarget(raw: unknown, explicitTarget?: string): string {
   const record = asRecord(raw);
-  const number = asFiniteNumber(record?.number);
+  const number = pullRequestNumber(record?.number);
   return explicitTarget ?? asTrimmedString(record?.url) ?? (number ? String(number) : "");
 }
 
@@ -1762,8 +1719,6 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
       let lastContent = "(triaging comments...)";
       let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
-      let abortListenerAdded = false;
-      let callerAborted = Boolean(signal?.aborted);
       const usage = createEmptyUsage();
       let collectingUsage = true;
 
@@ -1771,21 +1726,16 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         onUpdate?.({ content: [{ type: "text", text: lastContent }], details });
       };
 
-      const abortFromCaller = () => {
-        if (details.status !== "running" || guard.signal.aborted) return;
-        callerAborted = true;
-        details.status = "aborted";
-        details.endedAt = Date.now();
-        lastContent = "Aborted";
-        emit();
-        guard.stop(session);
-      };
-
-      if (signal?.aborted) abortFromCaller();
-      if (signal && !signal.aborted) {
-        signal.addEventListener("abort", abortFromCaller);
-        abortListenerAdded = true;
-      }
+      const caller = watchCaller(
+        signal,
+        details,
+        () => {
+          lastContent = "Aborted";
+          emit();
+          guard.stop(session);
+        },
+        guard.signal,
+      );
 
       try {
         emit();
@@ -1838,38 +1788,25 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         // extension's session_start throws).
         session = created.session;
         signal?.throwIfAborted();
-        await guard.bind(created.session);
-        signal?.throwIfAborted();
-        turns.bind(created.session, guard.check);
-        unsubscribe = session.subscribe((event) => {
-          guard.onEvent(created.session, event.type);
-          if (collectingUsage) addSessionEventUsage(usage, event);
-          if (details.status !== "running" || guard.signal.aborted) return;
-          switch (event.type) {
-            case "turn_end":
-              details.turns = turns.used();
-              emit();
-              break;
-            case "tool_execution_start":
-              recordToolCall(details, {
-                id: event.toolCallId,
-                name: event.toolName,
-                args: event.args,
-              });
-              emit();
-              break;
-            case "tool_execution_end": {
-              const call = details.toolCalls.find((item) => item.id === event.toolCallId);
-              if (call) {
-                call.isError = event.isError;
-              }
-              emit();
-              break;
-            }
-          }
+        unsubscribe = await bindAttempt({
+          session: created.session,
+          signal,
+          guard,
+          turns,
+          details,
+          emit,
+          expired: guard.signal,
+          usage: (event) => {
+            if (collectingUsage) addSessionEventUsage(usage, event);
+          },
+          tool: (name, args, id) => recordToolCall(details, { id, name, args }),
+          finished: (id, isError) => {
+            const call = details.toolCalls.find((item) => item.id === id);
+            if (call) call.isError = isError;
+          },
         });
 
-        if (!callerAborted) {
+        if (!caller.aborted) {
           await guard.prompt(
             created.session,
             () =>
@@ -1886,7 +1823,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
               ok: false as const,
               reason: "the isolated triage_comments session produced no assistant message",
             };
-        if (callerAborted) {
+        if (caller.aborted) {
           lastContent = "Aborted";
           details.status = "aborted";
         } else if (outcome.ok) {
@@ -1904,8 +1841,8 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
           usage,
         };
       } catch (error) {
-        if (callerAborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
-        const failure = classifyRunFailure(error, callerAborted);
+        if (caller.aborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
+        const failure = classifyRunFailure(error, caller.aborted);
         const { message } = failure;
         details.status = failure.status;
         details.error = failure.error;
@@ -1922,7 +1859,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         // A still-pending prompt keeps its guard subscribed until deferred cleanup.
         // Events after the bounded wait must not mutate the returned tool usage.
         collectingUsage = false;
-        if (signal && abortListenerAdded) signal.removeEventListener("abort", abortFromCaller);
+        caller.dispose();
         await guard.cleanup(async () => {
           unsubscribe?.();
           await disposeSubagentSession(session);
