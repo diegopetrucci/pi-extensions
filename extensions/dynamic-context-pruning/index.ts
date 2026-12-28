@@ -1692,7 +1692,19 @@ export const dedupeStrategy: PruneStrategy = {
       if (group.length < 2) continue;
       // Occurrences are collected in message order, so the last one is newest.
       const newest = group[group.length - 1];
+      const read = newest.toolName.trim().toLowerCase() === "read";
+      const range = (call: ToolCallOccurrence) =>
+        computeDeliveredFileReadRange(
+          call.arguments,
+          input.messages[call.resultIndex] as MinimalToolResultMessage,
+        );
+      const delivered = read && !newest.isError ? range(newest) : undefined;
       for (const occurrence of group.slice(0, -1)) {
+        // Equal inputs alone do not prove a retry delivered the original read.
+        if (read && !occurrence.isError) {
+          const earlier = range(occurrence);
+          if (!earlier || !delivered || !readRangeCovers(delivered, earlier)) continue;
+        }
         proposals.push({
           strategyId: DEDUPE_STRATEGY_ID,
           toolCallId: occurrence.toolCallId,
