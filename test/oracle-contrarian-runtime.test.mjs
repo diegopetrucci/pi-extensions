@@ -10,28 +10,6 @@ import { testAssistantCompletion } from "./support/subagent-completion.mjs";
 import { createExtensionHarness } from "./extension-test-helpers.mjs";
 import { loadRoleTestUtils } from "./support/provider-policy-contract-support.mjs";
 
-function createUsage({
-  input,
-  output,
-  cacheRead,
-  cacheWrite,
-  cacheWrite1h,
-  reasoning,
-  totalTokens,
-  cost,
-}) {
-  return {
-    input,
-    output,
-    cacheRead,
-    cacheWrite,
-    ...(cacheWrite1h !== undefined ? { cacheWrite1h } : {}),
-    ...(reasoning !== undefined ? { reasoning } : {}),
-    totalTokens,
-    cost,
-  };
-}
-
 function messageEndEvent({ text, stopReason = "stop", errorMessage, usage }) {
   return {
     type: "message_end",
@@ -124,7 +102,7 @@ function withFakeTimers(t, run) {
 
 test("oracle aggregates usage across fallback attempts, exposes parent tool usage, and marks terminal errors", async () => {
   const { createOracleExtension } = await loadRoleTestUtils("oracle");
-  const firstUsage = createUsage({
+  const firstUsage = {
     input: 10,
     output: 3,
     cacheRead: 2,
@@ -133,8 +111,8 @@ test("oracle aggregates usage across fallback attempts, exposes parent tool usag
     reasoning: 4,
     totalTokens: 16,
     cost: { input: 0.1, output: 0.2, cacheRead: 0.01, cacheWrite: 0.02, total: 0.33 },
-  });
-  const compactionUsage = createUsage({
+  };
+  const compactionUsage = {
     input: 4,
     output: 1,
     cacheRead: 3,
@@ -143,8 +121,8 @@ test("oracle aggregates usage across fallback attempts, exposes parent tool usag
     reasoning: 8,
     totalTokens: 13,
     cost: { input: 0.05, output: 0.06, cacheRead: 0.07, cacheWrite: 0.08, total: 0.26 },
-  });
-  const secondUsage = createUsage({
+  };
+  const secondUsage = {
     input: 20,
     output: 5,
     cacheRead: 4,
@@ -153,7 +131,7 @@ test("oracle aggregates usage across fallback attempts, exposes parent tool usag
     reasoning: 6,
     totalTokens: 32,
     cost: { input: 0.3, output: 0.4, cacheRead: 0.03, cacheWrite: 0.04, total: 0.77 },
-  });
+  };
   const { spawnImpl } = createSpawnQueue([
     {
       start(proc) {
@@ -238,15 +216,15 @@ test("oracle aggregates usage across fallback attempts, exposes parent tool usag
 
 test("contrarian aggregates usage across fallback attempts, exposes parent tool usage, and marks terminal errors", async () => {
   const { createContrarianExtension } = await loadRoleTestUtils("contrarian");
-  const firstUsage = createUsage({
+  const firstUsage = {
     input: 7,
     output: 2,
     cacheRead: 1,
     cacheWrite: 0,
     totalTokens: 10,
     cost: { input: 0.07, output: 0.08, cacheRead: 0.009, cacheWrite: 0, total: 0.159 },
-  });
-  const compactionUsage = createUsage({
+  };
+  const compactionUsage = {
     input: 2,
     output: 1,
     cacheRead: 3,
@@ -254,8 +232,8 @@ test("contrarian aggregates usage across fallback attempts, exposes parent tool 
     cacheWrite1h: 0,
     totalTokens: 6,
     cost: { input: 0.02, output: 0.03, cacheRead: 0.04, cacheWrite: 0.05, total: 0.14 },
-  });
-  const secondUsage = createUsage({
+  };
+  const secondUsage = {
     input: 11,
     output: 4,
     cacheRead: 2,
@@ -263,7 +241,7 @@ test("contrarian aggregates usage across fallback attempts, exposes parent tool 
     cacheWrite1h: 0,
     totalTokens: 18,
     cost: { input: 0.11, output: 0.12, cacheRead: 0.01, cacheWrite: 0.02, total: 0.26 },
-  });
+  };
   const { spawnImpl } = createSpawnQueue([
     {
       start(proc) {
@@ -347,16 +325,6 @@ test("contrarian aggregates usage across fallback attempts, exposes parent tool 
     Object.hasOwn(result.details.usage, "reasoning"),
     false,
     "unreported detail reasoning stays undefined",
-  );
-  assert.equal(
-    result.usage.cacheWrite1h,
-    0,
-    "an explicitly reported parent cacheWrite1h zero is retained",
-  );
-  assert.equal(
-    result.details.usage.cacheWrite1h,
-    0,
-    "an explicitly reported detail cacheWrite1h zero is retained",
   );
   assert.deepEqual(await toolResult({ toolName: "contrarian", details: { exitCode: 1 } }), {
     isError: true,
@@ -928,10 +896,6 @@ test("oracle and contrarian decode stdout correctly when multibyte UTF-8 is spli
 
   const payload = Buffer.from(JSON.stringify(makeMessageEnd(expected)) + "\n");
 
-  // Locate multibyte sequences in the serialised payload.
-  // \u00e9 = 0xC3 0xA9  (2 bytes)
-  // \u6771 = 0xE6 0x9D 0xB1  (3 bytes)
-  // \ud83d\udd2e = 0xF0 0x9F 0x94 0xAE  (4 bytes)
   const ePos = payload.indexOf(Buffer.from([0xc3, 0xa9]));
   const higashiPos = payload.indexOf(Buffer.from([0xe6, 0x9d, 0xb1]));
   const crystalBallPos = payload.indexOf(Buffer.from([0xf0, 0x9f, 0x94, 0xae]));

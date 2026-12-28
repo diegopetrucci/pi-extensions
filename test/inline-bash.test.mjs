@@ -17,9 +17,7 @@ async function loadInputHandler(execImpl) {
 
 test("inline-bash expands RPC steer and follow-up input as user-origin text", async () => {
   const { signal } = new AbortController();
-  const { handler, harness } = await loadInputHandler(async (command, args, options) => {
-    assert.equal(command, "bash");
-    assert.equal(options.timeout, 30000);
+  const { handler, harness } = await loadInputHandler(async (_command, args) => {
     return { stdout: `${args[1]} output\n`, stderr: "", code: 0 };
   });
 

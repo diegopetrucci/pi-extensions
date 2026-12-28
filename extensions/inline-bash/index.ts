@@ -25,10 +25,6 @@ export default function (pi: ExtensionAPI) {
         if (i === -1) return -1;
       } else if (c === close) {
         return i;
-      } else if (c === "$" && (text[i + 1] === "{" || text[i + 1] === "(")) {
-        const end = scanUntil(text, i + 2, text[i + 1] === "{" ? "}" : ")");
-        if (end === -1) return -1;
-        i = end + 1;
       } else if (c === "{" || c === "(") {
         const end = scanUntil(text, i + 1, c === "{" ? "}" : ")");
         if (end === -1) return -1;

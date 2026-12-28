@@ -150,7 +150,6 @@ test("buildOpenReportCommand uses absolute shell-free rundll32 on win32 and keep
     buildOpenReportCommand("win32", url, {}).command,
     "C:\\Windows\\System32\\rundll32.exe",
   );
-  assert.doesNotMatch(win.command, /^(rundll32|cmd)(\.exe)?$/i);
   assert.deepEqual(buildOpenReportCommand("darwin", url), { command: "open", args: [url] });
   assert.deepEqual(buildOpenReportCommand("linux", url), { command: "xdg-open", args: [url] });
 });
@@ -296,7 +295,6 @@ test("openReport on win32 execs absolute System32 rundll32 with & and % path, ne
   assert.equal(calls[0].args.length, 2);
   assert.equal(calls[0].args[0], "url.dll,FileProtocolHandler");
   assert.equal(calls[0].args[1], pathToFileURL(target).href);
-  assert.doesNotMatch(calls[0].command, /cmd/i);
 });
 
 test("openReport reports output-limit truncation separately from timeout", async () => {

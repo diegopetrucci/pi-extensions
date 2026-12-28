@@ -78,7 +78,6 @@ function createInlineEditor(line) {
   const textarea = document.createElement("textarea");
   textarea.placeholder =
     "Explain what should change here, what is unclear, or what planning detail is missing.";
-  textarea.value = state.inlineComments.get(line.number) || "";
   container.append(textarea);
 
   return { container, textarea };
@@ -131,7 +130,6 @@ function renderInlineTokens(parent, tokens) {
         break;
       }
       case "link": {
-        // Render the link label text inside an <a> element.
         // href is intentionally not set to avoid javascript: URL XSS;
         // the URL is shown as muted text beside the link.
         const a = document.createElement("a");
@@ -143,10 +141,6 @@ function renderInlineTokens(parent, tokens) {
         parent.append(urlSpan);
         break;
       }
-      default:
-        if (typeof token.text === "string") {
-          parent.append(document.createTextNode(token.text));
-        }
     }
   }
 }
@@ -177,7 +171,6 @@ function renderClassifiedLine(container, classification) {
     }
     case "ul":
     case "ol": {
-      // Preserve leading indentation as a text node.
       if (classification.indent) {
         container.append(document.createTextNode(classification.indent));
       }
@@ -204,7 +197,6 @@ function renderClassifiedLine(container, classification) {
  */
 function renderLineContent(container, rawText, lineType) {
   if (lineType === "fence-body") {
-    // Code-block body: raw text, no inline markdown, code-block styling.
     container.style.cssText = "border-left: 3px solid var(--mdCodeBlockBorder); padding-left: 8px;";
     const code = document.createElement("code");
     code.style.cssText = "display: block; color: var(--mdCodeBlock, var(--text))";
@@ -214,17 +206,10 @@ function renderLineContent(container, rawText, lineType) {
   }
 
   if (lineType === "fence-open" || lineType === "fence-close") {
-    // Fence delimiter: visible, styled as block-edge marker.
     const span = document.createElement("span");
     span.style.cssText = "color: var(--mdCodeBlockBorder)";
     span.textContent = rawText;
     container.append(span);
-    return;
-  }
-
-  // Plain line: classify and render inline markdown.
-  if (rawText.trim().length === 0) {
-    container.textContent = " ";
     return;
   }
 
@@ -257,7 +242,6 @@ function createLineRow(line, lineType) {
   const toggle = document.createElement("button");
   toggle.className = "inline-toggle";
   toggle.type = "button";
-  toggle.textContent = "Add inline note";
   row.append(toggle);
 
   const editor = createInlineEditor(line);
@@ -318,7 +302,6 @@ function createSectionCard(section) {
   const textarea = document.createElement("textarea");
   textarea.placeholder =
     "Describe what should change across this section or what larger concern should be addressed.";
-  textarea.value = state.sectionComments.get(section.id) || "";
   textarea.addEventListener("input", () => {
     setSectionComment(section.id, textarea.value);
   });
@@ -328,7 +311,6 @@ function createSectionCard(section) {
 }
 
 function renderMessageLines() {
-  elements.messageLines.replaceChildren();
   for (let i = 0; i < messageData.lines.length; i++) {
     elements.messageLines.append(
       createLineRow(messageData.lines[i], fullMessageFenceState[i].lineType),
@@ -337,7 +319,6 @@ function renderMessageLines() {
 }
 
 function renderSectionComments() {
-  elements.sectionComments.replaceChildren();
   if (messageData.sections.length === 0) {
     const empty = document.createElement("p");
     empty.className = "empty-hint";

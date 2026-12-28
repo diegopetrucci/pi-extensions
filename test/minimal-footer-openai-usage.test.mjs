@@ -369,10 +369,6 @@ test("minimal-footer openai usage throws on non-ok responses and clears its time
     async getApiKey() {
       return fakeCodexToken("acct-errors");
     },
-    reload() {},
-    get() {
-      return undefined;
-    },
   };
 
   globalThis.clearTimeout = (handle) => {
@@ -415,10 +411,6 @@ test("minimal-footer openai usage aborts on timeout and clears the scheduled tim
   const authStorage = {
     async getApiKey() {
       return fakeCodexToken("acct-timeout");
-    },
-    reload() {},
-    get() {
-      return undefined;
     },
   };
 

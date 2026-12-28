@@ -52,7 +52,6 @@ function createCtx() {
   };
 }
 
-// Fake child session: `script(session, emit)` drives prompt/abort behavior.
 function fakeSession({ onPrompt, onAbort }) {
   const listeners = new Set();
   let markStarted;

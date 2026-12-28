@@ -17,7 +17,7 @@ export function buildReviewHtml(data: ReviewWindowData, assets: ReviewUiAssets):
   const templateHtml = readFileSync(join(webDir, "index.html"), "utf8");
   const appJs = escapeInlineScriptSource(readFileSync(join(webDir, "app.js"), "utf8"));
   const payload = scriptJson(data);
-  const assetConfig = scriptJson({ monacoVsBaseUrl: assets.monacoVsBaseUrl, bootstrapError: null });
+  const assetConfig = scriptJson({ monacoVsBaseUrl: assets.monacoVsBaseUrl });
   const replacements = new Map([
     ['"__INLINE_DATA__"', payload],
     ["__INLINE_ASSET_CONFIG__", assetConfig],

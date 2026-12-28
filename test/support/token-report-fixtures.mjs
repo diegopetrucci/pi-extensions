@@ -211,13 +211,3 @@ export function createSecretBearingSession() {
     }),
   ];
 }
-
-/** Attach Pi-native `ToolResultMessage.usage` to every tool-result entry (large enough to cover discovered runs). */
-export function withNativeToolUsage(entries, nativeUsage) {
-  for (const entry of entries) {
-    if (entry.type === "message" && entry.message.role === "toolResult") {
-      entry.message.usage = nativeUsage;
-    }
-  }
-  return entries;
-}

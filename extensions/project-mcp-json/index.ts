@@ -96,10 +96,6 @@ export default function (pi: ExtensionAPI): void {
       }
     }
 
-    if (servers.length === 0) {
-      return;
-    }
-
     for (const server of servers) {
       try {
         pi.registerMcpServer(server.name, server.config);

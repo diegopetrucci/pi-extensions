@@ -234,7 +234,6 @@ test("code_reviewer auto-selection prefers an opposite provider and model family
   );
 
   assert.equal(result.ok, true);
-  if (!result.ok) return;
 
   assert.equal(`${result.selection.provider}/${result.selection.id}`, "anthropic/claude-opus-4.8");
   assert.deepEqual(
@@ -256,7 +255,6 @@ test("code_reviewer Bedrock selection keeps Sonnet 5 ahead of GPT-6.1 Sol", asyn
   );
 
   assert.equal(result.ok, true);
-  if (!result.ok) return;
 
   assert.equal(
     `${result.selection.provider}/${result.selection.id}`,
@@ -281,7 +279,6 @@ test("code_reviewer auto-selection falls back to the current provider when no op
   );
 
   assert.equal(result.ok, true);
-  if (!result.ok) return;
 
   assert.equal(`${result.selection.provider}/${result.selection.id}`, "custom/solver-2");
 });
@@ -300,7 +297,6 @@ test("code_reviewer auto-selection prefers gpt-5.6-sol first within openai fallb
   );
 
   assert.equal(result.ok, true);
-  if (!result.ok) return;
 
   assert.equal(`${result.selection.provider}/${result.selection.id}`, "openai/gpt-5.6-sol");
   assert.deepEqual(
@@ -323,7 +319,6 @@ test("code_reviewer same-provider openai-codex fallback keeps the gpt-5.6 sol/te
   );
 
   assert.equal(result.ok, true);
-  if (!result.ok) return;
 
   assert.equal(`${result.selection.provider}/${result.selection.id}`, "openai-codex/gpt-5.6-terra");
   assert.deepEqual(

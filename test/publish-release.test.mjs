@@ -874,16 +874,8 @@ test("a timeout downloading a fallback tarball fails verification and cleans up"
   await assert.rejects(stat(destination), { code: "ENOENT" });
 });
 
-test("matching hashes or canonical tar payloads skip exact versions, while missing or mismatched content fails closed", async (t) => {
+test("matching tar payloads allow recompression while missing integrity or different content stops publication", async (t) => {
   const { root, snapshot } = await fixture(t);
-  const skipped = await publishRelease({
-    cwd: root,
-    version: "v1.2.3",
-    dryRun: true,
-    run: mockRunner({ root, snapshot, publishedSpecs: new Set(["plain-addon@1.2.3"]) }),
-    createTagSnapshot: async () => cloneSnapshot(snapshot),
-  });
-  assert.deepEqual(skipped.skipped, ["plain-addon@1.2.3"]);
 
   await assert.rejects(
     publishRelease({

@@ -177,14 +177,6 @@ export function registerCliPreferences(
 
       if (action === "thinking" || action === "think" || action === "thinking-level") {
         const value = rest[0]?.trim().toLowerCase();
-        if (!value) {
-          notifyCommand(
-            ctx,
-            `Usage: /${role} thinking ${THINKING_LEVELS.join(" | ")} | auto`,
-            "warning",
-          );
-          return;
-        }
         if (value === "auto" || value === "clear" || value === "default") {
           const warning = await save({ ...preferences, thinkingLevel: undefined });
           notifyCommand(

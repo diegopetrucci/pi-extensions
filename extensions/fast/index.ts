@@ -512,7 +512,6 @@ export default function fastExtension(pi: ExtensionAPI) {
 
   pi.registerCommand("ultrafast", {
     description: `Toggle session-only Ultrafast mode with a direct OpenAI API key (${ULTRAFAST_MODEL_LIST})`,
-    getArgumentCompletions: () => null,
     handler: async (args, ctx) => {
       if (args.trim()) {
         ctx.ui.notify("Usage: /ultrafast", "warning");
@@ -525,7 +524,6 @@ export default function fastExtension(pi: ExtensionAPI) {
   pi.registerCommand("fast", {
     description:
       "Toggle Fast mode for supported direct OpenAI, OpenAI Codex, and Anthropic Claude models",
-    getArgumentCompletions: () => null,
     handler: async (args, ctx) => {
       const state = getState(ctx);
       const action = args.trim();

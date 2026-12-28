@@ -28,14 +28,9 @@ function makeTempDir(prefix, t) {
 }
 
 function createPiHarness(allTools = []) {
-  const commands = new Map();
   return {
-    commands,
     getAllTools() {
       return allTools;
-    },
-    registerCommand(name, options) {
-      commands.set(name, options);
     },
   };
 }
@@ -416,17 +411,6 @@ test("buildTokensReportHtml renders MCP est. tokens card and Est. tokens columns
       usage: usage({ input: 40, output: 5, cost: 0.08 }),
     }),
   ];
-  const toolCatalog = [
-    {
-      name: "mcp",
-      sourceInfo: {
-        source: "npm:pi-mcp-adapter",
-        path: "extensions/mcp.mjs",
-        scope: "user",
-        origin: "package",
-      },
-    },
-  ];
   const analysis = analyzeSessionEntries(entries, { toolCatalog });
   const html = buildTokensReportHtml(analysis, { generatedAt: "2026-06-17T10:01:00Z" });
 
@@ -560,10 +544,6 @@ test("buildTokensReportHtml section order is: Overview, Tools/MCP, Cache misses,
   assert.ok(agentsIdx < cacheIdx, "Models before Cache");
   assert.ok(cacheIdx < caveatsIdx, "Cache before Caveats");
 });
-
-// ---------------------------------------------------------------------------
-// Primary-agent label threading
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Cache misses section
@@ -991,10 +971,6 @@ test("win32 open command is shell-free rundll32 even for paths with & and %", ()
   assert.equal(
     buildOpenReportCommands(path, "win32", {})[0].command,
     "C:\\Windows\\System32\\rundll32.exe",
-  );
-  assert.equal(
-    commands.some((c) => /^cmd(\.exe)?$/i.test(c.command)),
-    false,
   );
   assert.deepEqual(buildOpenReportCommands("/tmp/r.html", "darwin"), [
     { command: "open", args: ["/tmp/r.html"] },

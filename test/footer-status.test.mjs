@@ -69,7 +69,6 @@ function createScriptedRunner(steps) {
     const step = queue.shift();
     assert.ok(step, `Unexpected ${command} invocation`);
     assert.equal(command, step.command);
-    if (typeof step.assert === "function") step.assert({ command, args: [...args], options });
     if (typeof step.result === "function")
       return step.result({ command, args: [...args], options });
     return step.result;
@@ -83,14 +82,10 @@ function createStatusOutput({
   ahead = 0,
   behind = 0,
   trackedLines = [],
-  conflicts = 0,
   untracked = 0,
 } = {}) {
   const lines = [`# branch.head ${branch}`, `# branch.ab +${ahead} -${behind}`];
   lines.push(...trackedLines);
-  for (let index = 0; index < conflicts; index += 1) {
-    lines.push(`u UU N... 100644 100644 100644 100644 conflicted-${index}.ts`);
-  }
   for (let index = 0; index < untracked; index += 1) {
     lines.push(`? untracked-${index}.ts`);
   }
@@ -524,12 +519,10 @@ test("footer status caches dedupe in-flight refreshes and abort runners on dispo
       const fakeClock = createFakeClock();
       const calls = [];
       let changes = 0;
-      let resolveGit;
       const runner = (command, args, options) => {
         calls.push({ command, args: [...args], signal: options.signal });
         if (command === "git") {
           return new Promise((resolve) => {
-            resolveGit = resolve;
             options.signal.addEventListener(
               "abort",
               () => resolve({ stdout: "", stderr: "aborted", exitCode: null }),
@@ -559,7 +552,6 @@ test("footer status caches dedupe in-flight refreshes and abort runners on dispo
       assert.equal(fakeClock.handles[0].cleared, true);
       assert.equal(calls[0].signal.aborted, true);
 
-      resolveGit?.({ stdout: "", stderr: "aborted", exitCode: null });
       await firstRefresh;
       await cache.refresh();
       assert.equal(calls.length, 1);

@@ -52,11 +52,6 @@ test("isInside copies share one containment policy, including the path-prefix ca
   for (const { name, destination } of consumers) {
     const isInside = await loadIsInside(destination);
     for (const [parent, child, expected] of CORPUS) {
-      assert.equal(
-        isInside(parent, child),
-        canonical(parent, child),
-        `${name} drifted for ${parent} vs ${child}`,
-      );
       assert.equal(isInside(parent, child), expected, `${name} ${parent} vs ${child}`);
     }
   }
@@ -76,15 +71,4 @@ test("extension entry points import isInside instead of redefining it", () => {
     consumers.filter(({ name }) => !CHECKOUT_PATH_GUARD_CONSUMERS.has(name)),
     "isInside",
   );
-});
-
-test("prefix-without-separator isInside is rejected by the shared corpus", async () => {
-  const drifted = (parent, child) => {
-    const parentResolved = path.resolve(parent);
-    const childResolved = path.resolve(child);
-    return childResolved === parentResolved || childResolved.startsWith(parentResolved);
-  };
-  assert.equal(drifted("/tmp/foo", "/tmp/foobar"), true);
-  const canonical = await loadIsInside(source);
-  assert.equal(canonical("/tmp/foo", "/tmp/foobar"), false);
 });

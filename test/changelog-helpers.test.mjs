@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  CHANGELOG_PLACEHOLDER_BULLET,
   compareVersions,
   formatChangelogHeading,
   parseChangelogEntries,
@@ -47,8 +46,4 @@ test("formatChangelogHeading round-trips through the parser and validates input"
   assert.equal(parseChangelogEntries(heading)[0].version, "0.1.87");
   assert.throws(() => formatChangelogHeading("1.2", "2026-11-11"));
   assert.throws(() => formatChangelogHeading("1.2.3", "11/11/2026"));
-});
-
-test("placeholder bullet is a single list item", () => {
-  assert.match(CHANGELOG_PLACEHOLDER_BULLET, /^- TODO\(changelog\)/);
 });

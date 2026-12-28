@@ -263,10 +263,6 @@ function sendTerminalNotification(
   }
 }
 
-function appleScriptString(value: string): string {
-  return JSON.stringify(value);
-}
-
 function sendDesktopNotification(
   title: string,
   body: string,
@@ -282,7 +278,7 @@ function sendDesktopNotification(
   if (backend === "macos") {
     return runCommand("osascript", [
       "-e",
-      `display notification ${appleScriptString(body)} with title ${appleScriptString(title)}`,
+      `display notification ${JSON.stringify(body)} with title ${JSON.stringify(title)}`,
     ]);
   }
   if (backend === "linux") {

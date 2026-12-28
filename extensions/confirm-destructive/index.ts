@@ -1,10 +1,3 @@
-/**
- * Confirm Destructive Actions Extension
- *
- * Prompts for confirmation before destructive session actions (clear, switch, branch).
- * Demonstrates how to cancel session events using the before_* events.
- */
-
 import type {
   ExtensionAPI,
   SessionBeforeSwitchEvent,

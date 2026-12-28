@@ -10,7 +10,6 @@ const dcp = await import(pathToFileURL(modulePath).href);
 const {
   defaultConfig,
   runDynamicContextPruningPipeline,
-  canonicalizeArguments,
   canonicalizeArgumentsJSON,
   buildDedupeKey,
   dedupeStrategy,

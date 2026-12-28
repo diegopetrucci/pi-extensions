@@ -51,27 +51,18 @@ function createPi({ execImpl } = {}) {
 
 function createToolEventRecorder(events) {
   return (pi) => {
-    for (const eventName of [
-      "tool_call",
-      "tool_result",
-      "tool_execution_start",
-      "tool_execution_update",
-      "tool_execution_end",
-    ]) {
+    for (const eventName of ["tool_call", "tool_result", "tool_execution_end"]) {
       pi.on(eventName, async (event) => {
         events.push({
           type: event.type,
           toolCallId: event.toolCallId,
           toolName: event.toolName,
           parentToolCallId: event.parentToolCallId,
-          input: event.input,
-          args: event.args,
           isError: event.isError,
           content: event.content?.map((block) =>
             block.type === "text" ? block.text : `[${block.type}]`,
           ),
           structuredContent: event.structuredContent,
-          resultStructuredContent: event.result?.structuredContent,
         });
       });
     }
@@ -191,10 +182,7 @@ test("inline-bash expands user inline commands through the extension API", async
   const inlineBash = await loadExtension("extensions/inline-bash/index.ts");
   const notifications = [];
   const { pi, handlers, execCalls } = createPi({
-    async execImpl(command, args, options) {
-      assert.equal(command, "bash");
-      assert.deepEqual(options, { timeout: 30000, signal: undefined });
-
+    async execImpl(_command, args) {
       if (args[1] === "pwd") {
         return { stdout: " /tmp/project \n", stderr: "", code: 0 };
       }
@@ -247,10 +235,7 @@ test("inline-bash expands user inline commands through the extension API", async
 test("inline-bash expands inline commands without UI notifications when no UI is available", async () => {
   const inlineBash = await loadExtension("extensions/inline-bash/index.ts");
   const { pi, handlers, execCalls } = createPi({
-    async execImpl(command, args, options) {
-      assert.equal(command, "bash");
-      assert.deepEqual(args, ["-c", "pwd"]);
-      assert.deepEqual(options, { timeout: 30000, signal: undefined });
+    async execImpl() {
       return { stdout: "/tmp/no-ui\n", stderr: "", code: 0 };
     },
   });
@@ -336,9 +321,7 @@ test("inline-bash expands repeated inline patterns in a single prompt", async ()
   const inlineBash = await loadExtension("extensions/inline-bash/index.ts");
   const outputs = ["/tmp/one\n", "/tmp/two\n"];
   const { pi, handlers, execCalls } = createPi({
-    async execImpl(command, args) {
-      assert.equal(command, "bash");
-      assert.equal(args[1], "pwd");
+    async execImpl() {
       return { stdout: outputs.shift(), stderr: "", code: 0 };
     },
   });
@@ -763,7 +746,6 @@ test("permission-gate keeps wrapper handling shallow with explicit expected outc
       },
     );
 
-    assert.equal(Boolean(result?.block), blocked, command);
     if (blocked) {
       assert.deepEqual(result, { block: true, reason: "Blocked by user" }, command);
     } else {

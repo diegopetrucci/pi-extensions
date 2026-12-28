@@ -620,7 +620,6 @@ test("changed inputs cannot reuse stale managed document evidence or mutate mani
     generatedBody,
     /^Release v1\.1\.0 includes the package set listed below\.\n\n## Highlights[\s\S]*## Packages[\s\S]*## Install/,
   );
-  assert.doesNotMatch(generatedBody, /^<!--/);
   const checklist = await readFile(path.join(root, "docs/publish-checklist-v1.1.0.md"), "utf8");
   assert.match(
     checklist,

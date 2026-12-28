@@ -1207,7 +1207,6 @@ export default function reviewExtension(pi: ExtensionAPI) {
   }
 
   async function showReviewSelector(ctx: ExtensionContext): Promise<ReviewTarget | null> {
-    // Determine smart default (but keep the list order stable)
     const smartDefault = await getSmartDefault(ctx);
     const presetItems: SelectItem[] = [...REVIEW_PRESETS];
     const smartDefaultIndex = presetItems.findIndex((item) => item.value === smartDefault);
@@ -1250,7 +1249,6 @@ export default function reviewExtension(pi: ExtensionAPI) {
           noMatch: (text) => theme.fg("warning", text),
         });
 
-        // Preselect the smart default without reordering the list
         if (smartDefaultIndex >= 0) {
           selectList.setSelectedIndex(smartDefaultIndex);
         }
@@ -1472,7 +1470,6 @@ export default function reviewExtension(pi: ExtensionAPI) {
       return null;
     }
 
-    // Sort branches with default branch first
     const sortedBranches = candidateBranches.sort((a, b) => {
       if (a === defaultBranch) return -1;
       if (b === defaultBranch) return 1;

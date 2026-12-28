@@ -259,8 +259,6 @@ test(
   "review parses blocking findings from findings sections and verdict fallbacks",
   { concurrency: false },
   () => {
-    reviewTestApi.resetReviewRuntimeState();
-
     const messageWithTaggedFinding = [
       "## Findings",
       "```md",
@@ -298,8 +296,6 @@ test(
   "review verdict parsing ignores rubric phrasing, handles quoted verdicts, and findings parsing ignores priority legends",
   { concurrency: false },
   () => {
-    reviewTestApi.resetReviewRuntimeState();
-
     const rubricText = ["## Verdict", "- correct or needs attention"].join("\n");
 
     const quotedVerdictText = ["## Verdict", '- "Needs Attention"'].join("\n");
@@ -346,8 +342,6 @@ test(
   "review parses PR references strictly from numbers and GitHub pull request URLs",
   { concurrency: false },
   () => {
-    reviewTestApi.resetReviewRuntimeState();
-
     assert.deepEqual(reviewTestApi.parsePrReference("42"), { prNumber: 42 });
     assert.deepEqual(reviewTestApi.parsePrReference(" 0042 "), { prNumber: 42 });
     assert.deepEqual(
@@ -378,8 +372,6 @@ test(
   "review path parsers preserve quoted path arguments and one-off instructions",
   { concurrency: false },
   () => {
-    reviewTestApi.resetReviewRuntimeState();
-
     assert.deepEqual(reviewTestApi.parseReviewPaths('src\n"docs/space name"\nREADME.md'), [
       "src",
       "docs/space name",
@@ -421,8 +413,6 @@ test(
   "review state and settings helpers keep the latest entries and normalize stored values",
   { concurrency: false },
   () => {
-    reviewTestApi.resetReviewRuntimeState();
-
     const parsedState = reviewTestApi.getReviewState({
       sessionManager: {
         getBranch() {
@@ -572,8 +562,6 @@ test(
   "review prompt helpers build merge-base prompts, fallback prompts, and final prompt sections",
   { concurrency: false },
   async () => {
-    reviewTestApi.resetReviewRuntimeState();
-
     const mergeBasePi = createGitPi(async (_command, args) => {
       if (args[0] === "rev-parse") {
         return { stdout: "origin/main\n", stderr: "", code: 0 };
@@ -1393,8 +1381,6 @@ test(
   "review summary prompt preserves the required handoff sections and reviewer callout guidance",
   { concurrency: false },
   () => {
-    reviewTestApi.resetReviewRuntimeState();
-
     const summaryPrompt = reviewTestApi.REVIEW_SUMMARY_PROMPT;
     assert.match(
       summaryPrompt,
