@@ -411,17 +411,6 @@ test("buildTokensReportHtml renders MCP est. tokens card and Est. tokens columns
       usage: usage({ input: 40, output: 5, cost: 0.08 }),
     }),
   ];
-  const toolCatalog = [
-    {
-      name: "mcp",
-      sourceInfo: {
-        source: "npm:pi-mcp-adapter",
-        path: "extensions/mcp.mjs",
-        scope: "user",
-        origin: "package",
-      },
-    },
-  ];
   const analysis = analyzeSessionEntries(entries, { toolCatalog });
   const html = buildTokensReportHtml(analysis, { generatedAt: "2026-06-17T10:01:00Z" });
 
