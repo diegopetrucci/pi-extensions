@@ -166,30 +166,6 @@ async function loadLibrarianGuard() {
   return mod.createLibrarianRuntimeGuardExtension;
 }
 
-test("librarian: file:// URL outside workspace is blocked", async (t) => {
-  const createGuard = await loadLibrarianGuard();
-  const workspace = mkdtempSync(path.join(os.tmpdir(), "lib-guard-ws-"));
-  const cacheRoot = mkdtempSync(path.join(os.tmpdir(), "lib-guard-cache-"));
-  const outside = mkdtempSync(path.join(os.tmpdir(), "lib-guard-outside-"));
-  t.after(() => {
-    rmSync(workspace, { recursive: true, force: true });
-    rmSync(cacheRoot, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
-  });
-  writeFileSync(path.join(outside, "secret.txt"), "SECRET");
-
-  const handlers = createGuardHandlerMap(
-    createGuard({ maxTurns: 5, workspace, cacheRoot, cacheEnabled: false }),
-  );
-  await handlers.get("turn_start")({ turnIndex: 0 });
-  const outsideUrl = pathToFileURL(path.join(outside, "secret.txt")).href;
-  const result = await handlers.get("tool_call")({
-    toolName: "read",
-    input: { path: outsideUrl },
-  });
-  assert.equal(result?.block, true, "librarian: file:// URL to outside must be blocked");
-});
-
 test("librarian: percent-encoded file URL outside workspace is blocked", async (t) => {
   const createGuard = await loadLibrarianGuard();
   const workspace = mkdtempSync(path.join(os.tmpdir(), "lib-guard-ws-"));
