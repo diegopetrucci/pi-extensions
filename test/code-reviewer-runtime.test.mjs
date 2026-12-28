@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
+import { checkBranchGuard } from "./support/inspection-runtime.mjs";
 import { accumulateAssistantMessages } from "./support/usage-accumulator.mjs";
 
 const loadRuntime = extensionRuntimeLoader("code-reviewer");
@@ -502,26 +503,7 @@ test("runtime guard blocks unsafe calls, rewrites git bash commands, and enforce
   });
 });
 
-test("code-reviewer git branch guard uses a strict read-only flag allowlist", async () => {
-  const mod = await loadRuntime();
-  const { getBlockedBashReason } = mod.__test__;
-  for (const command of [
-    "git branch -v -dv x",
-    "git branch -dv x",
-    "git branch --del x",
-    "git branch -Mv a b",
-    "git branch --mov a b",
-  ]) {
-    assert.notEqual(getBlockedBashReason(command), undefined, command);
-  }
-  for (const command of [
-    "git branch",
-    "git branch -a",
-    "git branch -vv",
-    "git branch --show-current",
-    "git branch --contains HEAD",
-    "git branch --list 'feat/*'",
-  ]) {
-    assert.equal(getBlockedBashReason(command), undefined, command);
-  }
+test("code-reviewer git branch guard uses a strict read-only flag allowlist", async (t) => {
+  const utils = (await loadRuntime()).__test__;
+  await checkBranchGuard(t, utils, utils.createCodeReviewerRuntimeGuardExtension);
 });
