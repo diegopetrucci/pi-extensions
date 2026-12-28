@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 import { AgentSession, DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { sharedConsumers } from "./support/shared-consumers.mjs";
 import { createRuntimeFixture, tools } from "./support/subagent-runtime.mjs";
 
 test("SDK roles mark only their own failed tool results as errors", async (t) => {
@@ -20,6 +21,33 @@ test("SDK roles mark only their own failed tool results as errors", async (t) =>
   }
 });
 
+const singleModelRoles = sharedConsumers("shared/subagent-runtime/single-model.ts").map(
+  ({ name }) => name,
+);
+
+test("single-model roles reject truncated text but account for its usage once", async (t) => {
+  const { run, faux } = await createRuntimeFixture(t);
+  const bind = AgentSession.prototype.bindExtensions;
+  const replies = [];
+  t.mock.method(AgentSession.prototype, "bindExtensions", async function (...args) {
+    await bind.apply(this, args);
+    this.subscribe((event) => {
+      if (event.type === "message_end" && event.message.role === "assistant")
+        replies.push(event.message.usage);
+    });
+  });
+  for (const role of singleModelRoles) {
+    replies.length = 0;
+    faux.setResponses([() => fauxAssistantMessage("partial answer", { stopReason: "length" })]);
+    const result = await run(role);
+    assert.equal(result.details.status, "error", role);
+    assert.doesNotMatch(result.content[0].text, /partial answer/, role);
+    assert.equal(replies.length, 1, role);
+    assert.ok(replies[0].output > 0, role);
+    assert.deepEqual(result.usage, replies[0], role);
+  }
+});
+
 test("single-model roles dispose a session exactly once when extension binding fails", async (t) => {
   const { run } = await createRuntimeFixture(t);
   const bind = AgentSession.prototype.bindExtensions;
@@ -29,7 +57,7 @@ test("single-model roles dispose a session exactly once when extension binding f
   });
   const dispose = t.mock.method(AgentSession.prototype, "dispose");
   const prompt = t.mock.method(AgentSession.prototype, "prompt");
-  for (const role of ["diff-summarizer", "repo-scout", "web-scout"]) {
+  for (const role of singleModelRoles) {
     const before = dispose.mock.callCount();
     const result = await run(role);
     assert.equal(result.details.status, "error", role);

@@ -1,3 +1,4 @@
+import { notifyCommand } from "./notify-command.ts";
 import { formatDuration } from "./duration.ts";
 import { isolatedSession } from "./isolated-session.ts";
 import { addUsage, createEmptyUsage, cacheWarmEntry } from "./child-usage.ts";
@@ -126,26 +127,6 @@ function parseArgs(args: string): ParsedArgs {
   const focus = focusParts.join(" ").trim();
   if (focus) parsed.focus = focus;
   return parsed;
-}
-
-function notifyCommand(
-  ctx: ExtensionCommandContext,
-  message: string,
-  type: NonNullable<Parameters<ExtensionCommandContext["ui"]["notify"]>[1]> = "info",
-): void {
-  if (ctx.hasUI) {
-    ctx.ui.notify(message, type);
-    return;
-  }
-
-  const writer = type === "error" ? console.error : console.log;
-  writer(message);
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function messageContentToText(content: unknown): string {

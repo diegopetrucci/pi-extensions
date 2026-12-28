@@ -143,7 +143,7 @@ test("review HTML preserves replacement tokens in data and pinned runtime assets
   const escapedJsonTokens = "literal:$\\u0026|prefix:$`|suffix:$'";
   const placeholderTokens =
     "__INLINE_ASSET_CONFIG__|__INLINE_TAILWIND_JS__|__INLINE_MONACO_LOADER_JS__|__INLINE_JS__";
-  const runtimeFixture = `${replacementTokens}|${placeholderTokens}`;
+  const runtimeFixture = `${replacementTokens}|${placeholderTokens}|${replacementTokens}`;
   const actualTailwind = await readFile(
     path.join(repoRoot, "node_modules/@tailwindcss/browser/dist/index.global.js"),
     "utf8",
@@ -151,10 +151,6 @@ test("review HTML preserves replacement tokens in data and pinned runtime assets
   const actualMonacoLoader = await readFile(
     path.join(repoRoot, "node_modules/monaco-editor/min/vs/loader.js"),
     "utf8",
-  );
-  assert.ok(
-    actualTailwind.includes("$`"),
-    "the pinned Tailwind bundle should retain the replacement-token regression fixture",
   );
 
   const html = buildReviewHtml(

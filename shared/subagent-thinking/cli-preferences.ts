@@ -1,3 +1,4 @@
+import { preferenceCompletions } from "./preference-completions.ts";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -96,25 +97,7 @@ export function registerCliPreferences(
 
   pi.registerCommand(role, {
     description: `Configure ${label} default model and thinking level for future ${role} tool calls`,
-    getArgumentCompletions: (prefix) => {
-      // Pi replaces the entire argument prefix, including the action and trailing space.
-      const [action, query, extra] = prefix.trimStart().toLowerCase().split(/\s+/);
-      if (extra !== undefined) return null;
-      let values: readonly string[];
-      if (query === undefined) values = ["status", "model", "thinking", "clear"];
-      else if (action === "thinking") values = ["auto", ...THINKING_LEVELS];
-      else if (action === "clear") values = ["all", "model", "thinking"];
-      else if (action === "model") values = ["auto"];
-      else return null;
-
-      const matches = values.filter((value) => value.startsWith(query ?? action));
-      return matches.length > 0
-        ? matches.map((label) => ({
-            label,
-            value: query === undefined ? label : `${action} ${label}`,
-          }))
-        : null;
-    },
+    getArgumentCompletions: preferenceCompletions(["auto", ...THINKING_LEVELS]),
     handler: async (args, ctx) => {
       if (preferenceError) return notifyCommand(ctx, preferenceError, "error");
       const raw = args.trim();

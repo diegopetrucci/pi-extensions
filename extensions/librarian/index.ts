@@ -1,3 +1,5 @@
+import { preferenceCompletions } from "./preference-completions.ts";
+import { formatToolLines } from "./tool-history.ts";
 import { isolatedSession } from "./isolated-session.ts";
 import { isModelAvailabilityError } from "./model-errors.ts";
 import { formatExpandHint } from "./expand-hint.ts";
@@ -1209,25 +1211,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
 
   pi.registerCommand("librarian-config", {
     description: "Configure Librarian subagent model and thinking defaults",
-    getArgumentCompletions: (prefix) => {
-      // Pi replaces the entire argument prefix, including the action and trailing space.
-      const [action, query, extra] = prefix.trimStart().toLowerCase().split(/\s+/);
-      if (extra !== undefined) return null;
-      let values: readonly string[];
-      if (query === undefined) values = ["status", "model", "thinking", "clear"];
-      else if (action === "thinking") values = [...THINKING_LEVELS, "auto"];
-      else if (action === "clear") values = ["all", "model", "thinking"];
-      else if (action === "model") values = ["auto"];
-      else return null;
-
-      const matches = values.filter((value) => value.startsWith(query ?? action));
-      return matches.length > 0
-        ? matches.map((label) => ({
-            label,
-            value: query === undefined ? label : `${action} ${label}`,
-          }))
-        : null;
-    },
+    getArgumentCompletions: preferenceCompletions([...THINKING_LEVELS, "auto"]),
     handler: async (args, ctx) => {
       const tokens = args.trim().split(/\s+/).filter(Boolean);
       const [command = "status", ...rest] = tokens;
@@ -1773,11 +1757,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         "muted",
         toolCount > details.toolCalls.length ? "Recent tools:" : "Tools:",
       );
-      const toolLines = details.toolCalls.slice(expanded ? 0 : -6).map((call) => {
-        const callIcon = call.isError ? theme.fg("error", "✗") : theme.fg("dim", "→");
-        return `${callIcon} ${theme.fg("toolOutput", formatToolCall(call))}`;
-      });
-      if (!expanded && details.toolCalls.length > 6) toolLines.unshift(theme.fg("muted", "…"));
+      const toolLines = formatToolLines(details.toolCalls, expanded, theme, formatToolCall);
 
       if (status === "running") {
         const parts = [header, workspaceLine, modelLine, cacheLine];

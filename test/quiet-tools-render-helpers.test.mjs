@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { stripTerminalFormatting } from "../scripts/check-quiet-tools-runtime.mjs";
+import { quietToolCases } from "./support/quiet-tool-cases.ts";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -55,16 +56,6 @@ function context(overrides = {}) {
     ...overrides,
   };
 }
-
-const quietToolCases = new Map([
-  ["bash", { command: "echo hello" }],
-  ["edit", { file_path: "README.md" }],
-  ["find", { pattern: "src/**/*.ts" }],
-  ["grep", { pattern: "TODO" }],
-  ["ls", { path: "." }],
-  ["read", { path: "README.md" }],
-  ["write", { path: "README.md", content: "" }],
-]);
 
 const bashResult = { content: [{ type: "text", text: "ok" }], details: {}, isError: false };
 
@@ -205,7 +196,7 @@ test("formatMcpCallLine renders tool name + compact JSON args on one line", () =
   );
 });
 
-test("createQuietResolver quiets all seven built-ins and delegates expanded rows", () => {
+test("createQuietResolver quiets all built-ins and delegates expanded rows", () => {
   const baseCall = { type: "base-call", render: () => [] };
   const baseResult = { type: "base-result", render: () => [] };
   const nextRenderers = {
