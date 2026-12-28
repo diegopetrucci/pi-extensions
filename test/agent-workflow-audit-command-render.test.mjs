@@ -3,6 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { initTheme } from "@earendil-works/pi-coding-agent";
+import { getCommand, completionValues } from "./extension-test-helpers.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -88,20 +89,10 @@ function createCommandContext({ model, hasUI = true } = {}) {
   };
 }
 
-function getCommand(harness, name) {
-  const command = harness.commands.get(name);
-  assert.ok(command, `expected ${name} command to be registered`);
-  return command;
-}
-
 function getRenderer(harness, type) {
   const renderer = harness.messageRenderers.get(type);
   assert.equal(typeof renderer, "function", `expected ${type} message renderer to be registered`);
   return renderer;
-}
-
-function completionValues(result) {
-  return result?.map((entry) => entry.value) ?? [];
 }
 
 const theme = {

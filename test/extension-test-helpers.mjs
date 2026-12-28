@@ -1,12 +1,21 @@
+import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
 
-export async function loadExtension(relativePath) {
-  const moduleUrl = pathToFileURL(path.join(repoRoot, relativePath)).href;
-  const extensionModule = await import(moduleUrl);
+let importCounter = 0;
+
+// Reload only the entry point when a test needs fresh module-level state.
+export function loadFreshExtension(relativePath) {
+  return loadExtension(relativePath, { fresh: true });
+}
+
+export async function loadExtension(relativePath, { fresh = false } = {}) {
+  const moduleUrl = pathToFileURL(path.join(repoRoot, relativePath));
+  if (fresh) moduleUrl.searchParams.set("test", String(importCounter++));
+  const extensionModule = await import(moduleUrl.href);
   return extensionModule.default;
 }
 
@@ -52,4 +61,26 @@ export function createExtensionHarness({ execImpl, getSettings } = {}) {
     execCalls,
     sentUserMessages,
   };
+}
+
+export function getCommand(harness, name) {
+  const command = harness.commands.get(name);
+  assert.ok(command, `expected ${name} command to be registered`);
+  return command;
+}
+
+export function getHandler(harness, name) {
+  const handler = harness.handlers.get(name);
+  assert.equal(typeof handler, "function", `expected ${name} handler to be registered`);
+  return handler;
+}
+
+export function completionValues(result) {
+  return result?.map((entry) => entry.value) ?? [];
+}
+
+export function createGuardHandlers(factory) {
+  const { pi, handlers } = createExtensionHarness();
+  factory({ on: pi.on });
+  return handlers;
 }

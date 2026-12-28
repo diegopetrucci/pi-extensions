@@ -2,14 +2,13 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { createExtensionHarness } from "./extension-test-helpers.mjs";
+import { createExtensionHarness, loadFreshExtension } from "./extension-test-helpers.mjs";
 
 const require = createRequire(import.meta.url);
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
-let importCounter = 0;
 
 initTheme("dark");
 
@@ -21,13 +20,6 @@ const plainTheme = {
     return text;
   },
 };
-
-async function loadFreshExtension(relativePath) {
-  const moduleUrl = pathToFileURL(path.join(repoRoot, relativePath));
-  moduleUrl.searchParams.set("test", `${Date.now()}-${importCounter++}`);
-  const extensionModule = await import(moduleUrl.href);
-  return extensionModule.default;
-}
 
 function patchSpawn(t) {
   const childProcess = require("node:child_process");

@@ -10,18 +10,9 @@ import ts from "typescript";
 
 import { createExtensionHarness } from "./extension-test-helpers.mjs";
 import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
+import { setAgentDirEnv, setEnv } from "./support/environment.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-function setEnv(t, key, value) {
-  const original = process.env[key];
-  if (value === undefined) delete process.env[key];
-  else process.env[key] = value;
-  t.after(() => {
-    if (original === undefined) delete process.env[key];
-    else process.env[key] = original;
-  });
-}
 
 async function loadLibrarianWithSessionHook(t) {
   const root = await mkdtemp(path.join(repoRoot, "test/.tmp-librarian-mcp-leak-"));
@@ -91,7 +82,7 @@ test("librarian disposes a bind-failed session before the next model attempt", a
   const agentDir = await mkdtemp(path.join(os.tmpdir(), "librarian-mcp-leak-agent-"));
   await mkdir(path.join(agentDir, "extensions"), { recursive: true });
   t.after(() => rm(agentDir, { recursive: true, force: true }));
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
+  setAgentDirEnv(t, agentDir);
   for (const key of ["TMPDIR", "TMP", "TEMP"]) setEnv(t, key, agentDir);
 
   const { librarian, sessionMock } = await loadLibrarianWithSessionHook(t);
@@ -184,7 +175,7 @@ async function createRunFixture(t, cacheEnabled = true) {
     JSON.stringify({ cacheEnabled }),
   );
   for (const key of ["TMPDIR", "TMP", "TEMP"]) setEnv(t, key, root);
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
+  setAgentDirEnv(t, agentDir);
   setEnv(t, "PI_LIBRARIAN_CACHE_ROOT", cacheRoot);
 
   const { librarian, sessionMock } = await loadLibrarianWithSessionHook(t);

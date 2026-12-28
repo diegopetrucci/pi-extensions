@@ -2,18 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
+import { createGuardHandlers } from "./extension-test-helpers.mjs";
 
 const loadRuntime = extensionRuntimeLoader("test-runner");
-
-function createGuardHandlers(factory) {
-  const handlers = new Map();
-  factory({
-    on(eventName, handler) {
-      handlers.set(eventName, handler);
-    },
-  });
-  return handlers;
-}
 
 test("registers test_runner with steps/context/cwd params", async () => {
   const mod = await loadRuntime();

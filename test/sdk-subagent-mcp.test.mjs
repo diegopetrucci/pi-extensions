@@ -36,6 +36,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { setAgentDirEnv } from "./support/environment.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixtureServerPath = path.join(repoRoot, "test/fixtures/mcp-fixture-server.mjs");
@@ -144,16 +145,6 @@ const EXTENSIONS = [
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
-
-function setEnv(t, key, value) {
-  const original = process.env[key];
-  if (value === undefined) delete process.env[key];
-  else process.env[key] = value;
-  t.after(() => {
-    if (original === undefined) delete process.env[key];
-    else process.env[key] = original;
-  });
-}
 
 async function waitUntil(predicate, { timeoutMs = 5000, intervalMs = 50 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -323,7 +314,7 @@ async function checkProjectTrust(t, { hostTrusted, differentCwd = false, expectP
   t.after(() => rm(root, { recursive: true, force: true }));
 
   const { agentDir, projectDir, globalPidFile, projectPidFile } = await makeTrustFixture(root);
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
+  setAgentDirEnv(t, agentDir);
 
   const mod = await loadExtension("extensions/code-reviewer/index.ts");
   const {
@@ -413,7 +404,7 @@ for (const ext of EXTENSIONS) {
       ),
     );
 
-    setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
+    setAgentDirEnv(t, agentDir);
 
     const mod = await loadExtension(ext.source);
     const { SUBAGENT_MCP_TOOLS } = mod.__test__;
@@ -502,7 +493,7 @@ for (const ext of EXTENSIONS) {
       ),
     );
 
-    setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
+    setAgentDirEnv(t, agentDir);
 
     const mod = await loadExtension(ext.source);
     const { SUBAGENT_MCP_TOOLS } = mod.__test__;
@@ -586,7 +577,7 @@ test("absent-factories fallback: session builds cleanly when namespace lacks MCP
 
   const agentDir = path.join(root, "agent");
   await mkdir(agentDir, { recursive: true });
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
+  setAgentDirEnv(t, agentDir);
 
   const settingsManager = SettingsManager.inMemory({}, { projectTrusted: false });
   const resourceLoader = new DefaultResourceLoader({
@@ -706,7 +697,7 @@ for (const ext of EXTENSIONS) {
       ),
     );
 
-    setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
+    setAgentDirEnv(t, agentDir);
 
     const mod = await loadExtension(ext.source);
     const { createMcpSubagentFactories, disposeSubagentSession } = mod.__test__;

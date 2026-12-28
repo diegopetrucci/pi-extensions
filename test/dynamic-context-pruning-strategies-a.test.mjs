@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createPruningMessages } from "./support/pruning-messages.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const modulePath = path.join(repoRoot, "extensions/dynamic-context-pruning/index.ts");
@@ -16,56 +17,7 @@ const {
   errorPurgeStrategy,
 } = dcp;
 
-// ---------------------------------------------------------------------------
-// Helpers to build minimal message fixtures
-// ---------------------------------------------------------------------------
-
-function userMsg(text, timestamp) {
-  return { role: "user", content: text, timestamp };
-}
-
-function assistantToolCall(id, name, args, timestamp) {
-  return {
-    role: "assistant",
-    content: [{ type: "toolCall", id, name, arguments: args }],
-    timestamp,
-  };
-}
-
-function assistantText(text, timestamp) {
-  return { role: "assistant", content: [{ type: "text", text }], timestamp };
-}
-
-function toolResultMsg(toolCallId, toolName, text, isError, timestamp) {
-  return {
-    role: "toolResult",
-    toolCallId,
-    toolName,
-    content: [{ type: "text", text }],
-    isError,
-    timestamp,
-  };
-}
-
-let ts = 0;
-function nextTs() {
-  ts += 1;
-  return ts;
-}
-
-/** A single turn: user message, then an assistant tool call + its result. */
-function toolCallTurn(toolCallId, toolName, args, resultText, isError = false) {
-  return [
-    userMsg(`turn for ${toolCallId}`, nextTs()),
-    assistantToolCall(toolCallId, toolName, args, nextTs()),
-    toolResultMsg(toolCallId, toolName, resultText, isError, nextTs()),
-  ];
-}
-
-/** A single turn with just a user message + plain assistant text (no tool call). */
-function plainTurn(label) {
-  return [userMsg(`user says ${label}`, nextTs()), assistantText(`ok ${label}`, nextTs())];
-}
+const { toolCallTurn, plainTurn } = createPruningMessages();
 
 function propose(strategy, messages, configOverrides = {}) {
   const config = { ...defaultConfig(), ...configOverrides };

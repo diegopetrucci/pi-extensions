@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createPruningMessages } from "./support/pruning-messages.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const modulePath = path.join(repoRoot, "extensions/dynamic-context-pruning/index.ts");
@@ -23,32 +24,7 @@ const {
 // persisted/replayed decisions bypass the floor.
 // ---------------------------------------------------------------------------
 
-function userMsg(text, timestamp) {
-  return { role: "user", content: text, timestamp };
-}
-
-function assistantToolCall(id, name, args, timestamp) {
-  return {
-    role: "assistant",
-    content: [{ type: "toolCall", id, name, arguments: args }],
-    timestamp,
-  };
-}
-
-function assistantText(text, timestamp) {
-  return { role: "assistant", content: [{ type: "text", text }], timestamp };
-}
-
-function toolResultMsg(toolCallId, toolName, text, isError, timestamp) {
-  return {
-    role: "toolResult",
-    toolCallId,
-    toolName,
-    content: [{ type: "text", text }],
-    isError,
-    timestamp,
-  };
-}
+const { nextTs, userMsg, assistantToolCall, toolCallTurn, plainTurn } = createPruningMessages();
 
 function imageToolResultMsg(toolCallId, toolName, timestamp) {
   return {
@@ -59,24 +35,6 @@ function imageToolResultMsg(toolCallId, toolName, timestamp) {
     isError: false,
     timestamp,
   };
-}
-
-let ts = 0;
-function nextTs() {
-  ts += 1;
-  return ts;
-}
-
-function toolCallTurn(toolCallId, toolName, args, resultText) {
-  return [
-    userMsg(`turn for ${toolCallId}`, nextTs()),
-    assistantToolCall(toolCallId, toolName, args, nextTs()),
-    toolResultMsg(toolCallId, toolName, resultText, false, nextTs()),
-  ];
-}
-
-function plainTurn(label) {
-  return [userMsg(`user says ${label}`, nextTs()), assistantText(`ok ${label}`, nextTs())];
 }
 
 /** A fake strategy that proposes a fixed set of decisions, for precise control over inputs. */
@@ -188,8 +146,8 @@ test("minCharsSaved: a fresh automatic proposal at/above the floor is kept and a
 
 test("minCharsSaved: an image-only tool-result candidate bypasses the raw-text floor and reaches the gate", (t) => {
   const messages = [
-    userMsg("turn for call_1", nextTs()),
-    assistantToolCall("call_1", "bash", { cmd: "screenshot" }, nextTs()),
+    userMsg("turn for call_1"),
+    assistantToolCall("call_1", "bash", { cmd: "screenshot" }),
     imageToolResultMsg("call_1", "bash", nextTs()),
     ...plainTurn("after"),
   ];

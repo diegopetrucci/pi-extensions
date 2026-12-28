@@ -7,7 +7,13 @@ import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { streamSimple as streamAnthropicSimple } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { streamSimple as streamOpenAIResponsesSimple } from "@earendil-works/pi-ai/api/openai-responses";
 import { ANTHROPIC_MODELS as CATALOG_ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models";
-import { createExtensionHarness, loadExtension } from "./extension-test-helpers.mjs";
+import { setAgentDirEnv as setAgentDir } from "./support/environment.mjs";
+import {
+  createExtensionHarness,
+  loadExtension,
+  getCommand as getRegisteredCommand,
+  getHandler,
+} from "./extension-test-helpers.mjs";
 
 const OPENAI_CANONICAL_BASE_URL = "https://api.openai.com/v1";
 const OPENAI_CODEX_MODELS = [
@@ -55,15 +61,6 @@ function setupTempDirs(t) {
   return { agentDir, projectDir, nestedDir };
 }
 
-function setAgentDir(t, agentDir) {
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  t.after(() => {
-    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previous;
-  });
-}
-
 function writeConfig(filePath, config) {
   writeFileSync(filePath, `${JSON.stringify(config, null, 2)}\n`);
 }
@@ -102,16 +99,8 @@ function createContext({ cwd, model, trusted = true, hasUI = true, oauth = false
   return { ctx, statuses, notifications, oauthCalls };
 }
 
-function getHandler(harness, name) {
-  const handler = harness.handlers.get(name);
-  assert.equal(typeof handler, "function", `expected ${name} handler`);
-  return handler;
-}
-
 function getCommand(harness, name = "fast") {
-  const command = harness.commands.get(name);
-  assert.ok(command, `expected /${name} command`);
-  return command;
+  return getRegisteredCommand(harness, name);
 }
 
 function ultrafastModel(overrides = {}) {

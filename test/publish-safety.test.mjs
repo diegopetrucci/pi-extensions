@@ -16,7 +16,13 @@ import path from "node:path";
 import test from "node:test";
 import ts from "typescript";
 import { CHANGELOG_FILE_NAME, changelogEnabled } from "../scripts/changelog.mjs";
-import { getWorkspacePackageDefs, repoRoot } from "./workspace-package-helpers.mjs";
+import {
+  getWorkspacePackageDefs,
+  repoRoot,
+  getRuntimeDeclarations,
+  readJson,
+  toPosix,
+} from "./workspace-package-helpers.mjs";
 
 let packagePackCache;
 const localModuleExtensions = [
@@ -46,12 +52,8 @@ const publishablePackages = [
   ...getWorkspacePackageDefs(),
 ];
 
-function toPosix(filePath) {
-  return filePath.split(path.sep).join("/");
-}
-
 function readManifest(packageDef) {
-  return JSON.parse(readFileSync(path.join(repoRoot, packageDef.manifestPath), "utf8"));
+  return readJson(path.join(repoRoot, packageDef.manifestPath));
 }
 
 function collectDirectoryFiles(rootPath) {
@@ -218,21 +220,6 @@ function resolveLocalModule(importerPath, specifier) {
   }
 
   return undefined;
-}
-
-function getRuntimeDeclarations(manifest) {
-  const declarations = [];
-  const pi = manifest.pi ?? {};
-
-  if (Array.isArray(pi.extensions)) {
-    declarations.push(...pi.extensions.map((entry) => ({ kind: "extension", entry })));
-  }
-
-  if (Array.isArray(pi.skills)) {
-    declarations.push(...pi.skills.map((entry) => ({ kind: "skill", entry })));
-  }
-
-  return declarations;
 }
 
 function getStandaloneExtensionEntries(manifest) {

@@ -7,18 +7,9 @@ import path from "node:path";
 import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
 import { checkBranchGuard } from "./support/inspection-runtime.mjs";
 import { accumulateAssistantMessages } from "./support/usage-accumulator.mjs";
+import { createGuardHandlers } from "./extension-test-helpers.mjs";
 
 const loadRuntime = extensionRuntimeLoader("code-reviewer");
-
-function createGuardHandlers(factory) {
-  const handlers = new Map();
-  factory({
-    on(eventName, handler) {
-      handlers.set(eventName, handler);
-    },
-  });
-  return handlers;
-}
 
 test("aggregates usage across assistant and compaction session events", async () => {
   const mod = await loadRuntime();

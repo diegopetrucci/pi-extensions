@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createExtensionHarness, loadExtension } from "./extension-test-helpers.mjs";
+import {
+  createExtensionHarness,
+  loadExtension,
+  getCommand,
+  getHandler,
+} from "./extension-test-helpers.mjs";
 
 const contextCapModuleUrl = new URL("../extensions/context-cap/index.ts", import.meta.url).href;
 
@@ -46,18 +51,6 @@ function createContextCapHarness(settings) {
   return settings === undefined
     ? createExtensionHarness()
     : createExtensionHarness({ getSettings: () => settings });
-}
-
-function getCommand(harness, name) {
-  const command = harness.commands.get(name);
-  assert.ok(command, `expected ${name} command to be registered`);
-  return command;
-}
-
-function getHandler(harness, name) {
-  const handler = harness.handlers.get(name);
-  assert.equal(typeof handler, "function", `expected ${name} handler to be registered`);
-  return handler;
 }
 
 function completionValues(result) {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createExtensionHarness } from "../extension-test-helpers.mjs";
+import { setAgentDirEnv } from "./environment.mjs";
 
 const sdkToolRoles = [
   "developer",
@@ -26,12 +27,7 @@ export async function createRuntimeFixture(
 ) {
   const cwd = await mkdtemp(path.join(os.tmpdir(), "pi-child-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = cwd;
-  t.after(() => {
-    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previous;
-  });
+  setAgentDirEnv(t, cwd);
   const runtime = await ModelRuntime.create({
     authPath: path.join(cwd, "auth.json"),
     modelsPath: null,

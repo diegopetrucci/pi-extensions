@@ -3,19 +3,9 @@ import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:f
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import { createExtensionHarness } from "./extension-test-helpers.mjs";
-
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-let importCounter = 0;
-
-async function loadFreshExtension(relativePath) {
-  const moduleUrl = pathToFileURL(path.join(repoRoot, relativePath));
-  moduleUrl.searchParams.set("test", `${Date.now()}-${importCounter++}`);
-  const extensionModule = await import(moduleUrl.href);
-  return extensionModule.default;
-}
+import { setAgentDirEnv, setEnv as setEnvVar } from "./support/environment.mjs";
+import { createExtensionHarness, loadFreshExtension } from "./extension-test-helpers.mjs";
 
 function setupTempDirs(t) {
   const rootDir = mkdtempSync(path.join(os.tmpdir(), "brrr-extension-test-"));
@@ -27,35 +17,6 @@ function setupTempDirs(t) {
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
 
   return { agentDir, projectDir };
-}
-
-function setAgentDirEnv(t, agentDir) {
-  const original = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  t.after(() => {
-    if (original === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
-      return;
-    }
-    process.env.PI_CODING_AGENT_DIR = original;
-  });
-}
-
-function setEnvVar(t, name, value) {
-  const original = process.env[name];
-  if (value === undefined) {
-    delete process.env[name];
-  } else {
-    process.env[name] = value;
-  }
-
-  t.after(() => {
-    if (original === undefined) {
-      delete process.env[name];
-      return;
-    }
-    process.env[name] = original;
-  });
 }
 
 function stubIdleDetection(t) {
