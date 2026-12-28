@@ -150,6 +150,7 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
 
   for (const rawLine of stripControls(markdown).split("\n")) {
     const line = rawLine.replace(/^[\s>]+/, "").trimEnd();
+    if (!line) continue;
     const marker = inComment ? undefined : /^(?:`{3,}|~{3,})/.exec(line)?.[0];
     if (fence) {
       if (marker?.startsWith(fence) && marker === line) fence = undefined;

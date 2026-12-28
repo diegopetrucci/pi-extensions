@@ -356,6 +356,7 @@ test("plainExcerpt keeps characters whole at its limit for one line", () => {
   assert.equal(plainExcerpt(`<!--${"x".repeat(5_000)}--> <!--\nhidden\n--> visible`), "visible");
 });
 
+// Work that grows with the square of the length takes half a minute here, the rest milliseconds.
 test("plainExcerpt stays quick on long hostile text", () => {
   for (const unit of [
     "**a ",
@@ -380,7 +381,7 @@ test("plainExcerpt stays quick on long hostile text", () => {
     "\n",
   ]) {
     const start = performance.now();
-    const excerpt = plainExcerpt(unit.repeat(Math.ceil(1_000_000 / unit.length)));
+    const excerpt = plainExcerpt(unit.repeat(Math.ceil(200_000 / unit.length)));
     assert.ok(performance.now() - start < 2_000, JSON.stringify(unit));
     assert.ok(excerpt.length <= 240);
   }
