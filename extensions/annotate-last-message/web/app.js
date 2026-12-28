@@ -143,10 +143,6 @@ function renderInlineTokens(parent, tokens) {
         parent.append(urlSpan);
         break;
       }
-      default:
-        if (typeof token.text === "string") {
-          parent.append(document.createTextNode(token.text));
-        }
     }
   }
 }
