@@ -380,8 +380,6 @@ function createResultForTool(toolName) {
       });
     case "write":
       return makeTextResult("runtime write completed", 3333);
-    default:
-      return makeTextResult("runtime tool output", 1111);
   }
 }
 
@@ -401,8 +399,6 @@ function createArgsForTool(toolName) {
       return { path: "edit-target.txt", edits: [{ oldText: "old line", newText: "new line" }] };
     case "write":
       return { path: "write-target.md", content: "runtime write content\n" };
-    default:
-      return { input: "runtime" };
   }
 }
 
@@ -886,7 +882,6 @@ async function writeSeededSmokeFixtures(root, piPackageDir, candidateEntry, cand
   await mkdir(sessionDir, { recursive: true });
   await writeFile(path.join(cwd, "edit-target.txt"), "old line\n", "utf8");
   await writeFile(path.join(cwd, "write-target.md"), "before\n", "utf8");
-  await writeFile(path.join(cwd, "read-target.txt"), "seeded read content\n", "utf8");
   await writeFile(path.join(cwd, "image.png"), Buffer.from(ONE_PIXEL_PNG, "base64"));
 
   const entries = [];
