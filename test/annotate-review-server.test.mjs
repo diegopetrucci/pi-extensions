@@ -248,10 +248,6 @@ test("asset discovery rejects incompatible dependency versions", async () => {
   );
   assert.throws(() => resolveTailwindBrowserPath(layout.extensionDir), /expected \^4\.3\.2/);
 
-  await writeFile(
-    tailwindManifest,
-    JSON.stringify({ name: "@tailwindcss/browser", version: "4.3.2" }),
-  );
   await writeFile(monacoManifest, JSON.stringify({ name: "monaco-editor", version: "0.53.0" }));
   assert.throws(() => resolveMonacoVsDirectory(layout.extensionDir), /expected 0\.52\.2/);
 });
