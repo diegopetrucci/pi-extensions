@@ -296,6 +296,14 @@ test("footer status helpers parse PR JSON and ignore invalid payloads", async (t
           number: 17,
         },
       );
+      assert.equal(
+        testing.parsePullRequestJson('{"number":42,"headRefName":"other"}', "feature"),
+        undefined,
+      );
+      assert.equal(
+        testing.parsePullRequestJson('{"number":42,"headRefName":"other"}', "42"),
+        undefined,
+      );
       assert.deepEqual(testing.parsePullRequestJson('{"number":"44"}'), { number: "44" });
       assert.equal(testing.parsePullRequestJson(""), undefined);
       assert.equal(testing.parsePullRequestJson("not json"), undefined);
@@ -454,7 +462,11 @@ test("footer status caches use fake runners and clocks without invoking real git
         calls.map(({ command, args, cwd }) => ({ command, args, cwd })),
         [
           { command: "git", args: [...testing.GIT_STATUS_ARGS], cwd: "/tmp/footer-status" },
-          { command: "gh", args: [...testing.GH_PR_VIEW_ARGS], cwd: "/tmp/footer-status" },
+          {
+            command: "gh",
+            args: [...testing.GH_PR_VIEW_ARGS, "feature/footer-tests"],
+            cwd: "/tmp/footer-status",
+          },
         ],
       );
 
@@ -1501,7 +1513,7 @@ test(
         },
         {
           command: "gh",
-          args: [...gitFooterTesting.GH_PR_VIEW_ARGS],
+          args: [...gitFooterTesting.GH_PR_VIEW_ARGS, "main"],
           cwd: "/tmp/git-footer-trust",
         },
       ],
