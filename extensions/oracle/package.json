@@ -16,6 +16,7 @@
     "directory": "extensions/oracle"
   },
   "files": [
+    "mcp-names.ts",
     "model-errors.ts",
     "cli-preferences.ts",
     "cli-attempts.ts",

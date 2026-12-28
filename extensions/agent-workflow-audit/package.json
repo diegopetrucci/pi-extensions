@@ -17,6 +17,7 @@
     "directory": "extensions/agent-workflow-audit"
   },
   "files": [
+    "mcp-names.ts",
     "index.ts",
     "read-range.ts",
     "child-usage.ts",

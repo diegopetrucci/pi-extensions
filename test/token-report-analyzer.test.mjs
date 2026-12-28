@@ -1401,3 +1401,23 @@ test("delayed tool results share one call owner even with reused IDs", () => {
   const untimed = analyzeSessionEntries(entries.map((e) => ({ ...e, timestamp: undefined })));
   assert.deepEqual(errors(untimed), [1, 0, 1]);
 });
+
+test("native MCP resources and server calls retain attribution with or without the built-in catalog", () => {
+  const names = [
+    "mcp__test__lookup",
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+    "read_mcp_resource",
+  ];
+  const entry = assistantEntry("a", null, "t", {
+    content: names.map((name, i) => ({ type: "toolCall", id: String(i), name, arguments: {} })),
+  });
+  for (const toolCatalog of [
+    [],
+    names.map((name) => ({ name, sourceInfo: { path: "builtin:mcp", source: "builtin" } })),
+  ]) {
+    const result = analyzeSessionEntries([entry], { toolCatalog });
+    assert.equal(result.tools.mcpCalls, 4);
+    assert.equal(result.tools.bySource[0].source.kind, "mcp-direct");
+  }
+});

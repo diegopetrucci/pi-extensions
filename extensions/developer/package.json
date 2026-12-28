@@ -16,6 +16,7 @@
     "directory": "extensions/developer"
   },
   "files": [
+    "mcp-names.ts",
     "index.ts",
     "read-range.ts",
     "subagent-thinking.ts",

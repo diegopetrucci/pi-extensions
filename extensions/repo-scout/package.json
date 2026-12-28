@@ -16,6 +16,7 @@
     "directory": "extensions/repo-scout"
   },
   "files": [
+    "mcp-names.ts",
     "index.ts",
     "inspection-guard.ts",
     "read-range.ts",

@@ -10,14 +10,8 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import * as piCodingAgent from "@earendil-works/pi-coding-agent";
 
-const NATIVE_PREFIX = "mcp__";
-const EXACT_NAMES = [
-  "tool_search",
-  "list_mcp_resources",
-  "list_mcp_resource_templates",
-  "read_mcp_resource",
-] as const;
-
+import { NATIVE_PREFIX, RESOURCE_NAMES } from "./mcp-names.ts";
+const EXACT_NAMES = ["tool_search", ...RESOURCE_NAMES] as const;
 export const SUBAGENT_MCP_TOOLS = [`${NATIVE_PREFIX}*`, ...EXACT_NAMES] as const;
 export function isSubagentMcpTool(toolName: string): boolean {
   return toolName.startsWith(NATIVE_PREFIX) || EXACT_NAMES.some((name) => name === toolName);
