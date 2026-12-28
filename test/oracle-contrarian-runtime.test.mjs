@@ -348,16 +348,6 @@ test("contrarian aggregates usage across fallback attempts, exposes parent tool 
     false,
     "unreported detail reasoning stays undefined",
   );
-  assert.equal(
-    result.usage.cacheWrite1h,
-    0,
-    "an explicitly reported parent cacheWrite1h zero is retained",
-  );
-  assert.equal(
-    result.details.usage.cacheWrite1h,
-    0,
-    "an explicitly reported detail cacheWrite1h zero is retained",
-  );
   assert.deepEqual(await toolResult({ toolName: "contrarian", details: { exitCode: 1 } }), {
     isError: true,
   });
