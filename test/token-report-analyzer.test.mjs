@@ -883,26 +883,6 @@ const resultsView = () => [
     toolCalls: [],
   },
 ];
-const telemetryView = () => ({
-  schemaVersion: 1,
-  run: { runId: "run-1", mode: "single", agent: "worker" },
-  steps: [
-    {
-      index: 0,
-      agent: "worker",
-      model: "m-child",
-      usage: { ...CHILD_USAGE, turns: 1 },
-      activity: {},
-      timing: {},
-      outcome: {},
-    },
-  ],
-  usage: { ...CHILD_USAGE, turns: 1 },
-  timing: {},
-  outcome: {},
-  provenance: {},
-  controls: {},
-});
 
 function analyzeSubagentSession(details, { resultUsage, extra = [] } = {}) {
   return analyzeSessionEntries(
