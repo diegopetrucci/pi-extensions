@@ -714,7 +714,6 @@ function selectionModel(result) {
   const model = result.selection;
   return {
     modelId: model.modelId ?? model.id,
-    modelName: model.modelName ?? model.name,
   };
 }
 
