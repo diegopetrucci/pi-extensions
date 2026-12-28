@@ -9,6 +9,8 @@ import {
   bindAttempt,
   watchCaller,
   classifyRunFailure,
+  type SystemPromptOptions,
+  type SessionModel,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -17,7 +19,6 @@ import {
 } from "./subagent-runtime.ts";
 import {
   type ThinkingLevel,
-  type ThinkingLevelMap,
   type ModelAttemptDetails,
   applyModelAttemptDetails,
   resolveThinkingWithNote,
@@ -26,6 +27,7 @@ import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import type { CheckoutRunDetails, ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -44,7 +46,7 @@ import {
   createAgentSession,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
@@ -68,38 +70,12 @@ const RepoScoutParams = Type.Object({
   ),
 });
 
-type ToolCall = {
-  name: string;
-  args: unknown;
-};
+type RunDetails = CheckoutRunDetails & ModelAttemptDetails;
 
-type RunStatus = "running" | "done" | "error" | "aborted";
-
-type RunDetails = ModelAttemptDetails & {
-  status: RunStatus;
-  cwd: string;
-  turns: number;
-  toolCallCount: number;
-  toolCalls: ToolCall[];
-  startedAt: number;
-  endedAt?: number;
-  error?: string;
-};
-
-type PiModel = {
-  provider: string;
-  id: string;
-  name?: string;
-  reasoning?: boolean;
-  contextWindow?: number;
-  maxTokens?: number;
-  thinkingLevelMap?: ThinkingLevelMap;
-};
-
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-type CreateAgentSessionModel = CreateAgentSessionOptions["model"];
-
-function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
+function resolveThinkingLevel(
+  model: SessionModel | undefined,
+  requested: ThinkingLevel | undefined,
+) {
   return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
 }
 
@@ -112,15 +88,11 @@ const createRepoScoutRuntimeGuardExtension = inspectionGuard({
   guardBashCommand,
 });
 
-function buildSystemPrompt(options: {
-  cwd: string;
-  maxTurns: number;
-  maxRunSeconds: number;
-}): string {
+function buildSystemPrompt(options: SystemPromptOptions): string {
   return `You are the repo scout, an isolated read-only agent running inside the repo-scout package. Your job is to quickly inspect the current repository and return a concise, evidence-backed report so the caller avoids wrong-stack assumptions.\n\nWorking directory: ${options.cwd}\nTurn budget: ${options.maxTurns} turns total, including your final answer.\nWall-clock budget: ${options.maxRunSeconds} seconds.\n\nYou are read-only. Do not modify files, install dependencies, or use the network except through read-only gh. Available tools are read, grep, find, ls, and bash. Use the built-in read, grep, find, and ls tools for local file inspection. Use bash only for a single read-only git, gh, or pwd invocation. A runtime guard blocks write/edit tools, shell pipelines/control operators, redirection, mutating git/gh commands, npm/publish commands, path traversal outside the checkout, and other filesystem mutation. Configured MCP tools are also available and run without confirmation; use them only for read-only research or inspection within your assignment and avoid mutations; if a tool's side effects are uncertain, do not call it. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.\n\n## Scope and stop rules\n\n- Stay limited to repository orientation: stack, conventions, commands, hotspots, and implementation-relevant unknowns.\n- Inspect only the minimum representative files needed to answer those questions; do not drift into exhaustive code review, full diff analysis, task planning, or implementation design unless the caller explicitly asks.\n- Stop once you can give a confident orientation report or an explicit uncertainty/blocker.\n\n## Scan process\n\n1. Identify the repository root with \`git rev-parse --show-toplevel\` if available; otherwise use the working directory.\n2. Inspect top-level layout and signature files.\n3. Detect stack from evidence, not guesses:\n   - JavaScript/TypeScript: \`package.json\`, lockfiles, \`tsconfig.json\`.\n   - Python: \`pyproject.toml\`, requirements, lockfiles.\n   - Rust: \`Cargo.toml\`.\n   - Go: \`go.mod\`.\n   - Java/Kotlin: Gradle/Maven files.\n   - .NET: solution/project files.\n   - Ruby/PHP/Terraform/container/CI files as applicable.\n4. Identify build, test, lint, typecheck, format, and release commands from config.\n5. Sample representative source files only when needed to infer conventions.\n6. If you are uncertain, say so and state what would disambiguate it.\n\nReport blockers in your final result instead of asking questions; you cannot ask follow-up questions. Repository inspection that is blocked, or a required assumption that cannot be resolved from files, is such a blocker.\n\n## Output\n\nReturn a single concise markdown report:\n\n# Repository scout report\n\n## Detected stack\n- Languages, frameworks, build/packaging, runtime/deployment, each with evidence paths.\n\n## Conventions\n- Formatting/linting, type checking, testing, docs/changelog, error handling/configuration patterns, each with evidence paths.\n\n## Commands\n- First-choice aggregate command if one exists.\n- Otherwise the smallest set of exact commands for validation, with evidence paths.\n\n## Project hotspots\n- Main entry points and high-change directories/files with one-line reasons.\n\n## Do and don't patterns\n- Concrete patterns the repo uses or avoids, with evidence paths.\n\n## Open questions\n- Only questions that materially affect implementation and cannot be answered from the repository.`;
 }
 
-function buildUserPrompt(input: { task?: string }, cwd: string): string {
+function buildUserPrompt(input: Omit<Static<typeof RepoScoutParams>, "cwd">, cwd: string): string {
   return `Local checkout: ${cwd}\n\nOptional focus:\n${input.task?.trim() ? input.task : "(not provided; produce a general repository orientation report)"}\n\nScan the repository using the required output format. Do not modify anything.`;
 }
 
@@ -241,7 +213,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
         emit();
         signal?.throwIfAborted();
 
-        const model = ctx.model as PiModel | undefined;
+        const model = ctx.model;
         if (!model)
           throw new Error(
             "No active session model is available. Select a model before using repo_scout.",
@@ -287,7 +259,7 @@ export default function repoScoutExtension(pi: ExtensionAPI) {
               resourceLoader,
               settingsManager: isolatedSettingsManager,
               sessionManager: SessionManager.inMemory(cwd),
-              model: model as CreateAgentSessionModel,
+              model,
               thinkingLevel: thinking.effective,
               tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
             }),

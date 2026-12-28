@@ -1,5 +1,5 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { createTurnGuard } from "./subagent-runtime.ts";
+import { createTurnGuard, type CheckoutGuardOptions } from "./subagent-runtime.ts";
 
 export const MAX_TURNS = 8;
 export const MAX_RUN_MS = 8 * 60 * 1000;
@@ -18,11 +18,7 @@ type InspectionPolicy = {
 
 export function inspectionGuard(policy: InspectionPolicy) {
   const { role, isSubagentMcpTool, checkInspectionPath, guardBashCommand } = policy;
-  return (options: {
-    cwd: string;
-    turnsUsed?: () => number;
-    maxTurns: number;
-  }): ExtensionFactory => {
+  return (options: CheckoutGuardOptions): ExtensionFactory => {
     return (pi) => {
       const turn = createTurnGuard(options);
 

@@ -32,17 +32,13 @@ export interface UsageWindow {
   windowSeconds?: number;
 }
 
-export interface UsageSnapshot {
-  primary?: UsageWindow;
-  secondary?: UsageWindow;
+export interface UsageSnapshot extends Partial<Record<UsageSlot, UsageWindow>> {
   fetchedAt: number;
 }
 
 export const USAGE_SLOTS = ["primary", "secondary"] as const;
-export type UsageSummaryWindowsConfig = Record<
-  (typeof USAGE_SLOTS)[number],
-  { enabled: boolean; label: string }
->;
+type UsageSlot = (typeof USAGE_SLOTS)[number];
+export type UsageSummaryWindowsConfig = Record<UsageSlot, { enabled: boolean; label: string }>;
 
 function normalizeUsedPercent(value?: number): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;

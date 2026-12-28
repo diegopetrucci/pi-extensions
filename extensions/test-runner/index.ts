@@ -2,6 +2,9 @@ import {
   bindAttempt,
   watchCaller,
   classifyRunFailure,
+  type TurnGuardOptions,
+  type SystemPromptOptions,
+  type SessionModel,
   createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
@@ -11,7 +14,6 @@ import {
 } from "./subagent-runtime.ts";
 import {
   type ThinkingLevel,
-  type ThinkingLevelMap,
   type ModelAttemptDetails,
   applyModelAttemptDetails,
   resolveThinkingWithNote,
@@ -20,6 +22,7 @@ import * as fs from "node:fs/promises";
 import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import type { CheckoutRunDetails, ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
   SUBAGENT_MCP_TOOLS,
@@ -37,7 +40,7 @@ import {
   createAgentSession,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
@@ -66,48 +69,20 @@ const TestRunnerParams = Type.Object({
   ),
 });
 
-type ToolCall = {
-  name: string;
-  args: unknown;
-};
+type RunDetails = CheckoutRunDetails &
+  ModelAttemptDetails &
+  Pick<Static<typeof TestRunnerParams>, "steps">;
 
-type RunStatus = "running" | "done" | "error" | "aborted";
-
-type RunDetails = ModelAttemptDetails & {
-  status: RunStatus;
-  cwd: string;
-  steps: string[];
-  turns: number;
-  toolCallCount: number;
-  toolCalls: ToolCall[];
-  startedAt: number;
-  endedAt?: number;
-  error?: string;
-};
-
-type PiModel = {
-  provider: string;
-  id: string;
-  name?: string;
-  reasoning?: boolean;
-  contextWindow?: number;
-  maxTokens?: number;
-  thinkingLevelMap?: ThinkingLevelMap;
-};
-
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-type CreateAgentSessionModel = CreateAgentSessionOptions["model"];
-
-function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
+function resolveThinkingLevel(
+  model: SessionModel | undefined,
+  requested: ThinkingLevel | undefined,
+) {
   return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
 }
 
 const inspectFinalAssistant = createFinalAssistantInspector("test-runner");
 
-function createTestRunnerRuntimeGuardExtension(options: {
-  turnsUsed?: () => number;
-  maxTurns: number;
-}): ExtensionFactory {
+function createTestRunnerRuntimeGuardExtension(options: TurnGuardOptions): ExtensionFactory {
   return (pi) => {
     const turn = createTurnGuard(options);
 
@@ -153,11 +128,7 @@ function createTestRunnerRuntimeGuardExtension(options: {
   };
 }
 
-function buildSystemPrompt(options: {
-  cwd: string;
-  maxTurns: number;
-  maxRunSeconds: number;
-}): string {
+function buildSystemPrompt(options: SystemPromptOptions): string {
   return `You are the test-runner, an isolated execution-only agent running inside the test-runner package. Execute the exact validation steps assigned by the caller and return a concise pass/fail report.
 
 Working directory: ${options.cwd}
@@ -180,7 +151,7 @@ You are execution-only for repository operations. Never edit files, fix failures
 Report the validation scope, each exact step with its result and PASS or FAIL, the overall result (PASS only if every step passed), skipped steps and reasons, and no claims beyond actions actually performed.`;
 }
 
-function buildUserPrompt(input: { steps: string[]; context?: string }, cwd: string): string {
+function buildUserPrompt(input: Omit<Static<typeof TestRunnerParams>, "cwd">, cwd: string): string {
   return JSON.stringify({ cwd, steps: input.steps, context: input.context });
 }
 
@@ -298,7 +269,7 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
         emit();
         signal?.throwIfAborted();
 
-        const model = ctx.model as PiModel | undefined;
+        const model = ctx.model;
         if (!model)
           throw new Error(
             "No active session model is available. Select a model before using test_runner.",
@@ -340,7 +311,7 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
               resourceLoader,
               settingsManager: isolatedSettingsManager,
               sessionManager: SessionManager.inMemory(cwd),
-              model: model as CreateAgentSessionModel,
+              model,
               thinkingLevel: thinking.effective,
               tools: [...BUILTIN_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
             }),

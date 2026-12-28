@@ -1,5 +1,33 @@
+import type { TextContent } from "@earendil-works/pi-ai";
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import { type UsageStats, createEmptyUsage, mergeUsageStats, usageSnapshot } from "./cli-usage.ts";
+import type { selectionThinking } from "./subagent-thinking.ts";
+
+export type CliSelection = ReturnType<typeof selectionThinking> & {
+  modelRef: string;
+  provider: string;
+  modelId: string;
+  modelName?: string;
+  autoSelected: boolean;
+  selectionReason: string;
+};
+
+export type CliDetails = CliSelection & {
+  includeBash: boolean;
+  usage: UsageStats;
+  stderr: string;
+  exitCode: number;
+  durationMs: number;
+  cwd: string;
+};
+
+export interface CliUiRun {
+  task: string;
+  includeBash: boolean;
+  startedAt: number;
+  selection?: CliSelection;
+  preview?: string;
+}
 
 function formatTokens(count: number): string {
   if (count < 1000) return count.toString();
@@ -27,14 +55,10 @@ export function formatUsage(stats: UsageStats): string {
   return parts.join(" ");
 }
 
-interface Candidate {
-  provider: string;
-  modelId: string;
-  modelRef: string;
-  selectionReason: string;
-}
+type Candidate = Pick<CliSelection, "provider" | "modelId" | "modelRef" | "selectionReason">;
 
-type Outcome<D> =
+export type CliUpdate<D = CliDetails> = { content: TextContent[]; details: D };
+export type CliOutcome<D = CliDetails> =
   | { ok: true; output: string; details: D }
   | { ok: false; error: string; details: D; modelUnavailable?: boolean };
 
@@ -52,16 +76,13 @@ export function cliAttempts<T extends Candidate, D extends { usage: UsageStats }
     attempts.push(candidate);
   }
 
-  function finalizeResult(result: {
-    content: Array<{ type: "text"; text: string }>;
-    details: D;
-  }): AgentToolResult<D> {
+  function finalizeResult(result: CliUpdate<D>): AgentToolResult<D> {
     return { ...result, ...usageSnapshot(result.details, aggregate) };
   }
 
   async function run(
     signal: AbortSignal | undefined,
-    invoke: (candidate: T) => Promise<Outcome<D>>,
+    invoke: (candidate: T) => Promise<CliOutcome<D>>,
   ) {
     for (const [index, selection] of attempts.entries()) {
       const previous = attempts[index - 1];

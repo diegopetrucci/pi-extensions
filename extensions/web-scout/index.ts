@@ -4,6 +4,9 @@ import {
   bindAttempt,
   watchCaller,
   classifyRunFailure,
+  type CheckoutGuardOptions,
+  type SystemPromptOptions,
+  type SessionModel,
   createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
@@ -13,7 +16,6 @@ import {
 } from "./subagent-runtime.ts";
 import {
   type ThinkingLevel,
-  type ThinkingLevelMap,
   type ModelAttemptDetails,
   applyModelAttemptDetails,
   resolveThinkingWithNote,
@@ -22,6 +24,7 @@ import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import type { CheckoutRunDetails, ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
   SUBAGENT_MCP_TOOLS,
@@ -45,7 +48,7 @@ import {
   defineTool,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
@@ -332,48 +335,18 @@ function createWebScoutCustomTools(
   return [search, fetchUrl] as unknown as ToolDefinition[];
 }
 
-type ToolCall = {
-  name: string;
-  args: unknown;
-};
+type RunDetails = CheckoutRunDetails & ModelAttemptDetails;
 
-type RunStatus = "running" | "done" | "error" | "aborted";
-
-type RunDetails = ModelAttemptDetails & {
-  status: RunStatus;
-  cwd: string;
-  turns: number;
-  toolCallCount: number;
-  toolCalls: ToolCall[];
-  startedAt: number;
-  endedAt?: number;
-  error?: string;
-};
-
-type PiModel = {
-  provider: string;
-  id: string;
-  name?: string;
-  reasoning?: boolean;
-  contextWindow?: number;
-  maxTokens?: number;
-  thinkingLevelMap?: ThinkingLevelMap;
-};
-
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-type CreateAgentSessionModel = CreateAgentSessionOptions["model"];
-
-function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
+function resolveThinkingLevel(
+  model: SessionModel | undefined,
+  requested: ThinkingLevel | undefined,
+) {
   return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
 }
 
 const inspectFinalAssistant = createFinalAssistantInspector("web_scout");
 
-function createWebScoutRuntimeGuardExtension(options: {
-  cwd: string;
-  turnsUsed?: () => number;
-  maxTurns: number;
-}): ExtensionFactory {
+function createWebScoutRuntimeGuardExtension(options: CheckoutGuardOptions): ExtensionFactory {
   return (pi) => {
     const turn = createTurnGuard(options);
 
@@ -414,11 +387,7 @@ function createWebScoutRuntimeGuardExtension(options: {
   };
 }
 
-function buildSystemPrompt(options: {
-  cwd: string;
-  maxTurns: number;
-  maxRunSeconds: number;
-}): string {
+function buildSystemPrompt(options: SystemPromptOptions): string {
   return `You are the web scout, an isolated read-only agent running inside the web-scout package. Your job is to perform read-only web research using Exa and return concise, citation-backed findings to the caller.
 
 Working directory: ${options.cwd}
@@ -488,7 +457,7 @@ Return a concise markdown report:
 - If any. No code patches.`;
 }
 
-function buildUserPrompt(input: { task: string }, cwd: string): string {
+function buildUserPrompt(input: Omit<Static<typeof WebScoutParams>, "cwd">, cwd: string): string {
   return `Local working directory (read-only context): ${cwd}
 
 Research task:
@@ -621,7 +590,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         emit();
         signal?.throwIfAborted();
 
-        const model = ctx.model as PiModel | undefined;
+        const model = ctx.model;
         if (!model)
           throw new Error(
             "No active session model is available. Select a model before using web_scout.",
@@ -667,7 +636,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
               resourceLoader,
               settingsManager: isolatedSettingsManager,
               sessionManager: SessionManager.inMemory(cwd),
-              model: model as CreateAgentSessionModel,
+              model,
               thinkingLevel: thinking.effective,
               customTools: createWebScoutCustomTools(),
               tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],

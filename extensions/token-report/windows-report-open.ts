@@ -10,10 +10,12 @@
  */
 import { win32 as win32Path } from "node:path";
 
+export type OpenCommand = { command: string; args: string[]; cwd?: string };
+
 export function windowsReportOpenCommand(
   target: string,
   env: NodeJS.ProcessEnv = process.env,
-): { command: string; args: string[]; cwd: string } {
+): Required<OpenCommand> {
   const system32 = win32Path.join(env.SystemRoot || env.windir || "C:\\Windows", "System32");
   return {
     command: win32Path.join(system32, "rundll32.exe"),
@@ -27,11 +29,7 @@ export function reportOpenCommands(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
   fallback: "gio" | "none",
-): {
-  command: string;
-  args: string[];
-  cwd?: string;
-}[] {
+): OpenCommand[] {
   if (platform === "win32") return [windowsReportOpenCommand(target, env)];
   if (platform === "darwin") return [{ command: "open", args: [target] }];
   const commands = [{ command: "xdg-open", args: [target] }];

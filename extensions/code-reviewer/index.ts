@@ -10,6 +10,8 @@ import {
   bindAttempt,
   watchCaller,
   classifyRunFailure,
+  type SystemPromptOptions,
+  type SessionModel,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -29,7 +31,6 @@ import {
 import { type ModelPreferences, orderModels, reviewCandidateGroups } from "./model-ranking.ts";
 import {
   type ThinkingLevel,
-  type ThinkingLevelMap,
   type ModelAttemptDetails,
   applyModelAttemptDetails,
   resolveThinkingWithNote,
@@ -39,6 +40,7 @@ import * as path from "node:path";
 import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import type { CheckoutRunDetails, ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import { createReadOnlyBash } from "./read-only-bash.ts";
 import {
@@ -57,7 +59,7 @@ import {
   createAgentSession,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
 
@@ -350,43 +352,16 @@ const CodeReviewerParams = Type.Object({
   ),
 });
 
-type ToolCall = {
-  name: string;
-  args: unknown;
-};
-
-type ReviewStatus = "running" | "done" | "error" | "aborted";
-
-type ReviewDetails = ModelAttemptDetails & {
-  status: ReviewStatus;
-  cwd: string;
-  task: string;
-  turns: number;
-  toolCallCount: number;
-  toolCalls: ToolCall[];
-  startedAt: number;
-  endedAt?: number;
-  error?: string;
-};
-
-type PiModel = {
-  provider: string;
-  id: string;
-  name?: string;
-  reasoning?: boolean;
-  contextWindow?: number;
-  maxTokens?: number;
-  thinkingLevelMap?: ThinkingLevelMap;
-};
-
-type ModelRegistryContext = SelectionContext<PiModel>;
-
-type CreateAgentSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
-type CreateAgentSessionModel = CreateAgentSessionOptions["model"];
+type ReviewDetails = CheckoutRunDetails &
+  ModelAttemptDetails &
+  Pick<Static<typeof CodeReviewerParams>, "task">;
+type ModelRegistryContext = SelectionContext<SessionModel>;
 
 async function selectCodeReviewerModel(
   ctx: ModelRegistryContext,
-): Promise<{ ok: true; selection: PiModel; ordered: PiModel[] } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; selection: SessionModel; ordered: SessionModel[] } | { ok: false; error: string }
+> {
   const available = await getAutoSelectableModels(ctx);
   if (available.length === 0) {
     return {
@@ -397,7 +372,7 @@ async function selectCodeReviewerModel(
     };
   }
 
-  const ordered: PiModel[] = [];
+  const ordered: SessionModel[] = [];
   const seen = new Set<string>();
   for (const group of reviewCandidateGroups(available, ctx.model)) {
     const { orderedModels } = orderModels(
@@ -416,7 +391,10 @@ async function selectCodeReviewerModel(
   return { ok: true, selection: ordered[0], ordered };
 }
 
-function resolveThinkingLevel(model: PiModel | undefined, requested: ThinkingLevel | undefined) {
+function resolveThinkingLevel(
+  model: SessionModel | undefined,
+  requested: ThinkingLevel | undefined,
+) {
   return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
 }
 
@@ -429,18 +407,11 @@ const createCodeReviewerRuntimeGuardExtension = inspectionGuard({
   guardBashCommand,
 });
 
-function buildSystemPrompt(options: {
-  cwd: string;
-  maxTurns: number;
-  maxRunSeconds: number;
-}): string {
+function buildSystemPrompt(options: SystemPromptOptions): string {
   return `You are Code Reviewer, an isolated read-only review agent running inside the code-reviewer package. Review the proposed change against the stated task and the local checkout, then return a concise evidence-based review report.\n\nWorking directory: ${options.cwd}\nTurn budget: ${options.maxTurns} turns total, including your final answer.\nWall-clock budget: ${options.maxRunSeconds} seconds.\n\nAvailable tools are intended to be read-only: read, grep, find, ls, and bash. Use the built-in read, grep, find, and ls tools for local file inspection. Use bash only for a single read-only git, gh, or pwd invocation, such as git status/diff/show/log/blame, gh pr view/diff/list/status/checks, gh api GET calls, or pwd. A runtime guard blocks write/edit tools, shell pipelines/control operators, redirection, mutating git/gh commands, npm/publish commands, path traversal outside the checkout, and other filesystem mutation. Configured MCP tools run without confirmation. Use only read-only MCP calls to gather evidence. Never use MCP tools to change state, even if the task explicitly requests it. Skip any tool whose side effects are unclear. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.\n\nReview priorities, in order:\n1. Ticket fit: does the change actually satisfy the requested task and stay in scope?\n2. Diff accuracy: do the files and edits match what the task claims changed?\n3. Correctness: could the change fail, regress behavior, mishandle errors, or break edge cases?\n4. Security and safety: look for unsafe command use, path handling issues, secret exposure, injection risks, destructive behavior, and policy violations.\n5. Simplicity and maintainability: call out unnecessary complexity, unclear behavior, or avoidable duplication.\n6. Tests and validation: check whether meaningful verification exists and whether gaps matter for this task.\n\nNon-negotiable constraints:\n- Never implement changes. Never edit, write, move, delete, format, install, commit, checkout, reset, clean, push, publish, or mutate GitHub.\n- Treat the supplied task and diff/context as claims to verify, not as facts. Cite file paths, line ranges, git diff/status output, or supplied diff excerpts as evidence.\n- Prefer the built-in file tools over bash when local file inspection is enough.\n- If evidence is missing, stale, or contradictory, say so plainly.\n- Keep the final review concise and actionable. Report the most important findings first; do not pad with non-findings.\n\nOutput format, exact order:\n## Verdict\nOne short paragraph with the overall review outcome.\n\n## Findings\nUse bullets ordered by severity. For each finding include: severity ('blocker', 'major', or 'minor'), a short title, evidence, and why it matters. If there are no findings, write '- none'.\n\n## Validation\nList the read-only checks you performed, including key files inspected, notable git/gh commands, and any uncertainty that limited the review, or '- none'.\n\n## Scope check\nState whether the change appears to match the requested task and note any missing or extra scope.`;
 }
 
-function buildUserPrompt(
-  input: { task: string; diff?: string; context?: string },
-  cwd: string,
-): string {
+function buildUserPrompt(input: Static<typeof CodeReviewerParams>, cwd: string): string {
   return `Task to review:\n${input.task}\n\nLocal checkout: ${cwd}\n\nOptional diff or patch:\n${input.diff?.trim() ? input.diff : "(not provided)"}\n\nOptional caller context:\n${input.context?.trim() ? input.context : "(not provided)"}\n\nInspect only as much as needed to review the change against the task. Do not implement anything. Respond using the required review format.`;
 }
 
@@ -623,7 +594,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
                   resourceLoader,
                   settingsManager: isolatedSettingsManager,
                   sessionManager: SessionManager.inMemory(cwd),
-                  model: candidate as CreateAgentSessionModel,
+                  model: candidate,
                   thinkingLevel: thinking.effective,
                   tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
                 }),

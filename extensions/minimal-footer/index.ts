@@ -2,7 +2,11 @@ import { loadConfigLayers } from "./config-layers.ts";
 import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  type ContextUsage,
+  type ExtensionAPI,
+  type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
   MAX_NODE_TIMER_DELAY_MS,
@@ -23,6 +27,7 @@ import {
   DEFAULT_REFRESH_INTERVAL_MS,
   GH_PR_VIEW_ARGS,
   GIT_STATUS_ARGS,
+  type GitFooterCacheOptions,
   GitFooterCache,
   formatGitFooterStatus,
   formatGitStatusFooterSegment,
@@ -70,7 +75,8 @@ const DEFAULT_CONFIG: MinimalFooterConfig = {
   },
 };
 
-const DUMB_ZONE_COLORS = new Set<DumbZoneColor>(["error", "warning", "accent", "text", "dim"]);
+const MARKER_COLORS = ["error", "warning", "accent", "text", "dim"] as const;
+const DUMB_ZONE_COLORS = new Set(MARKER_COLORS);
 
 const ZERO_CACHE_IDENTITY_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -78,17 +84,13 @@ type RecursivePartial<T> = {
   [P in keyof T]?: T[P] extends object ? RecursivePartial<T[P]> : T[P];
 };
 
-type DumbZoneColor = "error" | "warning" | "accent" | "text" | "dim";
+type DumbZoneColor = (typeof MARKER_COLORS)[number];
+type MarkerConfig = { enabled: boolean; label: string; color: DumbZoneColor };
 
 interface MinimalFooterConfig {
   context: {
     showPercent: boolean;
-    dumbZone: {
-      enabled: boolean;
-      thresholdTokens: number;
-      label: string;
-      color: DumbZoneColor;
-    };
+    dumbZone: MarkerConfig & { thresholdTokens: number };
   };
   codexUsage: {
     enabled: boolean;
@@ -96,17 +98,10 @@ interface MinimalFooterConfig {
     requestTimeoutMs: number;
     windows: UsageSummaryWindowsConfig;
   };
-  experimentalMarker: {
-    enabled: boolean;
-    label: string;
-    color: DumbZoneColor;
-  };
-  gitStatus: {
-    enabled: boolean;
-    refreshIntervalMs: number;
-    gitTimeoutMs: number;
-    ghTimeoutMs: number;
-  };
+  experimentalMarker: MarkerConfig;
+  gitStatus: Required<
+    Pick<GitFooterCacheOptions, "refreshIntervalMs" | "gitTimeoutMs" | "ghTimeoutMs">
+  > & { enabled: boolean };
 }
 
 type UsageIdentity = {
@@ -259,11 +254,11 @@ function renderFooterLines(options: {
   config: MinimalFooterConfig;
   branch: string;
   gitStatus?: string;
-  contextUsage?: { percent?: number | null; tokens?: number | null };
+  contextUsage?: Partial<Pick<ContextUsage, "percent" | "tokens">>;
   modelId?: string;
   modelProvider?: string;
   thinkingLevel: string;
-  theme: { fg(color: DumbZoneColor | "dim", text: string): string };
+  theme: { fg(color: DumbZoneColor, text: string): string };
   usageSnapshot?: UsageSnapshot;
   usageStatus?: UsageAvailability;
 }): string[] {

@@ -9,7 +9,7 @@ import type {
   AnnotateLastMessageInlineComment,
   AnnotateLastMessageSectionComment,
   AnnotateLastMessageSubmitPayload,
-  AnnotateLastMessageWindowMessage,
+  AnnotateLastMessageWindowMessage as WindowMessage,
   LastAssistantMessageData,
 } from "./types.js";
 import { buildAnnotateLastMessageHtml } from "./ui.js";
@@ -117,10 +117,8 @@ function registerAnnotateLastMessageCommand(pi: ExtensionAPI): void {
       if (window.closed)
         throw new Error("Glimpse closed while the annotation window was starting.");
 
-      const terminalMessagePromise = new Promise<
-        AnnotateLastMessageSubmitPayload | AnnotateLastMessageCancelPayload | null
-      >((resolve, reject) => {
-        const { settle, onClosed, onError } = createWindowResult<AnnotateLastMessageWindowMessage>(
+      const terminalMessagePromise = new Promise<WindowMessage | null>((resolve, reject) => {
+        const { settle, onClosed, onError } = createWindowResult<WindowMessage>(
           window,
           resolve,
           reject,

@@ -6,7 +6,9 @@ import { dirname, join } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
 
-function projectPath(cwd: string, file: string, scope: "cwd" | "ancestors") {
+type ProjectScope = "cwd" | "ancestors";
+
+function projectPath(cwd: string, file: string, scope: ProjectScope) {
   const local = join(cwd, CONFIG_DIR_NAME, file);
   if (scope === "cwd") return local;
   let current = cwd;
@@ -22,7 +24,7 @@ function projectPath(cwd: string, file: string, scope: "cwd" | "ancestors") {
 export function loadConfigLayers<Config, Overrides>(
   ctx: ProjectConfigContext,
   file: string,
-  scope: "cwd" | "ancestors",
+  scope: ProjectScope,
   defaults: Config,
   read: (path: string) => Overrides,
   merge: (base: Config, overrides: Overrides) => Config,
