@@ -5,7 +5,7 @@ export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhig
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export type ThinkingLevelMap = Partial<Record<ThinkingLevel, unknown | null>>;
 
-type ThinkingModel = { reasoning?: boolean; thinkingLevelMap?: ThinkingLevelMap };
+export type ThinkingModel = { reasoning?: boolean; thinkingLevelMap?: ThinkingLevelMap };
 
 export function normalizeThinkingLevel(value: unknown): ThinkingLevel | undefined {
   return typeof value === "string" && THINKING_LEVELS.includes(value as ThinkingLevel)
@@ -19,6 +19,8 @@ export function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
 }
 
 const suffix = new RegExp(`^(.*):(${THINKING_LEVELS.join("|")})$`, "i");
+
+export type ModelDefaults = ReturnType<typeof parseModelPreference>;
 
 export function parseModelPreference(value: unknown): {
   model?: string;
@@ -127,7 +129,7 @@ export function applyModelAttemptDetails(
   details.thinkingLevelNote = thinking.note;
 }
 
-type StoredDefaults = {
+export type StoredDefaults = {
   model?: unknown;
   defaultModel?: unknown;
   thinkingLevel?: unknown;
@@ -145,13 +147,7 @@ export function readModelDefaults(raw: StoredDefaults, parse = parseModelPrefere
       legacy.thinkingLevel,
   };
 }
-export function serializeModelDefaults({
-  model,
-  thinkingLevel,
-}: {
-  model?: string;
-  thinkingLevel?: ThinkingLevel;
-}) {
+export function serializeModelDefaults({ model, thinkingLevel }: ModelDefaults) {
   return {
     ...(model ? { model } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),

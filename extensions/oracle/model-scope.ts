@@ -1,7 +1,7 @@
 // Generated copy of shared/model-selection/model-scope.ts.
 // Edit the canonical source, then run `npm run sync:shared`.
 // Do not edit this package-local copy directly.
-type ModelIdentity = { provider: string; id: string };
+export type ModelIdentity = { provider: string; id: string };
 type Scope = { scopedModels?: readonly { model: ModelIdentity }[] };
 
 export type ModelSelectionContext<M extends ModelIdentity> = Scope & {

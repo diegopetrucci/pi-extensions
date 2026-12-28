@@ -10,46 +10,23 @@ import { isNonArrayRecord as isRecord } from "./object-guards.ts";
  * - Warnings never contain config values, expanded strings, or raw JSON text.
  */
 
-import type { McpServerConfig } from "@earendil-works/pi-coding-agent";
+import type { McpServerConfig, McpServerEntry } from "@earendil-works/pi-coding-agent";
 
-// Local types matching Pi's McpServerConfig shape.
-// McpStdioServerConfig / McpHttpServerConfig / McpOAuthConfig are not part
-// of the public package exports; we replicate the relevant subset here.
+// Pi allows omitted transport tags. Select by required fields and keep the
+// parser's explicit tags and allowlisted subset, including nested OAuth fields.
+type Stdio = Extract<McpServerConfig, { command: string }>;
+type Http = Extract<McpServerConfig, { url: string }>;
+type SharedFields = Pick<McpServerConfig, "description" | "timeout" | "protocol">;
+type McpStdioServerConfig = SharedFields &
+  Pick<Stdio, "command" | "args" | "env" | "cwd"> & { type: "stdio" };
+type McpOAuthConfig = Pick<
+  NonNullable<Http["oauth"]>,
+  "clientId" | "clientSecret" | "callbackPort" | "callbackUrl" | "scope"
+>;
+type McpHttpServerConfig = SharedFields &
+  Pick<Http, "url" | "headers"> & { type: "http"; oauth?: McpOAuthConfig };
 
-type McpServerConfigBase = {
-  description?: string;
-  timeout?: number;
-  protocol?: "auto" | "2026-07-28";
-};
-
-type McpStdioServerConfig = McpServerConfigBase & {
-  type: "stdio";
-  command: string;
-  args?: string[];
-  env?: Record<string, string>;
-  cwd?: string;
-};
-
-type McpOAuthConfig = {
-  clientId?: string;
-  clientSecret?: string;
-  callbackPort?: number;
-  callbackUrl?: string;
-  scope?: string;
-};
-
-type McpHttpServerConfig = McpServerConfigBase & {
-  type: "http";
-  url: string;
-  headers?: Record<string, string>;
-  oauth?: McpOAuthConfig;
-};
-
-type ParsedServer = {
-  name: string;
-  // Cast to McpServerConfig (the public Pi type) for use with pi.registerMcpServer.
-  config: McpServerConfig;
-};
+type ParsedServer = Pick<McpServerEntry, "name" | "config">;
 
 type ParseResult = {
   servers: ParsedServer[];
@@ -362,7 +339,7 @@ export function parseMcpJson(text: string, env: Record<string, string> = {}): Pa
       continue;
     }
 
-    let kind: "stdio" | "http";
+    let kind: (McpStdioServerConfig | McpHttpServerConfig)["type"];
     if (typeStr !== undefined) {
       kind = STDIO_TYPE_VALUES.has(typeStr) ? "stdio" : "http";
     } else if (hasCommand) {
@@ -640,8 +617,6 @@ function timeoutSeconds(value: unknown, unit: "seconds" | "milliseconds"): numbe
   const seconds = unit === "milliseconds" ? value / 1000 : value;
   return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
 }
-
-type SharedFields = Pick<McpServerConfigBase, "timeout" | "description" | "protocol">;
 
 function parseSharedFields(
   raw: Record<string, unknown>,

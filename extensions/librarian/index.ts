@@ -4,6 +4,8 @@ import { formatExpandHint } from "./expand-hint.ts";
 import {
   createSubagentAbortController as createLibrarianAbortController,
   classifyRunFailure,
+  type TurnGuardOptions,
+  type SessionModel,
   createTurnGuard,
   disposeSubagentSession,
   getModelRuntimeOption,
@@ -21,8 +23,9 @@ import {
 } from "./model-scope.ts";
 import {
   type ThinkingLevel,
-  type ThinkingLevelMap,
   THINKING_LEVELS,
+  type StoredDefaults,
+  type ModelDefaults,
   readModelDefaults,
   serializeModelDefaults,
   unsavedPreferenceWarning,
@@ -39,7 +42,9 @@ import * as path from "node:path";
 import { firstOutsideToolPath } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { readFinalAssistant, type AssistantLikeMessage } from "./subagent-answer.ts";
+import type { AssistantOutcome } from "./subagent-answer.ts";
 import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import type { RunDetails, TimedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
   SUBAGENT_MCP_TOOLS,
@@ -49,6 +54,7 @@ import {
 import { createEmptyUsage, addSessionEventUsage } from "./child-usage.ts";
 
 import type {
+  AgentSession,
   ExtensionAPI,
   ExtensionContext,
   ExtensionFactory,
@@ -82,17 +88,9 @@ const CLEANUP_LOCK_HEARTBEAT_MS = 60 * 1000;
 // Absolute owner lease prevents PID reuse from keeping an abandoned lock forever.
 const CLEANUP_LOCK_MAX_LEASE_MS = 24 * 60 * 60 * 1000;
 
-type LibrarianStatus = "running" | "done" | "error" | "aborted";
-
 type CacheMode = "disabled" | "enabled";
-type PiModel = {
-  provider: string;
-  id: string;
-  reasoning?: boolean;
-  thinkingLevelMap?: ThinkingLevelMap;
-};
 
-type ModelSelectionContext = SelectionContext<PiModel>;
+type ModelSelectionContext = SelectionContext<SessionModel>;
 
 const DEFAULT_CACHE_MODE: CacheMode = "disabled";
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "low";
@@ -107,15 +105,6 @@ const PREFERRED_FAST_MODEL_PATTERNS = [
 ];
 
 const HEAVY_MODEL_PATTERN = /\b(?:opus|pro|ultra|max)\b/;
-
-type ToolCall = {
-  id: string;
-  name: string;
-  args: unknown;
-  startedAt: number;
-  endedAt?: number;
-  isError?: boolean;
-};
 
 type CacheDetails = {
   mode: CacheMode;
@@ -135,16 +124,10 @@ type LibrarianModelDetails = {
   selectionReason: string;
 };
 
-type LibrarianDetails = {
-  status: LibrarianStatus;
+type LibrarianDetails = RunDetails<ToolCall> & {
   workspace: string;
   cache: CacheDetails;
   model: LibrarianModelDetails;
-  turns: number;
-  toolCallCount: number;
-  toolCalls: ToolCall[];
-  startedAt: number;
-  endedAt?: number;
   error?: string;
 };
 
@@ -309,17 +292,16 @@ type CleanupLockOwner = {
   acquiredAt: string;
 };
 
+type FileIdentity = Pick<Stats, "dev" | "ino">;
+
 type CleanupLock = {
   handle: FileHandle;
   path: string;
   owner: CleanupLockOwner;
-  identity: Pick<Stats, "dev" | "ino">;
+  identity: FileIdentity;
 };
 
-function sameFileIdentity(
-  left: Pick<Stats, "dev" | "ino">,
-  right: Pick<Stats, "dev" | "ino">,
-): boolean {
+function sameFileIdentity(left: FileIdentity, right: FileIdentity): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
@@ -373,9 +355,7 @@ async function restoreMovedLock(movedPath: string, lockPath: string): Promise<vo
   }
 }
 
-async function getCleanupLockPathIdentity(
-  lockPath: string,
-): Promise<Pick<Stats, "dev" | "ino"> | undefined> {
+async function getCleanupLockPathIdentity(lockPath: string): Promise<FileIdentity | undefined> {
   const canonicalPath = await fs.realpath(lockPath).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
@@ -518,12 +498,14 @@ async function releaseCleanupLock(lock: CleanupLock): Promise<void> {
   await fs.rm(releasePath, { force: true });
 }
 
+type CleanupResult = { deleted: number; errors: string[] };
+
 async function cleanupExpiredRepos(
   root: string,
   now: number,
   lock: CleanupLock,
   signal?: AbortSignal,
-): Promise<{ deleted: number; errors: string[] }> {
+): Promise<CleanupResult> {
   const errors: string[] = [];
   let deleted = 0;
   const ownershipBeforeScan = await cleanupLockOwnershipError(lock, "cache scan");
@@ -567,7 +549,9 @@ async function cleanupExpiredRepos(
   return { deleted, errors };
 }
 
-type RunWorkspace = { path: string; identity: Pick<Stats, "dev" | "ino">; marker: string };
+type WorkspaceOptions = { workspace: string; cacheRoot: string; cacheEnabled: boolean };
+
+type RunWorkspace = { path: string; identity: FileIdentity; marker: string };
 
 async function removeRunWorkspace(workspace: RunWorkspace): Promise<void> {
   const current = await fs.lstat(workspace.path).catch(() => undefined);
@@ -599,7 +583,7 @@ async function createRunWorkspace(): Promise<RunWorkspace> {
 
 type CacheLease = {
   root: string;
-  cleanup: { deleted: number; errors: string[] };
+  cleanup: CleanupResult;
   release: () => Promise<void>;
 };
 
@@ -649,9 +633,8 @@ function getCacheConfigPath(): string {
   return path.join(getAgentDir(), "extensions", CACHE_CONFIG_FILE);
 }
 
-type LibrarianPreferences = {
+type LibrarianPreferences = ModelDefaults & {
   cacheMode: CacheMode;
-  model?: string;
   thinkingLevel: ThinkingLevel;
 };
 
@@ -667,7 +650,7 @@ function parseCacheMode(value: unknown): CacheMode | undefined {
   return undefined;
 }
 
-function parseModelPreference(value: unknown): { model?: string; thinkingLevel?: ThinkingLevel } {
+function parseModelPreference(value: unknown): ModelDefaults {
   const preference = splitModelPreference(value);
   const model = preference.model?.trim();
   if (!model || model.toLowerCase() === "auto" || model.toLowerCase() === "current") {
@@ -679,14 +662,10 @@ function parseModelPreference(value: unknown): { model?: string; thinkingLevel?:
 async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
   try {
     const raw = await fs.readFile(getCacheConfigPath(), "utf8");
-    const parsed = JSON.parse(raw) as {
+    const parsed = JSON.parse(raw) as StoredDefaults & {
       cacheMode?: unknown;
       cacheEnabled?: unknown;
       cache?: { mode?: unknown; enabled?: unknown };
-      model?: unknown;
-      defaultModel?: unknown;
-      thinkingLevel?: unknown;
-      defaultThinkingLevel?: unknown;
     };
     const defaults = readModelDefaults(parsed, parseModelPreference);
     return {
@@ -749,18 +728,18 @@ function notifyCommand(
   console.error(message);
 }
 
-function modelRef(model: any): string {
+function modelRef(model: SessionModel): string {
   return `${model.provider}/${model.id}`;
 }
 
-function modelCostScore(model: any): number {
+function modelCostScore(model: SessionModel): number {
   const cost = model.cost ?? {};
   const input = typeof cost.input === "number" ? cost.input : 0;
   const output = typeof cost.output === "number" ? cost.output : 0;
   return input + output;
 }
 
-function scoreLibrarianModel(model: any) {
+function scoreLibrarianModel(model: SessionModel) {
   const family = `${model.id ?? ""} ${model.name ?? ""}`.toLowerCase();
   const provider = (model.provider ?? "").toLowerCase();
   const identity = provider + " " + family;
@@ -779,7 +758,7 @@ function scoreLibrarianModel(model: any) {
   return { model, score, preferred: preference >= 0 };
 }
 
-type LibrarianCandidate = { model: any; details: LibrarianModelDetails };
+type LibrarianCandidate = { model: SessionModel; details: LibrarianModelDetails };
 
 function withLibrarianFallbackReason(
   candidate: LibrarianCandidate,
@@ -805,7 +784,7 @@ async function buildLibrarianCandidates(
 ): Promise<LibrarianCandidate[]> {
   const candidates: LibrarianCandidate[] = [];
   const seen = new Set<string>();
-  const push = (model: any, details: LibrarianModelDetails) => {
+  const push = (model: SessionModel, details: LibrarianModelDetails) => {
     if (!model) return;
     const key = modelKey(model);
     if (seen.has(key)) return;
@@ -814,7 +793,7 @@ async function buildLibrarianCandidates(
   };
 
   const normalized = modelPreference?.trim();
-  let configuredMatched: any | undefined;
+  let configuredMatched: SessionModel | undefined;
   if (normalized) {
     configuredMatched = await findAvailableModel(ctx, normalized);
     if (configuredMatched) {
@@ -878,10 +857,7 @@ async function buildLibrarianCandidates(
   return candidates;
 }
 
-function getBlockedBashReason(
-  command: string,
-  options: { workspace: string; cacheRoot: string; cacheEnabled: boolean },
-): string | undefined {
+function getBlockedBashReason(command: string, options: WorkspaceOptions): string | undefined {
   if (/`/.test(command) || /\$\(/.test(command))
     return "Librarian bash blocks command substitution.";
 
@@ -991,13 +967,9 @@ function getBlockedBashReason(
   return undefined;
 }
 
-function createLibrarianRuntimeGuardExtension(options: {
-  turnsUsed?: () => number;
-  maxTurns: number;
-  workspace: string;
-  cacheRoot: string;
-  cacheEnabled: boolean;
-}): ExtensionFactory {
+function createLibrarianRuntimeGuardExtension(
+  options: TurnGuardOptions & WorkspaceOptions,
+): ExtensionFactory {
   return (pi) => {
     const turn = createTurnGuard(options);
 
@@ -1075,12 +1047,7 @@ function createLibrarianRuntimeGuardExtension(options: {
   };
 }
 
-function buildSystemPrompt(options: {
-  workspace: string;
-  maxSearchResults: number;
-  cacheEnabled: boolean;
-  cacheRoot: string;
-}): string {
+function buildSystemPrompt(options: WorkspaceOptions & { maxSearchResults: number }): string {
   const cacheSection = options.cacheEnabled
     ? `\nLocal checkout cache is ENABLED for this call.\n- Cache root: ${options.cacheRoot}\n- Use checkout path pattern: ${options.cacheRoot}/github.com/<owner>/<repo>\n- Reuse an existing checkout when it has a .git directory. Fetch/prune before relying on it: git -C "$DIR" fetch --all --prune --tags --quiet\n- If missing, clone with gh repo clone "$REPO" "$DIR" (or git clone https://github.com/$REPO.git "$DIR").\n- If a ref/branch/SHA is requested, fetch it and check it out locally before citing files from that ref.\n- After using a checkout, update its cache marker: touch "$DIR/${CACHE_MARKER_FILE}"\n- Prefer local rg/read inside cached checkouts once a repo is cloned, and cite absolute cached paths with line ranges.\n- Clone only repositories that are relevant to the query; do not bulk-clone broad owner/org scopes unless necessary.`
     : `\nLocal checkout cache is DISABLED for this call.\n- Do not clone repositories.\n- Use gh search/API/tree/contents calls and cache only necessary proof files under ${options.workspace}/repos/<owner>/<repo>/<path>.`;
@@ -1099,15 +1066,11 @@ function buildUserPrompt(
   return `Task: locate and cite exact GitHub code locations that answer the query.\n\nQuery: ${query}\nRepository filters: ${repos.length ? repos.join(", ") : "(none)"}\nOwner filters: ${owners.length ? owners.join(", ") : "(none)"}\nMax search results per gh search call: ${maxSearchResults}\nLocal checkout cache: ${cache.mode === "enabled" ? `enabled at ${cache.root}` : "disabled"}\nCache decision: ${cache.decisionReason}\n\nRespond directly with concise, citation-heavy findings. Always pass --limit ${maxSearchResults} to gh search code unless a narrower command is clearly better.`;
 }
 
-function inspectFinalAssistant(messages: unknown[]):
-  | { ok: true; answer: string; message: AssistantLikeMessage; stopReason?: string }
-  | {
-      ok: false;
-      reason: string;
-      message?: AssistantLikeMessage;
-      stopReason?: string;
-      errorMessage?: string;
-    } {
+type LibrarianOutcome =
+  | (Extract<AssistantOutcome, { ok: true }> & { message: AssistantLikeMessage })
+  | (Extract<AssistantOutcome, { ok: false }> & { message?: AssistantLikeMessage });
+
+function inspectFinalAssistant(messages: unknown[]): LibrarianOutcome {
   const turn = readFinalAssistant(messages);
   if (!turn) return { ok: false, reason: describeNoAnswerReason(undefined, 0) };
   const { message, stopReason, errorMessage } = turn;
@@ -1126,7 +1089,7 @@ function inspectFinalAssistant(messages: unknown[]):
 }
 
 function resolveLibrarianTerminalOutcome(
-  outcome: ReturnType<typeof inspectFinalAssistant> | undefined,
+  outcome: LibrarianOutcome | undefined,
   callerAborted: boolean,
   turns: number,
   fallbackReason?: string,
@@ -1461,25 +1424,25 @@ export default function librarianExtension(pi: ExtensionAPI) {
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       const guard = createSubagentRun("Librarian", MAX_RUN_MS);
       const parentWorkspaces = completedWorkspaces;
-      const rawQuery = (params as { query?: unknown }).query;
+      const rawQuery = params.query;
       const query = typeof rawQuery === "string" ? rawQuery.trim() : "";
       if (!query) throw new Error("Invalid parameters: expected query to be a non-empty string.");
 
-      const repos = asStringArray((params as { repos?: unknown }).repos);
-      const owners = asStringArray((params as { owners?: unknown }).owners);
+      const repos = asStringArray(params.repos);
+      const owners = asStringArray(params.owners);
       const maxSearchResults = clampNumber(
-        (params as { maxSearchResults?: unknown }).maxSearchResults,
+        params.maxSearchResults,
         1,
         MAX_SEARCH_RESULTS,
         DEFAULT_MAX_SEARCH_RESULTS,
       );
-      const rawModel = (params as { model?: unknown }).model;
+      const rawModel = params.model;
       const explicitModel = parseModelPreference(rawModel);
       // An explicit "auto" parses to no model and bypasses the saved override for this call.
       const requestedModel =
         typeof rawModel === "string" && rawModel.trim() ? explicitModel.model : modelPreference;
       const thinkingLevel =
-        parseThinkingLevel((params as { thinkingLevel?: unknown }).thinkingLevel) ??
+        parseThinkingLevel(params.thinkingLevel) ??
         explicitModel.thinkingLevel ??
         thinkingPreference;
       const selection = await guard.prepare(signal, () =>
@@ -1496,7 +1459,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
       const workspace = runWorkspace.path;
       let cacheLease: CacheLease | undefined;
       let cacheDecision = resolveCacheDecision(cachePreference);
-      let cleanup: { deleted: number; errors: string[] } = { deleted: 0, errors: [] };
+      let cleanup: CleanupResult = { deleted: 0, errors: [] };
       if (cacheDecision.enabled && !signal?.aborted) {
         try {
           const cacheSignal = signal ? AbortSignal.any([signal, guard.signal]) : guard.signal;
@@ -1542,14 +1505,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
       };
 
       let lastContent = "(searching GitHub...)";
-      let session:
-        | {
-            abort: () => Promise<void>;
-            dispose: () => void;
-            state: { messages: unknown[] };
-            prompt: Function;
-          }
-        | undefined;
+      let session: AgentSession | undefined;
       let unsubscribe: (() => void) | undefined;
       let abortListenerAdded = false;
       const usage = createEmptyUsage();
@@ -1616,9 +1572,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
         await guard.step(() => resourceLoader.reload());
         signal?.throwIfAborted();
 
-        const runAttempt = async (
-          candidate: LibrarianCandidate,
-        ): Promise<ReturnType<typeof inspectFinalAssistant>> => {
+        const runAttempt = async (candidate: LibrarianCandidate): Promise<LibrarianOutcome> => {
           details.model = candidate.details;
           emit();
           signal?.throwIfAborted();
@@ -1641,14 +1595,14 @@ export default function librarianExtension(pi: ExtensionAPI) {
           // Assign session BEFORE bindExtensions so the finally block can dispose it
           // even if binding fails partway through (e.g. a server starts then an
           // extension's session_start throws).
-          session = created.session as typeof session;
+          session = created.session;
           try {
             signal?.throwIfAborted();
             await guard.bind(created.session);
             signal?.throwIfAborted();
             turns.bind(created.session, guard.check);
 
-            unsubscribe = (created.session as any).subscribe((event: any) => {
+            unsubscribe = created.session.subscribe((event) => {
               guard.onEvent(created.session, event.type);
               addSessionEventUsage(usage, event);
               if (details.status !== "running") return;
@@ -1704,7 +1658,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
           }
         };
 
-        let lastOutcome: ReturnType<typeof inspectFinalAssistant> | undefined;
+        let lastOutcome: LibrarianOutcome | undefined;
         let attemptErrorReason: string | undefined;
         for (let index = 0; index < candidates.length; index++) {
           if (abortController.callerAborted) break;
@@ -1714,7 +1668,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
               ? candidates[index]
               : withLibrarianFallbackReason(candidates[index], candidates[index - 1]);
 
-          let attempt: ReturnType<typeof inspectFinalAssistant>;
+          let attempt: LibrarianOutcome;
           try {
             attempt = await runAttempt(candidate);
           } catch (error) {
@@ -1808,16 +1762,9 @@ export default function librarianExtension(pi: ExtensionAPI) {
     },
 
     renderCall(args, theme) {
-      const query =
-        typeof (args as { query?: unknown })?.query === "string"
-          ? (args as { query: string }).query
-          : "";
-      const repos = Array.isArray((args as { repos?: unknown })?.repos)
-        ? (args as { repos: unknown[] }).repos.length
-        : 0;
-      const owners = Array.isArray((args as { owners?: unknown })?.owners)
-        ? (args as { owners: unknown[] }).owners.length
-        : 0;
+      const query = typeof args?.query === "string" ? args.query : "";
+      const repos = Array.isArray(args?.repos) ? args.repos.length : 0;
+      const owners = Array.isArray(args?.owners) ? args.owners.length : 0;
       return new Text(
         `${theme.fg("muted", `repos:${repos} owners:${owners}`)} · ${theme.fg("toolOutput", shorten(query, 80))}`,
         0,
