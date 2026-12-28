@@ -6,13 +6,14 @@ import {
   type StoredDefaults,
   THINKING_LEVELS,
   parseModelPreference,
+  preferenceParser,
   parseThinkingLevel,
   readModelDefaults,
   serializeModelDefaults,
   unsavedPreferenceWarning,
 } from "./subagent-thinking.ts";
 
-async function readPreferences(configPath: string): Promise<Preferences> {
+async function readPreferences(configPath: string, ctx: ExtensionContext): Promise<Preferences> {
   try {
     const raw = await fs.readFile(configPath, "utf8");
     const parsed = JSON.parse(raw) as StoredDefaults;
@@ -28,7 +29,7 @@ async function readPreferences(configPath: string): Promise<Preferences> {
         throw new Error(`Invalid ${key}.`);
     }
     return {
-      ...readModelDefaults(parsed),
+      ...readModelDefaults(parsed, await preferenceParser(ctx, parsed.model, parsed.defaultModel)),
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
@@ -75,7 +76,7 @@ export function registerCliPreferences(
     preferenceError = undefined;
     processOnly = false;
     try {
-      preferences = await readPreferences(getConfigPath());
+      preferences = await readPreferences(getConfigPath(), ctx);
     } catch (error) {
       const detail =
         error instanceof SyntaxError
@@ -160,7 +161,7 @@ export function registerCliPreferences(
           );
           return;
         }
-        const parsedModel = parseModelPreference(model);
+        const parsedModel = (await preferenceParser(ctx, model))(model);
         const next = {
           ...preferences,
           model: parsedModel.model,
@@ -247,16 +248,12 @@ export function registerCliPreferences(
     get current() {
       return preferences;
     },
-    resolve(params: Preferences) {
+    async resolve(params: Preferences, ctx: ExtensionContext) {
       if (preferenceError) throw new Error(preferenceError);
-      const explicitModel = parseModelPreference(params.model);
-      const defaultModel = parseModelPreference(preferences.model);
-      const configuredModel = explicitModel.model ?? defaultModel.model;
+      const explicitModel = (await preferenceParser(ctx, params.model))(params.model);
+      const configuredModel = explicitModel.model ?? preferences.model;
       const configuredThinkingLevel =
-        params.thinkingLevel ??
-        explicitModel.thinkingLevel ??
-        preferences.thinkingLevel ??
-        defaultModel.thinkingLevel;
+        params.thinkingLevel ?? explicitModel.thinkingLevel ?? preferences.thinkingLevel;
       return { explicitModel, configuredModel, configuredThinkingLevel };
     },
   };

@@ -320,7 +320,7 @@ async function runOracle(
     });
   };
 
-  const modelArg = withThinking(selection.modelRef, selection.thinkingLevel);
+  const modelArg = withThinking(selection.modelRef, selection.thinkingLevel, true);
   const { exitStatus, stderr, wasAborted, lastStopReason, lastErrorMessage, finalOutput } =
     await runPiChild({
       modelArg,
@@ -428,13 +428,10 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
     handler: async (_args, ctx) => {
       if (settings.error) return notifyCommand(ctx, settings.error, "error");
       const preferences = settings.current;
-      const defaultModel = parseModelPreference(preferences.model);
+      const defaultModel = preferences;
       if (defaultModel.model) {
         const matched = await findAvailableModel(ctx, defaultModel.model);
-        const thinking = resolveThinkingLevel(
-          matched,
-          preferences.thinkingLevel ?? defaultModel.thinkingLevel,
-        );
+        const thinking = resolveThinkingLevel(matched, preferences.thinkingLevel);
         const modelRef = matched ? `${matched.provider}/${matched.id}` : defaultModel.model;
         const suffix = matched
           ? appendThinkingLevelClampReason("Configured default oracle model is active.", thinking)
@@ -483,7 +480,10 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
       const task = typeof rawTask === "string" ? rawTask.trim() : "";
       if (!task) throw new Error("Invalid parameters: expected task to be a non-empty string.");
 
-      const { configuredModel, configuredThinkingLevel, explicitModel } = settings.resolve(params);
+      const { configuredModel, configuredThinkingLevel, explicitModel } = await settings.resolve(
+        params,
+        ctx,
+      );
       const uiRun: OracleUiRun = {
         task,
         includeBash: params.includeBash ?? false,

@@ -32,6 +32,7 @@ import {
   parseThinkingLevel,
   clampThinkingLevel as resolveThinkingLevel,
   parseModelPreference as splitModelPreference,
+  preferenceParser,
 } from "./subagent-thinking.ts";
 import { randomUUID } from "node:crypto";
 import type { Dirent, Stats } from "node:fs";
@@ -650,8 +651,8 @@ function parseCacheMode(value: unknown): CacheMode | undefined {
   return undefined;
 }
 
-function parseModelPreference(value: unknown): ModelDefaults {
-  const preference = splitModelPreference(value);
+function parseModelPreference(value: unknown, parse = splitModelPreference): ModelDefaults {
+  const preference = parse(value);
   const model = preference.model?.trim();
   if (!model || model.toLowerCase() === "auto" || model.toLowerCase() === "current") {
     return preference.thinkingLevel ? { thinkingLevel: preference.thinkingLevel } : {};
@@ -659,7 +660,7 @@ function parseModelPreference(value: unknown): ModelDefaults {
   return { ...preference, model };
 }
 
-async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
+async function readLibrarianPreferences(ctx: ModelSelectionContext): Promise<LibrarianPreferences> {
   try {
     const raw = await fs.readFile(getCacheConfigPath(), "utf8");
     const parsed = JSON.parse(raw) as StoredDefaults & {
@@ -667,7 +668,8 @@ async function readLibrarianPreferences(): Promise<LibrarianPreferences> {
       cacheEnabled?: unknown;
       cache?: { mode?: unknown; enabled?: unknown };
     };
-    const defaults = readModelDefaults(parsed, parseModelPreference);
+    const parse = await preferenceParser(ctx, parsed.model, parsed.defaultModel);
+    const defaults = readModelDefaults(parsed, (value) => parseModelPreference(value, parse));
     return {
       cacheMode:
         parseCacheMode(parsed.cacheMode) ??
@@ -1196,8 +1198,8 @@ export default function librarianExtension(pi: ExtensionAPI) {
     await Promise.all(Array.from(retiring, removeRunWorkspace));
   });
 
-  pi.on("session_start", async () => {
-    const preferences = await readLibrarianPreferences();
+  pi.on("session_start", async (_event, ctx) => {
+    const preferences = await readLibrarianPreferences(ctx);
     cachePreference = preferences.cacheMode;
     modelPreference = preferences.model;
     thinkingPreference = preferences.thinkingLevel;
@@ -1270,7 +1272,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
           );
           return;
         }
-        const parsedModel = parseModelPreference(value);
+        const parsedModel = parseModelPreference(value, await preferenceParser(ctx, value));
         const next =
           normalized === "auto" || normalized === "clear" || normalized === "default"
             ? { ...currentPreferences(), model: undefined }
@@ -1437,17 +1439,16 @@ export default function librarianExtension(pi: ExtensionAPI) {
         DEFAULT_MAX_SEARCH_RESULTS,
       );
       const rawModel = params.model;
-      const explicitModel = parseModelPreference(rawModel);
-      // An explicit "auto" parses to no model and bypasses the saved override for this call.
-      const requestedModel =
-        typeof rawModel === "string" && rawModel.trim() ? explicitModel.model : modelPreference;
-      const thinkingLevel =
-        parseThinkingLevel(params.thinkingLevel) ??
-        explicitModel.thinkingLevel ??
-        thinkingPreference;
-      const selection = await guard.prepare(signal, () =>
-        buildLibrarianCandidates(ctx, requestedModel, thinkingLevel),
-      );
+      const selection = await guard.prepare(signal, async () => {
+        const explicitModel = parseModelPreference(rawModel, await preferenceParser(ctx, rawModel));
+        const requestedModel =
+          typeof rawModel === "string" && rawModel.trim() ? explicitModel.model : modelPreference;
+        const thinkingLevel =
+          parseThinkingLevel(params.thinkingLevel) ??
+          explicitModel.thinkingLevel ??
+          thinkingPreference;
+        return buildLibrarianCandidates(ctx, requestedModel, thinkingLevel);
+      });
       if (!selection.ok) return selection.result;
       const candidates = selection.value;
       const selectedModel = candidates[0];

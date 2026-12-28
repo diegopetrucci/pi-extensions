@@ -33,8 +33,40 @@ export function parseModelPreference(value: unknown): {
   return { model: match[1], thinkingLevel: parseThinkingLevel(match[2]) };
 }
 
-export function withThinking(modelRef: string, thinkingLevel: ThinkingLevel): string {
-  return parseModelPreference(modelRef).thinkingLevel ? modelRef : `${modelRef}:${thinkingLevel}`;
+type Catalog = {
+  modelRegistry?: {
+    getAvailable?: () =>
+      | readonly { provider: string; id: string }[]
+      | Promise<readonly { provider: string; id: string }[]>;
+  };
+};
+/** A literal catalog ID wins over a trailing thinking level, as in Pi's CLI.
+ * Only consult the registry when the preference is actually ambiguous. */
+export async function preferenceParser(ctx: Catalog | undefined, ...values: unknown[]) {
+  const ambiguous = values.some((value) => parseModelPreference(value).thinkingLevel);
+  const models = ambiguous ? await ctx?.modelRegistry?.getAvailable?.() : undefined;
+  return (value: unknown): ModelDefaults => {
+    const text = typeof value === "string" ? value.trim() : "";
+    const key = text.toLowerCase();
+    if (
+      key &&
+      models?.some(
+        (m) => m.id.toLowerCase() === key || (m.provider + "/" + m.id).toLowerCase() === key,
+      )
+    )
+      return { model: text };
+    return parseModelPreference(value);
+  };
+}
+
+export function withThinking(
+  modelRef: string,
+  thinkingLevel: ThinkingLevel,
+  resolvedId = false,
+): string {
+  return !resolvedId && parseModelPreference(modelRef).thinkingLevel
+    ? modelRef
+    : `${modelRef}:${thinkingLevel}`;
 }
 
 // Keep support checks compatible with Pi hosts predating the clamp helpers.
