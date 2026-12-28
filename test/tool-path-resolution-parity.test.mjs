@@ -348,22 +348,17 @@ for (const [name, mod] of Object.entries(modules)) {
     await symlink("../outside", path.join(repo, "pivot"));
     await symlink("missing/x.txt", path.join(repo, "L2"));
     const L = path.join(repo, "L");
+    const L2 = path.join(repo, "L2");
 
-    // Resolve, then another call in the batch creates `missing`, then the write runs.
-    let resolved;
-    try {
-      resolved = await mod.resolveThroughSymlinks(L);
-    } catch {
-      resolved = undefined;
-    }
+    // Guard both writes before another call in the batch creates `missing`.
+    await assert.rejects(mod.resolveThroughSymlinks(L), { code: "ENOENT" });
+    const resolved2 = await mod.resolveThroughSymlinks(L2);
+
     await mkdir(path.join(repo, "missing"));
     await writeFile(L, "x");
-    if (resolved !== undefined) assert.equal(resolved, await realpath(L));
-    assert.equal(resolved, undefined, "must reject");
+    assert.equal(await realpath(L), await realpath(path.join(root, "outside", "f.txt")));
 
-    // No `..`: lexical append stays exact once `missing` exists.
-    const L2 = path.join(repo, "L2");
-    const resolved2 = await mod.resolveThroughSymlinks(L2);
+    // Without `..`, the earlier resolution still matches the actual write.
     await writeFile(L2, "y");
     assert.equal(resolved2, await realpath(L2));
   });
