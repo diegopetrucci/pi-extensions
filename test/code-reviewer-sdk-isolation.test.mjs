@@ -78,7 +78,6 @@ test("Pi 1.4.0 subagent allowlist: direct-exposure MCP tools are active/callable
   const markers = {
     sessionStarts: 0,
     toolCalls: [],
-    discoveredProviders: [],
   };
   const extensionModel = {
     provider: "fixture-extension",
@@ -112,7 +111,6 @@ test("Pi 1.4.0 subagent allowlist: direct-exposure MCP tools are active/callable
     },
     registerProvider(provider, config) {
       registeredProviders.set(provider, config);
-      markers.discoveredProviders.push(provider);
     },
     hasConfiguredAuth() {
       authLookups += 1;
