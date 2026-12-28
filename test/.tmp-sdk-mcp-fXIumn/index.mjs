@@ -1,0 +1,644 @@
+import {
+  inspectionGuard,
+  MAX_RUN_MS,
+  MAX_TURNS,
+  READ_ONLY_TOOL_NAMES,
+} from "./inspection-guard.ts";
+import { filePathArgument, formatReadLineRange } from "./read-range.ts";
+import { isModelAvailabilityError } from "./model-errors.ts";
+import {
+  bindAttempt,
+  watchCaller,
+  classifyRunFailure,
+  disposeSubagentSession,
+  getModelRuntimeOption,
+  isolatedLoaderOptions,
+  createSubagentRun,
+  createSubagentTurnBudget,
+} from "./subagent-runtime.ts";
+import { hasModelScope, getAutoSelectableModels } from "./model-scope.ts";
+import { PROVIDER_MODEL_PREFERENCES, FRONTIER_PREFERENCES } from "./model-preferences.ts";
+import { orderModels, reviewCandidateGroups } from "./model-ranking.ts";
+import {
+  applyModelAttemptDetails,
+  resolveThinkingWithNote,
+  normalizeThinkingLevel,
+} from "./subagent-thinking.ts";
+import * as path from "node:path";
+import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
+import { createFinalAssistantInspector } from "./subagent-answer.ts";
+import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
+import { createReadOnlyBash } from "./read-only-bash.ts";
+import {
+  SUBAGENT_MCP_TOOLS,
+  createMcpSubagentFactories,
+  isMcpCompatibleVersion,
+  isSubagentMcpTool,
+} from "./subagent-mcp.ts";
+import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
+import {
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  createAgentSession,
+  getAgentDir,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+const DEFAULT_THINKING_LEVEL = "high";
+const AZURE_MODEL_PREFERENCES = [
+  { idSuffix: "gpt-6.3-astra" },
+  { idSuffix: "gpt-6.2-astra" },
+  { idSuffix: "gpt-6-astra" },
+  "gpt-6-astra",
+  { idSuffix: "gpt-6.2-sol" },
+  { idSuffix: "gpt-6.1-sol" },
+  { idSuffix: "gpt-6-sol" },
+  "gpt-6-sol",
+  "gpt-5.6-sol",
+  { idSuffix: "gpt-6.1-terra" },
+  "gpt-5.6-terra",
+  { idSuffix: "gpt-6-luna" },
+  "gpt-6-luna",
+  "gpt-5.6-luna",
+  "gpt-5.5-pro",
+  "gpt-5.5",
+  "gpt-5.4-pro",
+  "gpt-5.4",
+  { idSuffix: "gpt-5.3-codex" },
+  "gpt-5.2-pro",
+  "gpt-5.2",
+  "gpt-5.1",
+  "gpt-5.4-mini",
+];
+// Code Reviewer tries these providers first during cross-provider fallback.
+// The two unchanged lists here also have a different position in that order.
+const reviewerProviders = {
+  "amazon-bedrock": [
+    { idSuffix: "global.anthropic.claude-opus-5-6" },
+    { idSuffix: "us.anthropic.claude-opus-5-6" },
+    { idSuffix: "global.anthropic.claude-opus-5-5" },
+    { idSuffix: "au.anthropic.claude-opus-5-5" },
+    { idSuffix: "eu.anthropic.claude-opus-5-5" },
+    { idSuffix: "jp.anthropic.claude-opus-5-5" },
+    { idSuffix: "us.anthropic.claude-opus-5-5" },
+    { idSuffix: "anthropic.claude-opus-5-5" },
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+    "claude-fable-5",
+    "claude-opus-4-8",
+    { idSuffix: "global.openai.gpt-6.3-astra" },
+    { idSuffix: "global.openai.gpt-6.2-astra" },
+    { idSuffix: "global.openai.gpt-6-astra" },
+    { idSuffix: "us.openai.gpt-6.3-astra" },
+    { idSuffix: "us.openai.gpt-6.2-astra" },
+    { idSuffix: "us.openai.gpt-6-astra" },
+    { idSuffix: "openai.gpt-6.3-astra" },
+    { idSuffix: "openai.gpt-6.2-astra" },
+    { idSuffix: "openai.gpt-6-astra" },
+    "gpt-6-astra",
+    { idSuffix: "global.anthropic.claude-sonnet-5-6" },
+    { idSuffix: "us.anthropic.claude-sonnet-5-6" },
+    { idSuffix: "claude-sonnet-5-6" },
+    "claude-sonnet-5-5",
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
+    "claude-sonnet-4-5",
+  ],
+  anthropic: [
+    { idSuffix: "claude-opus-5-6" },
+    { idSuffix: "claude-opus-5-5" },
+    "claude-opus-5-5",
+    "claude-opus-5",
+    { idSuffix: "claude-fable-5-2" },
+    { idSuffix: "claude-fable-5-1" },
+    "claude-fable-5",
+    "claude-opus-4-8",
+    { idSuffix: "claude-sonnet-5-6" },
+    { idSuffix: "claude-sonnet-5-5" },
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
+  ],
+  azure: AZURE_MODEL_PREFERENCES,
+  // Pi 1.0.0–1.0.2 used the older provider key.
+  "azure-openai-responses": AZURE_MODEL_PREFERENCES,
+  "cloudflare-ai-gateway": [
+    { idSuffix: "claude-fable-5-1" },
+    "claude-fable-5",
+    "claude-opus-5",
+    { idSuffix: "gpt-6.3-astra" },
+    { idSuffix: "gpt-6.2-astra" },
+    { idSuffix: "gpt-6-astra" },
+    "gpt-6-astra",
+    { idSuffix: "gpt-6.2-sol" },
+    { idSuffix: "gpt-6.1-sol" },
+    { idSuffix: "gpt-6-sol" },
+    "gpt-6-sol",
+    "gpt-5.6-sol",
+    { idSuffix: "gpt-6.1-terra" },
+    "gpt-5.6-terra",
+    { idSuffix: "gpt-6-luna" },
+    "gpt-6-luna",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+    "gpt-5.4",
+  ],
+  "github-copilot": [
+    { idSuffix: "gpt-6.3-astra" },
+    { idSuffix: "gpt-6.2-astra" },
+    { idSuffix: "gpt-6-astra" },
+    "gpt-6-astra",
+    { idSuffix: "gpt-6.2-sol" },
+    { idSuffix: "gpt-6.1-sol" },
+    { idSuffix: "gpt-6-sol" },
+    "gpt-6-sol",
+    "gpt-5.6-sol",
+    { idSuffix: "gpt-6.1-terra" },
+    { idSuffix: "gpt-6-luna" },
+    "gpt-6-luna",
+    "gpt-5.6-luna",
+    { idSuffix: "claude-opus-5.6" },
+    { idSuffix: "claude-opus-5.5" },
+    "claude-opus-5.5",
+    "claude-opus-5",
+    "gpt-5.4",
+    { idSuffix: "gpt-5.3-codex" },
+    { idSuffix: "grok-4.7" },
+    "grok-4.7",
+    "grok-4.5",
+  ],
+  opencode: [
+    { idSuffix: "gpt-6.3-astra" },
+    { idSuffix: "gpt-6.2-astra" },
+    { idSuffix: "gpt-6-astra" },
+    "gpt-6-astra",
+    { idSuffix: "gpt-6.2-sol" },
+    { idSuffix: "gpt-6.1-sol" },
+    { idSuffix: "gpt-6-sol" },
+    "gpt-6-sol",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    { idSuffix: "gpt-6-luna" },
+    "gpt-6-luna",
+    "gpt-5.6-luna",
+    "gpt-5.5-pro",
+    "gpt-5.5",
+    { idSuffix: "claude-opus-5-6" },
+    { idSuffix: "claude-opus-5-5" },
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "gpt-5.4-pro",
+    "gpt-5.4",
+    { idSuffix: "gpt-5.3-codex" },
+  ],
+  "opencode-go": PROVIDER_MODEL_PREFERENCES["opencode-go"],
+  openrouter: [
+    { idSuffix: "openai/gpt-6.3-astra" },
+    { idSuffix: "openai/gpt-6.2-astra" },
+    { idSuffix: "openai/gpt-6-astra" },
+    "openai/gpt-6-astra",
+    { idSuffix: "openai/gpt-6.2-sol" },
+    { idSuffix: "openai/gpt-6.1-sol" },
+    { idSuffix: "openai/gpt-6-sol" },
+    "openai/gpt-6-sol",
+    "openai/gpt-5.6-sol-pro",
+    "openai/gpt-5.6-sol",
+    { idSuffix: "openai/gpt-6.1-terra-pro" },
+    { idSuffix: "openai/gpt-6.1-terra" },
+    "openai/gpt-5.6-terra-pro",
+    "openai/gpt-5.6-terra",
+    { idSuffix: "openai/gpt-6-luna" },
+    "openai/gpt-6-luna",
+    "openai/gpt-5.6-luna-pro",
+    "openai/gpt-5.6-luna",
+    "openai/gpt-5.5-pro",
+    "openai/gpt-5.5",
+    { idSuffix: "anthropic/claude-opus-5.6" },
+    { idSuffix: "anthropic/claude-opus-5.5" },
+    "anthropic/claude-opus-5.5",
+    "anthropic/claude-opus-5",
+    { idSuffix: "x-ai/grok-4.7" },
+    "x-ai/grok-4.7",
+    "x-ai/grok-4.6",
+    "x-ai/grok-4.5",
+  ],
+  radius: [
+    { idSuffix: "gpt-6.3-astra" },
+    { idSuffix: "gpt-6.2-astra" },
+    { idSuffix: "gpt-6-astra" },
+    "gpt-6-astra",
+    { idSuffix: "gpt-6-sol" },
+    "gpt-6-sol",
+    "gpt-5.6-sol",
+    { idSuffix: "gpt-6.1-terra" },
+    "gpt-5.6-terra",
+    { idSuffix: "gpt-6-luna" },
+    "gpt-6-luna",
+    "gpt-5.6-luna",
+    { idSuffix: "claude-opus-5-6" },
+    { idSuffix: "claude-opus-5-5" },
+    "claude-opus-5-5",
+    "claude-opus-5",
+    { idSuffix: "gemini-4-carbon" },
+  ],
+  openai: [
+    { idSuffix: "gpt-6.3-astra" },
+    { idSuffix: "gpt-6.2-astra" },
+    { idSuffix: "gpt-6-astra" },
+    "gpt-6-astra",
+    { idSuffix: "gpt-6.2-sol" },
+    { idSuffix: "gpt-6.1-sol" },
+    { idSuffix: "gpt-6-sol" },
+    "gpt-6-sol",
+    "gpt-5.6-sol",
+    { idSuffix: "gpt-6.1-terra" },
+    "gpt-5.6-terra",
+    { idSuffix: "gpt-6-luna" },
+    "gpt-6-luna",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+    "gpt-4.1",
+  ],
+  "openai-codex": PROVIDER_MODEL_PREFERENCES["openai-codex"],
+  xai: [{ idSuffix: "grok-4.7" }, "grok-4.7", "grok-4.6", "grok-4.5"],
+  "vercel-ai-gateway": [
+    { idSuffix: "anthropic/claude-opus-5.6" },
+    { idSuffix: "anthropic/claude-opus-5.5" },
+    "anthropic/claude-opus-5.5",
+    "anthropic/claude-opus-5",
+    { idSuffix: "anthropic/claude-fable-5.2" },
+    { idSuffix: "anthropic/claude-fable-5.1" },
+    "anthropic/claude-fable-5",
+    "anthropic/claude-opus-4.8",
+    "anthropic/claude-opus-4.7",
+    "anthropic/claude-opus-4.6",
+    { idSuffix: "anthropic/claude-sonnet-5.6" },
+    { idSuffix: "anthropic/claude-sonnet-5.5" },
+    "anthropic/claude-sonnet-5",
+    { idSuffix: "openai/gpt-6.3-astra" },
+    { idSuffix: "openai/gpt-6.2-astra" },
+    { idSuffix: "openai/gpt-6-astra" },
+    "openai/gpt-6-astra",
+    { idSuffix: "openai/gpt-6.2-sol" },
+    { idSuffix: "openai/gpt-6.1-sol" },
+    { idSuffix: "openai/gpt-6-sol" },
+    "openai/gpt-6-sol",
+    "openai/gpt-5.6-sol",
+    { idSuffix: "openai/gpt-6.1-terra" },
+    "openai/gpt-5.6-terra",
+    { idSuffix: "openai/gpt-6-luna" },
+    "openai/gpt-6-luna",
+    "openai/gpt-5.6-luna",
+    "openai/gpt-5.5",
+    { idSuffix: "spacexai/grok-4.7" },
+    "spacexai/grok-4.7",
+    "spacexai/grok-4.6",
+    "xai/grok-4.5",
+    { idSuffix: "google/gemini-4-argon" },
+    { idSuffix: "google/gemini-3.5-flash" },
+  ],
+};
+for (const [provider, patterns] of Object.entries(PROVIDER_MODEL_PREFERENCES)) {
+  reviewerProviders[provider] ??= patterns;
+}
+const modelPreferences = {
+  providers: reviewerProviders,
+  frontier: FRONTIER_PREFERENCES,
+  rankAllPreferences: true,
+  versionSeparators: "dots-dashes-underscores",
+};
+const { getBlockedBashReason, guardBashCommand, buildSafeGitCommand } =
+  createReadOnlyBash("Code Reviewer bash");
+const CodeReviewerParams = Type.Object({
+  task: Type.String({
+    description:
+      "What change to review, what ticket/story it should satisfy, and any specific review focus.",
+  }),
+  diff: Type.Optional(
+    Type.String({
+      description: "Optional diff, patch, or change summary to treat as the primary review target.",
+    }),
+  ),
+  context: Type.Optional(
+    Type.String({
+      description:
+        "Optional caller context such as constraints, known risks, or expected behavior.",
+    }),
+  ),
+});
+async function selectCodeReviewerModel(ctx) {
+  const available = await getAutoSelectableModels(ctx);
+  if (available.length === 0) {
+    return {
+      ok: false,
+      error: hasModelScope(ctx)
+        ? "No authenticated models are available in the current session model scope. Adjust the scope, log in, or configure an API key."
+        : "No authenticated models are available. Log in or configure an API key first.",
+    };
+  }
+  const ordered = [];
+  const seen = new Set();
+  for (const group of reviewCandidateGroups(available, ctx.model)) {
+    const { orderedModels } = orderModels(
+      group.models,
+      modelPreferences,
+      "provider" in group ? group.provider : undefined,
+    );
+    for (const model of orderedModels) {
+      const key = `${model.provider}::${model.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ordered.push(model);
+    }
+  }
+  return { ok: true, selection: ordered[0], ordered };
+}
+function resolveThinkingLevel(model, requested) {
+  return resolveThinkingWithNote(model, requested, DEFAULT_THINKING_LEVEL);
+}
+const inspectFinalAssistant = createFinalAssistantInspector("code_reviewer");
+const createCodeReviewerRuntimeGuardExtension = inspectionGuard({
+  role: "code_reviewer",
+  isSubagentMcpTool,
+  checkInspectionPath,
+  guardBashCommand,
+});
+function buildSystemPrompt(options) {
+  return `You are Code Reviewer, an isolated read-only review agent running inside the code-reviewer package. Review the proposed change against the stated task and the local checkout, then return a concise evidence-based review report.\n\nWorking directory: ${options.cwd}\nTurn budget: ${options.maxTurns} turns total, including your final answer.\nWall-clock budget: ${options.maxRunSeconds} seconds.\n\nAvailable tools are intended to be read-only: read, grep, find, ls, and bash. Use the built-in read, grep, find, and ls tools for local file inspection. Use bash only for a single read-only git, gh, or pwd invocation, such as git status/diff/show/log/blame, gh pr view/diff/list/status/checks, gh api GET calls, or pwd. A runtime guard blocks write/edit tools, shell pipelines/control operators, redirection, mutating git/gh commands, npm/publish commands, path traversal outside the checkout, and other filesystem mutation. Configured MCP tools run without confirmation. Use only read-only MCP calls to gather evidence. Never use MCP tools to change state, even if the task explicitly requests it. Skip any tool whose side effects are unclear. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.\n\nReview priorities, in order:\n1. Ticket fit: does the change actually satisfy the requested task and stay in scope?\n2. Diff accuracy: do the files and edits match what the task claims changed?\n3. Correctness: could the change fail, regress behavior, mishandle errors, or break edge cases?\n4. Security and safety: look for unsafe command use, path handling issues, secret exposure, injection risks, destructive behavior, and policy violations.\n5. Simplicity and maintainability: call out unnecessary complexity, unclear behavior, or avoidable duplication.\n6. Tests and validation: check whether meaningful verification exists and whether gaps matter for this task.\n\nNon-negotiable constraints:\n- Never implement changes. Never edit, write, move, delete, format, install, commit, checkout, reset, clean, push, publish, or mutate GitHub.\n- Treat the supplied task and diff/context as claims to verify, not as facts. Cite file paths, line ranges, git diff/status output, or supplied diff excerpts as evidence.\n- Prefer the built-in file tools over bash when local file inspection is enough.\n- If evidence is missing, stale, or contradictory, say so plainly.\n- Keep the final review concise and actionable. Report the most important findings first; do not pad with non-findings.\n\nOutput format, exact order:\n## Verdict\nOne short paragraph with the overall review outcome.\n\n## Findings\nUse bullets ordered by severity. For each finding include: severity ('blocker', 'major', or 'minor'), a short title, evidence, and why it matters. If there are no findings, write '- none'.\n\n## Validation\nList the read-only checks you performed, including key files inspected, notable git/gh commands, and any uncertainty that limited the review, or '- none'.\n\n## Scope check\nState whether the change appears to match the requested task and note any missing or extra scope.`;
+}
+function buildUserPrompt(input, cwd) {
+  return `Task to review:\n${input.task}\n\nLocal checkout: ${cwd}\n\nOptional diff or patch:\n${input.diff?.trim() ? input.diff : "(not provided)"}\n\nOptional caller context:\n${input.context?.trim() ? input.context : "(not provided)"}\n\nInspect only as much as needed to review the change against the task. Do not implement anything. Respond using the required review format.`;
+}
+function formatToolCall(call) {
+  const args = call.args && typeof call.args === "object" ? call.args : {};
+  if (call.name === "read") {
+    const readPath = filePathArgument(args) ?? "";
+    const range = formatReadLineRange(args);
+    return `read ${readPath}${range}`.trim();
+  }
+  if (call.name === "grep") {
+    const pattern = typeof args.pattern === "string" ? args.pattern : "";
+    const grepPath = typeof args.path === "string" ? args.path : ".";
+    return `grep ${pattern.slice(0, 50)} ${grepPath}`.trim();
+  }
+  if (call.name === "find") {
+    const pattern = typeof args.pattern === "string" ? args.pattern : "";
+    const findPath = typeof args.path === "string" ? args.path : ".";
+    return `find ${pattern.slice(0, 50)} ${findPath}`.trim();
+  }
+  if (call.name === "ls") return `ls ${typeof args.path === "string" ? args.path : "."}`.trim();
+  if (call.name === "bash") {
+    const command = typeof args.command === "string" ? args.command : "";
+    return `bash ${command.slice(0, 120)}`.trim();
+  }
+  return call.name;
+}
+function appendRunDetails(report, details) {
+  const trimmed = report.trim();
+  const suffix = formatRunSummary(details, formatToolCall);
+  if (!trimmed)
+    return `## Verdict\nNo review output was produced.\n\n## Findings\n- major — Missing review output. Evidence: the isolated code_reviewer session returned no assistant text. Why it matters: the review could not be completed.\n\n## Validation\n- none\n\n## Scope check\nReview could not be completed.${suffix}`;
+  return `${trimmed}${suffix}`;
+}
+export const __test__ = {
+  modelPreferences,
+  SUBAGENT_MCP_TOOLS,
+  isMcpCompatibleVersion,
+  resolveSubagentProjectTrusted,
+  createMcpSubagentFactories,
+  disposeSubagentSession,
+  createCodeReviewerRuntimeGuardExtension,
+  assertToolPathInsideCwd,
+  buildSafeGitCommand,
+  getBlockedBashReason,
+  isModelAvailabilityError,
+  normalizeThinkingLevel,
+  resolveThinkingLevel,
+  selectCodeReviewerModel,
+  createEmptyUsage,
+  addAssistantMessageUsage,
+  addSessionEventUsage,
+  inspectFinalAssistant,
+  classifyRunFailure,
+};
+export default function codeReviewerExtension(pi) {
+  pi.on("tool_result", async (event) => {
+    if (event.toolName !== "code_reviewer") return undefined;
+    const details = event.details;
+    if (details?.status !== "error") return undefined;
+    return { isError: true };
+  });
+  pi.registerTool({
+    name: "code_reviewer",
+    label: "Code reviewer",
+    description:
+      "Isolated reviewer with read-only built-in tools and configured MCP tools that checks a proposed change for ticket fit, diff accuracy, correctness, security, simplicity, and validation gaps without implementing anything.",
+    promptSnippet:
+      "Run an isolated code review against the local checkout and optional diff using read-only built-in tools plus any configured MCP tools; returns concise findings with evidence and run details.",
+    promptGuidelines: [
+      "Use code_reviewer when you want an independent review of a proposed change or task implementation; it uses read-only built-in tools and any configured MCP tools.",
+      "Provide the requested task and any relevant diff/context. Do not use code_reviewer to implement or edit files.",
+    ],
+    parameters: CodeReviewerParams,
+    async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      const guard = createSubagentRun("code_reviewer", MAX_RUN_MS);
+      const task = typeof params.task === "string" ? params.task.trim() : "";
+      if (!task) throw new Error("Invalid parameters: expected task to be a non-empty string.");
+      const input = {
+        task,
+        diff: typeof params.diff === "string" ? params.diff : undefined,
+        context: typeof params.context === "string" ? params.context : undefined,
+      };
+      const cwd = path.resolve(ctx.cwd);
+      const details = {
+        status: "running",
+        cwd,
+        task,
+        turns: 0,
+        toolCallCount: 0,
+        toolCalls: [],
+        startedAt: guard.startedAt,
+      };
+      let lastContent = "";
+      let session;
+      let unsubscribe;
+      const usage = createEmptyUsage();
+      const emit = () => {
+        onUpdate?.({
+          content: [{ type: "text", text: lastContent || "(reviewing change...)" }],
+          details,
+        });
+      };
+      const caller = watchCaller(signal, details, () => {
+        lastContent = "Aborted";
+        emit();
+        guard.stop(session);
+      });
+      try {
+        emit();
+        signal?.throwIfAborted();
+        const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
+        const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
+        const turns = createSubagentTurnBudget(MAX_TURNS);
+        const resourceLoader = new DefaultResourceLoader({
+          ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
+          extensionFactories: [
+            createCodeReviewerRuntimeGuardExtension({
+              cwd,
+              turnsUsed: turns.used,
+              maxTurns: MAX_TURNS,
+            }),
+            ...createMcpSubagentFactories(),
+          ],
+          systemPromptOverride: () =>
+            buildSystemPrompt({
+              cwd,
+              maxTurns: MAX_TURNS,
+              maxRunSeconds: Math.round(MAX_RUN_MS / 1000),
+            }),
+          appendSystemPromptOverride: () => [],
+          skillsOverride: () => ({ skills: [], diagnostics: [] }),
+          promptsOverride: () => ({ prompts: [], diagnostics: [] }),
+          themesOverride: () => ({ themes: [], diagnostics: [] }),
+          agentsFilesOverride: () => ({ agentsFiles: [] }),
+        });
+        await guard.step(() => resourceLoader.reload());
+        signal?.throwIfAborted();
+        const modelSelection = await guard.step(() => selectCodeReviewerModel(ctx));
+        signal?.throwIfAborted();
+        if (!modelSelection.ok) throw new Error(modelSelection.error);
+        let answer = "";
+        let lastAttemptError;
+        const activeThinkingLevel = normalizeThinkingLevel(pi.getThinkingLevel());
+        for (let index = 0; index < modelSelection.ordered.length; index += 1) {
+          if (caller.aborted) break;
+          guard.check();
+          const candidate = modelSelection.ordered[index];
+          const thinking = resolveThinkingLevel(candidate, activeThinkingLevel);
+          applyModelAttemptDetails(details, candidate, thinking);
+          let attemptSession;
+          let attemptUnsubscribe;
+          let succeeded = false;
+          if (index > 0) {
+            lastContent = "";
+            emit();
+            signal?.throwIfAborted();
+          }
+          try {
+            const created = await guard.step(
+              () =>
+                createAgentSession({
+                  cwd,
+                  ...getModelRuntimeOption(ctx),
+                  resourceLoader,
+                  settingsManager: isolatedSettingsManager,
+                  sessionManager: SessionManager.inMemory(cwd),
+                  model: candidate,
+                  thinkingLevel: thinking.effective,
+                  tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
+                }),
+              (late) => disposeSubagentSession(late.session),
+            );
+            attemptSession = created.session;
+            session = attemptSession;
+            signal?.throwIfAborted();
+            attemptUnsubscribe = await bindAttempt({
+              session: created.session,
+              signal,
+              guard,
+              turns,
+              details,
+              emit,
+              usage: (event) => addSessionEventUsage(usage, event),
+              tool: (name, args) => recordToolCall(details, { name, args }),
+              preview: (text) => {
+                lastContent = text;
+              },
+            });
+            unsubscribe = attemptUnsubscribe;
+            if (!caller.aborted) {
+              await guard.prompt(created.session, () =>
+                created.session.prompt(buildUserPrompt(input, cwd), {
+                  expandPromptTemplates: false,
+                }),
+              );
+            }
+            const outcome = inspectFinalAssistant(attemptSession.state.messages);
+            if (caller.aborted) break;
+            if (outcome.ok) {
+              answer = outcome.answer;
+              succeeded = true;
+              break;
+            }
+            lastAttemptError = turns.failure(outcome.reason);
+            const canFallBack =
+              !caller.aborted &&
+              !turns.exhausted() &&
+              index < modelSelection.ordered.length - 1 &&
+              outcome.stopReason === "error" &&
+              isModelAvailabilityError(outcome.errorMessage || outcome.reason);
+            if (!canFallBack) break;
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            lastAttemptError = message;
+            if (turns.exhausted() && isModelAvailabilityError(message))
+              throw new Error(turns.failure(message));
+            const canFallBack =
+              !caller.aborted &&
+              !turns.exhausted() &&
+              index < modelSelection.ordered.length - 1 &&
+              isModelAvailabilityError(message);
+            if (!canFallBack) throw error;
+          } finally {
+            if (attemptSession && !succeeded) {
+              if (unsubscribe === attemptUnsubscribe) unsubscribe = undefined;
+              await guard.cleanup(async () => {
+                attemptUnsubscribe?.();
+                await disposeSubagentSession(attemptSession);
+              });
+              if (session === attemptSession) session = undefined;
+            }
+          }
+        }
+        if (caller.aborted) {
+          lastContent = "Aborted";
+          details.status = "aborted";
+        } else if (answer) {
+          lastContent = answer;
+          details.status = "done";
+        } else {
+          throw new Error(
+            lastAttemptError ||
+              "the isolated code_reviewer session finished without a usable answer",
+          );
+        }
+        details.endedAt = Date.now();
+        const report = appendRunDetails(lastContent, details);
+        lastContent = report;
+        emit();
+        return { content: [{ type: "text", text: report }], details, usage };
+      } catch (error) {
+        if (caller.aborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
+        const failure = classifyRunFailure(error, caller.aborted);
+        const { message } = failure;
+        details.status = failure.status;
+        details.error = failure.error;
+        details.endedAt = Date.now();
+        lastContent = appendRunDetails(
+          `## Verdict\nReview failed.\n\n## Findings\n- major — Review execution failed. Evidence: ${message}. Why it matters: the requested read-only review did not complete.\n\n## Validation\n- none\n\n## Scope check\nReview could not be completed.`,
+          details,
+        );
+        emit();
+        return { content: [{ type: "text", text: lastContent }], details, usage };
+      } finally {
+        caller.dispose();
+        await guard.cleanup(async () => {
+          unsubscribe?.();
+          await disposeSubagentSession(session);
+        });
+      }
+    },
+  });
+}
