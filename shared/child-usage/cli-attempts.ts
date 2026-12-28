@@ -36,11 +36,7 @@ function formatTokens(count: number): string {
   return `${(count / 1000000).toFixed(1)}M`;
 }
 
-export function formatDuration(durationMs: number): string {
-  if (durationMs < 1000) return `${durationMs}ms`;
-  if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`;
-  return `${(durationMs / 60_000).toFixed(1)}m`;
-}
+export { formatDuration } from "./duration.ts";
 
 export function formatUsage(stats: UsageStats): string {
   const parts: string[] = [];

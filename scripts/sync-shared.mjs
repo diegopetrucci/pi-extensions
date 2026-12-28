@@ -21,17 +21,13 @@ const SDK_ROLES = [
 
 // Keep this allowlist explicit: only these package-local copies are generated.
 export const SYNC_PAIRS = Object.freeze([
-  ...[
-    "agent-workflow-audit",
-    "code-reviewer",
-    "developer",
-    "diff-summarizer",
-    "librarian",
-    "repo-scout",
-    "test-runner",
-    "triage-comments",
-    "web-scout",
-  ].map((role) =>
+  ...[...SDK_ROLES, "oracle", "contrarian"].map((role) =>
+    Object.freeze({
+      source: "shared/child-usage/duration.ts",
+      destination: `extensions/${role}/duration.ts`,
+    }),
+  ),
+  ...SDK_ROLES.map((role) =>
     Object.freeze({
       source: "shared/subagent-runtime/isolated-session.ts",
       destination: `extensions/${role}/isolated-session.ts`,
@@ -43,38 +39,13 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/cli-role.ts`,
     }),
   ),
-  ...[
-    "agent-workflow-audit",
-    "code-reviewer",
-    "developer",
-    "diff-summarizer",
-    "librarian",
-    "repo-scout",
-    "test-runner",
-    "triage-comments",
-    "web-scout",
-    "oracle",
-    "contrarian",
-  ].map((role) =>
+  ...[...SDK_ROLES, "oracle", "contrarian"].map((role) =>
     Object.freeze({
       source: "shared/version/version.mts",
       destination: `extensions/${role}/version.ts`,
     }),
   ),
-  ...[
-    "agent-workflow-audit",
-    "code-reviewer",
-    "developer",
-    "diff-summarizer",
-    "librarian",
-    "repo-scout",
-    "test-runner",
-    "triage-comments",
-    "web-scout",
-    "oracle",
-    "contrarian",
-    "token-report",
-  ].map((role) =>
+  ...[...SDK_ROLES, "oracle", "contrarian", "token-report"].map((role) =>
     Object.freeze({
       source: "shared/subagent-mcp/mcp-names.ts",
       destination: `extensions/${role}/mcp-names.ts`,
@@ -344,6 +315,7 @@ export const SYNC_PAIRS = Object.freeze([
     "repo-scout",
     "triage-comments",
     "web-scout",
+    "test-runner",
     "quiet-tools",
     "context-inspector",
     "dynamic-context-pruning",

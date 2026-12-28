@@ -5,7 +5,6 @@ import {
   MAX_TURNS,
   READ_ONLY_TOOL_NAMES,
 } from "./inspection-guard.ts";
-import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { formatExpandHint } from "./expand-hint.ts";
 import {
   bindAttempt,
@@ -19,7 +18,13 @@ import {
 import * as path from "node:path";
 import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { finishToolCall, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import {
+  describeToolCall,
+  shorten,
+  finishToolCall,
+  recordToolCall,
+  totalToolCalls,
+} from "./subagent-tool-calls.ts";
 import type { CheckoutRunDetails, TrackedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { commandInterruption } from "./command-interruption.ts";
 import { pullRequestNumber, currentBranchName } from "./git-references.ts";
@@ -270,12 +275,6 @@ function prepareArguments(args: unknown): any {
   return prepared;
 }
 
-function shorten(text: string, max: number): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  if (oneLine.length <= max) return oneLine;
-  return `${oneLine.slice(0, Math.max(1, max - 1))}…`;
-}
-
 function formatJsonForPrompt(value: unknown): string {
   if (value === undefined) return "(not provided)";
   return JSON.stringify(value, null, 2);
@@ -328,31 +327,7 @@ const createTriageRuntimeGuardExtension = inspectionGuard({
 });
 
 function formatToolCall(call: ToolCall): string {
-  const args =
-    call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
-  if (call.name === "read") {
-    const readPath = filePathArgument(args) ?? "";
-    const range = formatReadLineRange(args);
-    return `read ${readPath}${range}`.trim();
-  }
-  if (call.name === "grep") {
-    const pattern = typeof args.pattern === "string" ? args.pattern : "";
-    const grepPath = typeof args.path === "string" ? args.path : ".";
-    return `grep ${shorten(pattern, 50)} ${grepPath}`.trim();
-  }
-  if (call.name === "find") {
-    const pattern = typeof args.pattern === "string" ? args.pattern : "";
-    const findPath = typeof args.path === "string" ? args.path : ".";
-    return `find ${shorten(pattern, 50)} ${findPath}`.trim();
-  }
-  if (call.name === "ls") {
-    return `ls ${typeof args.path === "string" ? args.path : "."}`.trim();
-  }
-  if (call.name === "bash") {
-    const command = typeof args.command === "string" ? args.command : "";
-    return `bash ${shorten(command, 120)}`.trim();
-  }
-  return call.name;
+  return describeToolCall(call, { clip: shorten });
 }
 
 function renderAnswer(details: TriageDetails): string {

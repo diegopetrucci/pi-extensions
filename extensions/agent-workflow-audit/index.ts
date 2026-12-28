@@ -1,5 +1,5 @@
+import { formatDuration } from "./duration.ts";
 import { isolatedSession } from "./isolated-session.ts";
-import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { addUsage, createEmptyUsage, cacheWarmEntry } from "./child-usage.ts";
 import {
   gitCommandParsers,
@@ -21,7 +21,13 @@ import {
 import * as path from "node:path";
 import { checkInspectionPath, assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { type AssistantOutcome, readFinalAssistant } from "./subagent-answer.ts";
-import { finishToolCall, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import {
+  describeToolCall,
+  shorten,
+  finishToolCall,
+  recordToolCall,
+  totalToolCalls,
+} from "./subagent-tool-calls.ts";
 import type { RunDetails, TimedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -140,18 +146,6 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-}
-
-function shorten(text: string, max: number): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  if (oneLine.length <= max) return oneLine;
-  return `${oneLine.slice(0, Math.max(1, max - 1))}…`;
-}
-
-function formatDuration(durationMs: number): string {
-  if (durationMs < 1000) return `${durationMs}ms`;
-  if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`;
-  return `${(durationMs / 60_000).toFixed(1)}m`;
 }
 
 function messageContentToText(content: unknown): string {
@@ -1030,21 +1024,12 @@ Read the repo instructions/manifests, try or plan the workflow according to the 
 }
 
 function formatToolCall(call: ToolCall): string {
-  const args = asRecord(call.args) ?? {};
-  if (call.name === "read") {
-    const readPath = filePathArgument(args) ?? "";
-    const range = formatReadLineRange(args);
-    return `read ${readPath}${range}`.trim();
-  }
-  if (call.name === "grep") {
-    return `grep ${shorten(String(args.pattern ?? ""), 60)} ${String(args.path ?? ".")}`.trim();
-  }
-  if (call.name === "find") {
-    return `find ${shorten(String(args.pattern ?? ""), 60)} ${String(args.path ?? ".")}`.trim();
-  }
-  if (call.name === "ls") return `ls ${String(args.path ?? ".")}`.trim();
-  if (call.name === "bash") return `bash ${shorten(String(args.command ?? ""), 140)}`.trim();
-  return call.name;
+  return describeToolCall(call, {
+    clip: shorten,
+    patternLimit: 60,
+    commandLimit: 140,
+    coerce: true,
+  });
 }
 
 function updateAuditUi(

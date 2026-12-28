@@ -16,6 +16,8 @@
     "directory": "extensions/test-runner"
   },
   "files": [
+    "read-range.ts",
+    "duration.ts",
     "isolated-session.ts",
     "version.ts",
     "mcp-names.ts",

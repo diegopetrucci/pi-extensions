@@ -20,7 +20,7 @@ import {
 import * as fs from "node:fs/promises";
 import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import { describeToolCall, formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
 import type { CheckoutRunDetails, ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -149,13 +149,8 @@ function buildUserPrompt(input: Omit<Static<typeof TestRunnerParams>, "cwd">, cw
 }
 
 function formatToolCall(call: ToolCall): string {
-  const args =
-    call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
-  if (call.name === "bash") {
-    const command = typeof args.command === "string" ? args.command : "";
-    return `bash ${command.slice(0, 120)}`.trim();
-  }
-  return call.name;
+  if (call.name !== "bash") return call.name;
+  return describeToolCall(call);
 }
 
 function appendRunDetails(report: string, details: RunDetails): string {

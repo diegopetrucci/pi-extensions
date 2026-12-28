@@ -1,5 +1,4 @@
 import { isolatedSession } from "./isolated-session.ts";
-import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { isModelAvailabilityError } from "./model-errors.ts";
 import { formatExpandHint } from "./expand-hint.ts";
 import {
@@ -43,7 +42,13 @@ import { firstOutsideToolPath } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { readFinalAssistant, type AssistantLikeMessage } from "./subagent-answer.ts";
 import type { AssistantOutcome } from "./subagent-answer.ts";
-import { finishToolCall, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import {
+  describeToolCall,
+  shorten,
+  finishToolCall,
+  recordToolCall,
+  totalToolCalls,
+} from "./subagent-tool-calls.ts";
 import type { RunDetails, TimedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -186,12 +191,6 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
   const parsed = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(max, Math.max(min, Math.floor(parsed)));
-}
-
-function shorten(text: string, max: number): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  if (oneLine.length <= max) return oneLine;
-  return `${oneLine.slice(0, Math.max(1, max - 1))}…`;
 }
 
 function getUserCacheReposRoot(): string {
@@ -1126,18 +1125,8 @@ function formatInternalFailure(details: LibrarianDetails, reason: string): strin
 }
 
 function formatToolCall(call: ToolCall): string {
-  const args =
-    call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
-  if (call.name === "read") {
-    const readPath = filePathArgument(args) ?? "";
-    const range = formatReadLineRange(args);
-    return `read ${readPath}${range}`.trim();
-  }
-  if (call.name === "bash") {
-    const command = typeof args.command === "string" ? args.command : "";
-    return `bash ${shorten(command, 120)}`.trim();
-  }
-  return call.name;
+  if (call.name !== "bash" && call.name !== "read") return call.name;
+  return describeToolCall(call, { clip: shorten });
 }
 
 function renderAnswer(details: LibrarianDetails): string {

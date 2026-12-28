@@ -16,6 +16,7 @@
     "directory": "extensions/oracle"
   },
   "files": [
+    "duration.ts",
     "cli-role.ts",
     "version.ts",
     "mcp-names.ts",

@@ -263,3 +263,28 @@ test("reused tool call IDs keep separate success and failure records", async () 
   assert.equal(details.toolCalls[1].isError, true);
   assert.ok(details.toolCalls.every((c) => c.endedAt > 0));
 });
+
+test("shared tool previews preserve role clipping and compact or decimal time", async () => {
+  const { describeToolCall, shorten } =
+    await import("../shared/subagent-tool-calls/subagent-tool-calls.ts");
+  const { formatDuration } = await import("../shared/child-usage/duration.ts");
+  assert.equal(
+    describeToolCall({ name: "read", args: { file_path: "notes", offset: 2, limit: 3 } }),
+    "read notes:2-4",
+  );
+  assert.equal(
+    describeToolCall({ name: "find", args: { pattern: "x".repeat(51) } }),
+    `find ${"x".repeat(50)} .`,
+  );
+  assert.equal(
+    describeToolCall(
+      { name: "bash", args: { command: "a   b   c" } },
+      { clip: shorten, commandLimit: 4 },
+    ),
+    "bash a b…",
+  );
+  assert.equal(describeToolCall({ name: "ls", args: null }), "ls .");
+  assert.equal(formatDuration(90_000), "1.5m");
+  assert.equal(formatDuration(90_000, "compact"), "1m 30s");
+  assert.equal(formatDuration(59_990, "compact"), "1m 0s");
+});

@@ -1,5 +1,4 @@
 import { isolatedSession } from "./isolated-session.ts";
-import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { isNonArrayRecord as isRecord } from "./object-guards.ts";
 import {
   bindAttempt,
@@ -22,7 +21,7 @@ import {
 import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import { describeToolCall, formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
 import type { CheckoutRunDetails, ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -461,22 +460,7 @@ Research using the required output format. Do not modify anything.`;
 function formatToolCall(call: ToolCall): string {
   const args =
     call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
-  if (call.name === "read") {
-    const readPath = filePathArgument(args) ?? "";
-    const range = formatReadLineRange(args);
-    return `read ${readPath}${range}`.trim();
-  }
-  if (call.name === "grep") {
-    const pattern = typeof args.pattern === "string" ? args.pattern : "";
-    const grepPath = typeof args.path === "string" ? args.path : ".";
-    return `grep ${pattern.slice(0, 50)} ${grepPath}`.trim();
-  }
-  if (call.name === "find") {
-    const pattern = typeof args.pattern === "string" ? args.pattern : "";
-    const findPath = typeof args.path === "string" ? args.path : ".";
-    return `find ${pattern.slice(0, 50)} ${findPath}`.trim();
-  }
-  if (call.name === "ls") return `ls ${typeof args.path === "string" ? args.path : "."}`.trim();
+  if (call.name === "bash") return call.name;
   if (call.name === "web_search") {
     const query = typeof args.query === "string" ? args.query : "";
     return `web_search ${query.slice(0, 80)}`.trim();
@@ -485,7 +469,7 @@ function formatToolCall(call: ToolCall): string {
     const rawUrl = typeof args.url === "string" ? args.url : "";
     return `fetch_url ${rawUrl.slice(0, 120)}`.trim();
   }
-  return call.name;
+  return describeToolCall(call);
 }
 
 function appendRunDetails(report: string, details: RunDetails): string {

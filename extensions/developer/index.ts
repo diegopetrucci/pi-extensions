@@ -1,5 +1,4 @@
 import { isolatedSession } from "./isolated-session.ts";
-import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import {
   bindAttempt,
   watchCaller,
@@ -25,7 +24,7 @@ import { resolveRunCwd, firstOutsideToolPath } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { BUILTIN_TOOL_NAMES } from "./builtin-tools.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import { describeToolCall, formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
 import type { CheckoutRunDetails, ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -230,30 +229,10 @@ function buildUserPrompt(input: Omit<Static<typeof DeveloperParams>, "cwd">, cwd
 function formatToolCall(call: ToolCall): string {
   const args =
     call.args && typeof call.args === "object" ? (call.args as Record<string, unknown>) : {};
-  if (call.name === "read") {
-    const readPath = filePathArgument(args) ?? "";
-    const range = formatReadLineRange(args);
-    return `read ${readPath}${range}`.trim();
-  }
   if (call.name === "write" || call.name === "edit") {
     return `${call.name} ${typeof args.path === "string" ? args.path : ""}`.trim();
   }
-  if (call.name === "grep") {
-    const pattern = typeof args.pattern === "string" ? args.pattern : "";
-    const grepPath = typeof args.path === "string" ? args.path : ".";
-    return `grep ${pattern.slice(0, 50)} ${grepPath}`.trim();
-  }
-  if (call.name === "find") {
-    const pattern = typeof args.pattern === "string" ? args.pattern : "";
-    const findPath = typeof args.path === "string" ? args.path : ".";
-    return `find ${pattern.slice(0, 50)} ${findPath}`.trim();
-  }
-  if (call.name === "ls") return `ls ${typeof args.path === "string" ? args.path : "."}`.trim();
-  if (call.name === "bash") {
-    const command = typeof args.command === "string" ? args.command : "";
-    return `bash ${command.slice(0, 120)}`.trim();
-  }
-  return call.name;
+  return describeToolCall(call);
 }
 
 function appendRunDetails(report: string, details: RunDetails): string {
