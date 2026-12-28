@@ -307,8 +307,6 @@ function statusBadgeClass(status) {
       return "gh-status gh-status-renamed";
     case "type-changed":
       return "gh-status gh-status-type-changed";
-    case "modified":
-      return "gh-status gh-status-modified";
     default:
       return "gh-status gh-status-modified";
   }
@@ -316,7 +314,6 @@ function statusBadgeClass(status) {
 
 function statusCode(status) {
   if (!status) return "";
-  if (status === "renamed") return "R";
   return status.charAt(0).toUpperCase();
 }
 
