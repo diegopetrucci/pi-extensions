@@ -1,3 +1,6 @@
+import { notifyCommand } from "./notify-command.ts";
+import { isNonArrayRecord } from "./object-guards.ts";
+import { formatToolLines } from "./tool-history.ts";
 import { isolatedSession } from "./isolated-session.ts";
 import {
   inspectionGuard,
@@ -188,10 +191,8 @@ const TriageCommentsParams = Type.Object({
   ),
 });
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+function asRecord(value: unknown) {
+  return isNonArrayRecord(value) ? value : undefined;
 }
 
 function asTrimmedString(value: unknown): string | undefined {
@@ -399,20 +400,6 @@ type SelectionParseResult = { ok: true; indices: number[] } | { ok: false; error
 type TriageCommandPayload = Pick<TriageParams, "pr" | "base" | "context"> & {
   comments: CommentInput[];
 };
-
-function notifyCommand(
-  ctx: ExtensionCommandContext,
-  message: string,
-  type: NonNullable<Parameters<ExtensionCommandContext["ui"]["notify"]>[1]> = "info",
-): void {
-  if (ctx.hasUI) {
-    ctx.ui.notify(message, type);
-    return;
-  }
-
-  const writer = type === "error" ? console.error : console.log;
-  writer(message);
-}
 
 function formatErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -1851,11 +1838,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         "muted",
         toolCount > details.toolCalls.length ? "Recent read-only checks:" : "Read-only checks:",
       );
-      const toolLines = details.toolCalls.slice(expanded ? 0 : -6).map((call) => {
-        const callIcon = call.isError ? theme.fg("error", "✗") : theme.fg("dim", "→");
-        return `${callIcon} ${theme.fg("toolOutput", formatToolCall(call))}`;
-      });
-      if (!expanded && details.toolCalls.length > 6) toolLines.unshift(theme.fg("muted", "…"));
+      const toolLines = formatToolLines(details.toolCalls, expanded, theme, formatToolCall);
 
       if (status === "running") {
         const parts = [header, cwdLine];

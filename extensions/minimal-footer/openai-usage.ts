@@ -1,3 +1,4 @@
+import { isObjectLike as isRecord } from "./object-guards.ts";
 import { MAX_NODE_TIMER_DELAY_MS } from "./timer-limits.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -63,10 +64,6 @@ function parseUsageSnapshot(data: WhamUsageResponse): Omit<UsageSnapshot, "fetch
     primary: parseUsageWindow(data.rate_limit?.primary_window),
     secondary: parseUsageWindow(data.rate_limit?.secondary_window),
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 function readStoredProviderCredential(providerId: string): unknown {

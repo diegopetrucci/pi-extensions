@@ -1,7 +1,6 @@
+import { runSingleModel } from "./single-model.ts";
 import { isolatedSession } from "./isolated-session.ts";
 import {
-  bindAttempt,
-  watchCaller,
   classifyRunFailure,
   type CheckoutGuardOptions,
   type SystemPromptOptions,
@@ -25,7 +24,7 @@ import { resolveRunCwd, firstOutsideToolPath } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { BUILTIN_TOOL_NAMES } from "./builtin-tools.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { describeToolCall, formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import { describeToolCall, formatRunSummary } from "./subagent-tool-calls.ts";
 import type { CheckoutRunDetails, ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -36,7 +35,7 @@ import {
 } from "./subagent-mcp.ts";
 import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
 
-import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { createAgentSession } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 
@@ -305,28 +304,7 @@ export default function developerExtension(pi: ExtensionAPI) {
         startedAt: guard.startedAt,
       };
 
-      let lastContent = "";
-      let session: AgentSession | undefined;
-      let unsubscribe: (() => void) | undefined;
-      const usage = createEmptyUsage();
-
-      const emit = () => {
-        onUpdate?.({
-          content: [{ type: "text", text: lastContent || "(implementing task...)" }],
-          details,
-        });
-      };
-
-      const caller = watchCaller(signal, details, () => {
-        lastContent = "Aborted";
-        emit();
-        guard.stop(session);
-      });
-
-      try {
-        emit();
-        signal?.throwIfAborted();
-
+      const prepare = async () => {
         const model = ctx.model;
         if (!model)
           throw new Error(
@@ -358,78 +336,31 @@ export default function developerExtension(pi: ExtensionAPI) {
         const thinking = resolveThinkingLevel(model, normalizeThinkingLevel(pi.getThinkingLevel()));
         applyModelAttemptDetails(details, model, thinking);
 
-        const created = await guard.step(
-          () =>
+        return {
+          turns,
+          create: () =>
             createAgentSession({
               ...sessionOptions(),
               model,
               thinkingLevel: thinking.effective,
               tools: [...BUILTIN_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
             }),
-          (late) => disposeSubagentSession(late.session),
-        );
-        session = created.session;
-        signal?.throwIfAborted();
-        unsubscribe = await bindAttempt({
-          session: created.session,
-          signal,
-          guard,
-          turns,
-          details,
-          emit,
-          usage: (event) => addSessionEventUsage(usage, event),
-          tool: (name, args) => recordToolCall(details, { name, args }),
-          preview: (text) => {
-            lastContent = text;
-          },
-        });
-
-        if (!caller.aborted) {
-          await guard.prompt(created.session, () =>
-            created.session.prompt(buildUserPrompt(input, cwd), {
-              expandPromptTemplates: false,
-            }),
-          );
-        }
-
-        const outcome = inspectFinalAssistant(session.state.messages);
-        if (caller.aborted) {
-          lastContent = "Aborted";
-          details.status = "aborted";
-        } else if (outcome.ok) {
-          lastContent = outcome.answer;
-          details.status = "done";
-        } else {
-          throw new Error(turns.failure(outcome.reason));
-        }
-        details.endedAt = Date.now();
-        const report = appendRunDetails(lastContent, details);
-        lastContent = report;
-        emit();
-        return { content: [{ type: "text", text: report }], details, usage };
-      } catch (error) {
-        if (caller.aborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
-        const failure = classifyRunFailure(error, caller.aborted);
-        details.status = failure.status;
-        details.error = failure.error;
-        details.endedAt = Date.now();
-        lastContent = appendRunDetails(
-          `## Summary\n- Developer run failed before completing the task.\n\n## Files changed\n- unknown (the run may have modified files before failing; inspect the checkout)\n\n## Validation\n- none\n\n## Problems encountered\n- ${failure.message}`,
-          details,
-        );
-        emit();
-        return {
-          content: [{ type: "text", text: lastContent }],
-          details,
-          usage,
         };
-      } finally {
-        caller.dispose();
-        await guard.cleanup(async () => {
-          unsubscribe?.();
-          await disposeSubagentSession(session);
-        });
-      }
+      };
+
+      return runSingleModel({
+        guard,
+        signal,
+        details,
+        onUpdate,
+        progress: "(implementing task...)",
+        prepare,
+        prompt: () => buildUserPrompt(input, cwd),
+        inspectFinalAssistant,
+        appendRunDetails,
+        failureReport: (message) =>
+          `## Summary\n- Developer run failed before completing the task.\n\n## Files changed\n- unknown (the run may have modified files before failing; inspect the checkout)\n\n## Validation\n- none\n\n## Problems encountered\n- ${message}`,
+      });
     },
   });
 }

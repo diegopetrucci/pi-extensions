@@ -1133,11 +1133,21 @@ test("packaged Tailwind generates the selected scope and popover colors", async 
     ".bg-review-success-emphasis ",
     ".bg-review-success-emphasis\\/15",
     ".border-review-success-emphasis\\/40",
-    ".hover\\:bg-review-success ",
-    ".hover\\:bg-review-panel-hover",
     ".text-review-subtle ",
   ])
     assert.ok(css.includes(rule), rule);
+
+  // Tailwind 4.3.2 nests &:hover around the media query. 4.3.3 flattens the selector.
+  const rules = css.replace(/\s+/g, " ");
+  for (const color of ["success", "panel-hover"]) {
+    const selector = `.hover\\:bg-review-${color}`;
+    const background = `background-color: var(--color-review-${color});`;
+    assert.ok(
+      rules.includes(`${selector}:hover { ${background}`) ||
+        rules.includes(`${selector} { &:hover { @media (hover: hover) { ${background}`),
+      `Expected ${selector} to apply ${background} on hover`,
+    );
+  }
 });
 
 async function loadClipboardReview(t) {
