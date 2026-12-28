@@ -18,7 +18,6 @@ import {
   applyModelAttemptDetails,
   resolveThinkingWithNote,
 } from "./subagent-thinking.ts";
-import * as fs from "node:fs/promises";
 import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
