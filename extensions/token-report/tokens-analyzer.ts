@@ -1,6 +1,6 @@
 import { BUILTIN_TOOL_NAMES } from "./builtin-tools.ts";
 import type { ExtensionContext, SessionEntry, ToolInfo } from "@earendil-works/pi-coding-agent";
-import { computeMedian, pairToolCalls, toolCallName } from "./tool-pairing.ts";
+import { computeMedian, pairToolCalls, resultName, toolCallName } from "./tool-pairing.ts";
 import { getMcpToolKind } from "./mcp-tools.ts";
 import { estimateCharacterTokens } from "./token-estimate.ts";
 import { branchIds } from "./session-branch.ts";
@@ -361,6 +361,8 @@ export function analyzeSessionEntries(
   const modelUsage = new Map<string, ModelUsage>();
   const toolUsage = new Map<string, ToolUsage>();
   const timeline: MutableTurn[] = [];
+  const pairing = pairToolCalls(entries);
+  const turnsByEntry = new Map<unknown, MutableTurn>();
   let currentTurn: MutableTurn | undefined;
   let totalToolResults = 0;
   let totalToolErrors = 0;
@@ -481,6 +483,7 @@ export function analyzeSessionEntries(
       };
       timeline.push(turn);
       currentTurn = turn;
+      turnsByEntry.set(entry, turn);
 
       if (servedModel !== undefined) {
         addModelUsage(modelUsage, {
@@ -518,32 +521,23 @@ export function analyzeSessionEntries(
     if (message.isError) {
       totalToolErrors += 1;
     }
-    if (currentTurn) {
-      currentTurn.toolResults.total += 1;
-      if (message.isError) {
-        currentTurn.toolResults.errors += 1;
-      }
+    const owner = pairing.owners.get(entry);
+    // Historical records without IDs only have adjacency. Never guess for an unmatched ID.
+    const hasId = "toolCallId" in message && message.toolCallId;
+    const turn = owner ? turnsByEntry.get(owner.entry) : hasId ? undefined : currentTurn;
+    if (turn) {
+      turn.toolResults.total++;
+      if (message.isError) turn.toolResults.errors++;
     }
-
-    if (typeof message.toolName === "string") {
-      const tool = getToolUsage(message.toolName);
-      tool.resultCount += 1;
-      if (message.isError) {
-        tool.errorCount += 1;
-      }
-      tool.approxTokens += estimateCharacterTokens(resultContentChars(message.content));
-    }
-
-    // Pi-standard ToolResultMessage.usage is the source of truth for tool spend.
+    const tool = getToolUsage(owner?.toolName ?? resultName(message));
+    tool.resultCount++;
+    if (message.isError) tool.errorCount++;
+    tool.approxTokens += estimateCharacterTokens(resultContentChars(message.content));
     const nestedUsage = normalizeUsage((message as { usage?: unknown }).usage);
     if (nestedUsage) {
       addUsage(toolResultTotals, nestedUsage, { turns: 0, assistantMessages: 0 });
-      const toolName = typeof message.toolName === "string" ? message.toolName : "unknown";
-      const toolEntry = toolUsage.get(toolName);
-      if (toolEntry) {
-        addUsage(toolEntry.nestedUsage, nestedUsage, { turns: 0, assistantMessages: 0 });
-        toolEntry.nestedUsageResultCount += 1;
-      }
+      addUsage(tool.nestedUsage, nestedUsage, { turns: 0, assistantMessages: 0 });
+      tool.nestedUsageResultCount++;
     }
   }
 
@@ -565,9 +559,6 @@ export function analyzeSessionEntries(
   addUsage(combinedTotals, toolResultTotals);
 
   // Compute per-tool observed wall-clock latency from paired call/result events.
-  // pairToolCalls is pure (no I/O) and operates on the same in-memory entries already
-  // available here — no new plumbing or disk reads are required.
-  const pairing = pairToolCalls(entries as unknown[]);
   const latencyMsByTool = new Map<string, number[]>();
   for (const pair of pairing.toolPairs) {
     const bucket = latencyMsByTool.get(pair.toolName);

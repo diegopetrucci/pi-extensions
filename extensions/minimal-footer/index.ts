@@ -616,7 +616,10 @@ export default function (pi: ExtensionAPI) {
     ensureGitCache(ctx, state);
 
     ctx.ui.setFooter((tui, theme, footerData) => {
-      const unsub = footerData.onBranchChange(() => tui.requestRender());
+      const unsub = footerData.onBranchChange(() => {
+        void state.gitCache?.branchChanged();
+        tui.requestRender();
+      });
       state.requestRender = () => tui.requestRender();
       void refreshUsageIfNeeded(ctx, state);
 
@@ -633,17 +636,18 @@ export default function (pi: ExtensionAPI) {
           // by lifecycle refreshes, never while streaming output renders.
           const usageRenderKey = getUsageRenderKey(ctx);
           const usageStateMatchesModel = state.usageIdentity?.renderKey === usageRenderKey;
+          const branch = footerData.getGitBranch();
+          const status = state.gitCache?.getStatusSnapshot();
+          const matchesBranch = branch == null || branch === status?.branch;
           return renderFooterLines({
             width,
             cwd: ctx.cwd,
             config: state.config,
-            branch: footerData.getGitBranch() ?? state.gitCache?.getStatusSnapshot()?.branch ?? "",
-            gitStatus: shouldShowGitStatus(state.config)
-              ? formatGitFooterStatus(
-                  state.gitCache?.getStatusSnapshot(),
-                  state.gitCache?.getPullRequestSnapshot(),
-                )
-              : undefined,
+            branch: branch ?? status?.branch ?? "",
+            gitStatus:
+              matchesBranch && shouldShowGitStatus(state.config)
+                ? formatGitFooterStatus(status, state.gitCache?.getPullRequestSnapshot())
+                : undefined,
             contextUsage: ctx.getContextUsage(),
             modelId: ctx.model?.id,
             modelProvider: ctx.model?.provider,
