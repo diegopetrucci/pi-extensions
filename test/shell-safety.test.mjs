@@ -85,7 +85,7 @@ function createNestedChainTool() {
       const text = outcome.result.content
         .filter((block) => block.type === "text")
         .map((block) => block.text)
-        .join("\\n");
+        .join("\n");
       return {
         content: [{ type: "text", text }],
         details: { childIsError: outcome.isError },
@@ -97,7 +97,7 @@ function createNestedChainTool() {
 async function createPi99HostFixture(t, { responses, tools, customTools = [] }) {
   const cwd = mkdtempSync(path.join(os.tmpdir(), "pi-0-99-permission-fixture-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(path.join(cwd, "fixture.txt"), "nested-safe\\n");
+  writeFileSync(path.join(cwd, "fixture.txt"), "nested-safe\n");
   const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
   const settingsManager = SettingsManager.create(cwd, cwd);
   const modelRuntime = await ModelRuntime.create({
@@ -1454,6 +1454,8 @@ return results.map((entry) => entry.status === "fulfilled" ? entry.value : Strin
       (event) => event.toolCallId === "codemode-root/4",
     );
     assert.equal(safeBashResult.structuredContent.output, "nested-safe");
+    const chainResult = nestedToolResults.find((event) => event.toolCallId === "codemode-root/6");
+    assert.deepEqual(chainResult.content, ["chain-safe"]);
     const executionEnds = fixture.events.filter(
       (event) => event.type === "tool_execution_end" && event.parentToolCallId,
     );
