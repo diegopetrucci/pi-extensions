@@ -2252,15 +2252,6 @@ function disposeFailedMonacoSetup() {
 }
 
 function setupMonaco() {
-  if (reviewAssetConfig.bootstrapError) {
-    showAssetFailure(
-      "The review window could not finish loading.",
-      "annotate-git-diff could not load its packaged review assets. Close this window and rerun /annotate-git-diff after reinstalling or updating the annotate-git-diff package.",
-      reviewAssetConfig.bootstrapError,
-    );
-    return;
-  }
-
   const vsBaseUrl =
     typeof reviewAssetConfig.monacoVsBaseUrl === "string" ? reviewAssetConfig.monacoVsBaseUrl : "";
   if (!vsBaseUrl) {
