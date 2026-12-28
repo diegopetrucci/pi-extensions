@@ -1,0 +1,155 @@
+import { basename } from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { joinAssistantText } from "./assistant-message.ts";
+
+// UTF-16 units take at most 3 bytes in UTF-8, so a title and a body together stay well under the
+// 2048 bytes that Ghostty buffers for one OSC sequence and that Kitty allows in one OSC 99 payload.
+const MAX_TITLE_LENGTH = 80;
+const MAX_BODY_LENGTH = 240;
+// Bounds the work that the inline patterns below do on one hostile line.
+const MAX_LINE_LENGTH = 4_000;
+
+const READY = "Ready for input";
+const ABORTED = "Stopped before finishing";
+const FAILED = "Stopped by an error";
+
+// OSC and other string sequences with their content, then CSI sequences, then two-character ones.
+// Node's stripVTControlCharacters takes minutes on a long run of unfinished sequences.
+const TERMINAL_SEQUENCE =
+  /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?|\x1b[ -/]*[0-~]?/g;
+
+// Zero-width characters except the joiners that emoji and some scripts need, and the bidirectional
+// controls that can make text read differently from what it is.
+const INVISIBLE =
+  /[\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|\p{Cs}|\p{Noncharacter_Code_Point}/gu;
+
+/** Removes terminal sequences, control characters and invisible characters, but keeps line breaks. */
+function stripControls(text: string): string {
+  return text
+    .replace(TERMINAL_SEQUENCE, "")
+    .replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, "\n")
+    .replace(/[^\P{Cc}\n]/gu, " ")
+    .replace(INVISIBLE, "");
+}
+
+function truncate(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  const end = graphemes.segment(text).containing(maxLength - 1)!.index;
+  let cut = text.slice(0, end);
+  if (text[end] !== " ") {
+    const lastSpace = cut.lastIndexOf(" ");
+    // Text without spaces, such as Chinese or a long address, is cut between two characters.
+    if (lastSpace > maxLength / 2) cut = cut.slice(0, lastSpace);
+  }
+  cut = cut.replace(/[\s.,;:•–—-]+$/u, "");
+  return cut && `${cut}…`;
+}
+
+function plainInline(markdown: string): string {
+  // Controls are gone by now, so NUL can mark text that later patterns must leave alone.
+  const literals: string[] = [];
+  const keep = (text: string) => `\0${literals.push(text) - 1}\0`;
+
+  return markdown
+    .replace(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g, (_, _ticks, code: string) => keep(code.trim()))
+    .replace(/\\([!-/:-@[-`{-~])/g, (_, character: string) => keep(character))
+    .replace(/<!--.*?(?:-->|$)/g, "")
+    .replace(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/g, (_, address: string) => keep(address))
+    .replace(
+      /<\/?(?:a|b|br|code|details|div|em|hr|i|img|kbd|li|ol|p|pre|span|strong|sub|summary|sup|u|ul)(?:\s[^<>]*)?\/?>/gi,
+      " ",
+    )
+    .replace(/\[\^[^[\]]*\]/g, "")
+    .replace(/!?\[([^[\]]*)\](?:\((?:[^()]|\([^()]*\))*(?:\)|$)|\[[^[\]]*\])/g, "$1")
+    .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
+    .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
+    .replace(/(?<![\p{L}\p{N}_])__(?=\S)(.+?)(?<=\S)__(?![\p{L}\p{N}_])/gu, "$1")
+    .replace(/(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])/g, "$1")
+    .replace(/(?<![\p{L}\p{N}_])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\p{L}\p{N}_])/gu, "$1")
+    .replace(/\0(\d+)\0/g, (_, index: string) => literals[Number(index)]);
+}
+
+function plainLine(line: string): string {
+  if (/^([-*_])(?:\s*\1){2,}$/.test(line) || /^(?:=+|--)$/.test(line)) return "";
+  if (/^\[[^\]]+\]:\s/.test(line)) return "";
+  if (line.startsWith("|")) {
+    if (/^[\s|:-]+$/.test(line)) return "";
+    const cells = line.split("|").map((cell) => cell.trim());
+    return plainInline(cells.filter(Boolean).join(", "));
+  }
+
+  const heading = /^#{1,6}\s+(.*?)(?:\s+#+)?$/.exec(line)?.[1] ?? /^\*\*[^*]+\*\*$/.exec(line)?.[0];
+  if (heading !== undefined) {
+    const text = plainInline(heading).trim();
+    return /[\p{L}\p{N}`)\]"']$/u.test(text) ? `${text}:` : text;
+  }
+
+  const item = /^[-*+]\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(line);
+  return item ? `• ${plainInline(item[1])}` : plainInline(line);
+}
+
+/** The start of a Markdown text as one plain line. Code blocks only count when there is nothing else. */
+export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): string {
+  let prose = "";
+  let code = "";
+  let fence: string | undefined;
+
+  for (const rawLine of stripControls(markdown).split("\n")) {
+    const line = rawLine
+      .slice(0, MAX_LINE_LENGTH)
+      .replace(/^[\s>]+/, "")
+      .trimEnd();
+    const marker = /^(?:`{3,}|~{3,})/.exec(line)?.[0];
+    if (fence) {
+      if (marker?.startsWith(fence) && marker === line) fence = undefined;
+      else if (code.length <= maxLength) code += ` ${line}`;
+    } else if (marker && !line.slice(marker.length).includes("`")) {
+      fence = marker;
+    } else {
+      const text = plainLine(line).replace(/\s+/g, " ").trim();
+      if (text) prose += `${prose && " "}${text}`;
+      if (prose.length > maxLength) break;
+    }
+  }
+
+  return truncate(prose || code.replace(/\s+/g, " ").trim(), maxLength);
+}
+
+type SessionSource = Pick<ExtensionContext["sessionManager"], "getBranch" | "getSessionName">;
+
+/** The last assistant message of the run that just ended, never one of an earlier run. */
+function lastAssistantMessage(session: SessionSource | undefined) {
+  const branch = session?.getBranch() ?? [];
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i];
+    if (entry.type !== "message") continue;
+    if (entry.message.role === "assistant") return entry.message;
+    if (entry.message.role === "user") return undefined;
+  }
+  return undefined;
+}
+
+export function automaticTitle(cwd: string, session: SessionSource | undefined): string {
+  for (const name of [session?.getSessionName(), basename(cwd)]) {
+    const title = truncate(
+      stripControls(name ?? "")
+        .replace(/\s+/g, " ")
+        .trim(),
+      MAX_TITLE_LENGTH,
+    );
+    if (title) return title;
+  }
+  return "Pi";
+}
+
+export function automaticBody(
+  session: SessionSource | undefined,
+  { aborted, includeAnswer }: { aborted: boolean; includeAnswer: boolean },
+): string {
+  const message = lastAssistantMessage(session);
+  if (aborted || message?.stopReason === "aborted") return ABORTED;
+  if (message?.stopReason === "error") return FAILED;
+  if (!includeAnswer) return READY;
+  return plainExcerpt(joinAssistantText(message?.content, "\n\n")) || READY;
+}
