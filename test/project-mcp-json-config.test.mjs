@@ -310,23 +310,14 @@ test("parseMcpJson: stdio env value with leading ! is encoded as Pi literal", ()
   assert.equal(resolveConfigValue(encoded, {}), "!echo hi");
 });
 
-test("parseMcpJson: stdio env variable expansion then encode", () => {
-  const input = json({ s: { command: "sh", env: { COMPOSED: "${MY_VAR}" } } });
-  const { servers } = parseMcpJson(input, { MY_VAR: "actual-secret" });
+test("parseMcpJson: only the environment value needs Pi encoding after expansion", () => {
+  const input = json({ s: { command: "${MY_VAR}", env: { COMPOSED: "${MY_VAR}" } } });
+  const { servers } = parseMcpJson(input, { MY_VAR: "tool-$NAME" });
   const cfg = servers[0]?.config;
-  if (cfg?.type !== "stdio") throw new Error("expected stdio");
-  const encoded = cfg.env?.["COMPOSED"];
-  assert.ok(encoded !== undefined);
-  // Pi resolver should see the expanded-then-encoded value and return the expanded string
-  assert.equal(resolveConfigValue(encoded, {}), "actual-secret");
-});
-
-test("parseMcpJson: command variable expansion, not encoded", () => {
-  const input = json({ s: { command: "${MY_CMD}" } });
-  const { servers } = parseMcpJson(input, { MY_CMD: "node" });
-  const cfg = servers[0]?.config;
-  if (cfg?.type !== "stdio") throw new Error("expected stdio");
-  assert.equal(cfg.command, "node");
+  assert.equal(cfg?.type, "stdio");
+  assert.equal(cfg.command, "tool-$NAME");
+  assert.equal(cfg.env.COMPOSED, "tool-$$NAME");
+  assert.equal(resolveConfigValue(cfg.env.COMPOSED, {}), "tool-$NAME");
 });
 
 test("parseMcpJson: command and url must be non-empty after expansion", () => {
