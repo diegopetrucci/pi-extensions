@@ -976,10 +976,6 @@ function requestLatestReviewData() {
   window.glimpse.send({ type: "request-review-data", requestId });
 }
 
-function refreshReviewData() {
-  requestLatestReviewData();
-}
-
 function openFile(fileId) {
   if (state.activeFileId === fileId) {
     ensureFileLoaded(fileId, state.currentScope);
@@ -2484,9 +2480,7 @@ fileCommentButton.addEventListener("click", () => {
 });
 
 if (refreshReviewButton) {
-  refreshReviewButton.addEventListener("click", () => {
-    refreshReviewData();
-  });
+  refreshReviewButton.addEventListener("click", requestLatestReviewData);
 }
 
 toggleUnchangedButton.addEventListener("click", () => {
