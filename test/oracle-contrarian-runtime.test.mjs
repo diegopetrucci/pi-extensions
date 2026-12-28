@@ -1262,3 +1262,40 @@ test("oracle and contrarian decode split multibyte UTF-8 from a real child proce
     assert.equal(result.details.stderr, "error: \u00fcberfall", `${role} real stderr: text`);
   }
 });
+
+for (const role of ["oracle", "contrarian"])
+  test(role + " measures the entire fallback run", async (t) => {
+    const utils = await loadRoleTestUtils(role);
+    let now = 1000;
+    t.mock.method(Date, "now", () => now);
+    const { spawnImpl } = createSpawnQueue([
+      {
+        start(proc) {
+          now += 5000;
+          emitJsonLines(proc, [
+            messageEndEvent({ stopReason: "error", errorMessage: "404 model not found" }),
+          ]);
+        },
+      },
+      {
+        start(proc) {
+          now += 1000;
+          emitJsonLines(proc, [messageEndEvent({ text: "done" })]);
+        },
+      },
+    ]);
+    const { pi, tools } = createExtensionHarness();
+    (role === "oracle" ? utils.createOracleExtension : utils.createContrarianExtension)(pi, {
+      spawnImpl,
+    });
+    const result = await tools
+      .get(role)
+      .execute(
+        "id",
+        { task: "inspect", model: "openai/ghost" },
+        undefined,
+        undefined,
+        createToolContext({ provider: "openai", id: "fallback", reasoning: true }),
+      );
+    assert.equal(result.details.durationMs, 6000);
+  });

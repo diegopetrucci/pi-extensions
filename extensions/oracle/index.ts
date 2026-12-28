@@ -295,11 +295,11 @@ async function runOracle(
   onUpdate: ((result: CliUpdate) => void) | undefined,
   defaultCwd: string,
   spawnImpl: typeof spawn = spawn,
+  startedAt = Date.now(),
 ): Promise<CliOutcome> {
   const cwd = params.cwd ?? defaultCwd;
   const includeBash = params.includeBash ?? false;
   const tools = cliReadTools(includeBash);
-  const startedAt = Date.now();
   const usage = createEmptyUsage();
   const details: OracleDetails = {
     ...selection,
@@ -562,7 +562,15 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
         return await run(signal, (attempt) => {
           uiRun.selection = attempt;
           updateOracleUi(ctx, activeRuns);
-          return runOracle(attempt, { ...params, task }, signal, handleUpdate, ctx.cwd, spawnImpl);
+          return runOracle(
+            attempt,
+            { ...params, task },
+            signal,
+            handleUpdate,
+            ctx.cwd,
+            spawnImpl,
+            uiRun.startedAt,
+          );
         });
       } finally {
         activeRuns.delete(toolCallId);

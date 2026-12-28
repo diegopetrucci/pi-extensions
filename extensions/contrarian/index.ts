@@ -293,11 +293,11 @@ async function runContrarian(
   onUpdate: ((result: CliUpdate) => void) | undefined,
   defaultCwd: string,
   spawnImpl: typeof spawn = spawn,
+  startedAt = Date.now(),
 ): Promise<CliOutcome> {
   const cwd = params.cwd ?? defaultCwd;
   const includeBash = params.includeBash ?? false;
   const tools = cliReadTools(includeBash);
-  const startedAt = Date.now();
   const usage = createEmptyUsage();
   const details: ContrarianDetails = {
     ...selection,
@@ -572,6 +572,7 @@ function createContrarianExtension(pi: ExtensionAPI, deps: ContrarianExtensionDe
             handleUpdate,
             ctx.cwd,
             spawnImpl,
+            uiRun.startedAt,
           );
         });
       } finally {
