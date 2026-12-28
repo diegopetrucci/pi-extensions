@@ -315,16 +315,17 @@ test("librarian BUG-006: relative in-workspace read allowed when workspace is a 
   );
   await handlers.get("turn_start")({ turnIndex: 0 });
 
-  // Absolute read via the canonical (real) path must be allowed
-  const result = await handlers.get("tool_call")({
-    toolName: "read",
-    input: { path: path.join(realWorkspace, "evidence.md") },
-  });
-  assert.equal(
-    result,
-    undefined,
-    "canonical absolute in-workspace read via symlinked guard must be allowed",
-  );
+  for (const inputPath of [path.join(realWorkspace, "evidence.md"), "evidence.md"]) {
+    const result = await handlers.get("tool_call")({
+      toolName: "read",
+      input: { path: inputPath },
+    });
+    assert.equal(
+      result,
+      undefined,
+      `librarian: ${inputPath} must be allowed via symlinked workspace`,
+    );
+  }
 });
 
 test("librarian BUG-006: symlink escaping workspace is still blocked", async (t) => {
@@ -777,16 +778,17 @@ test("librarian BUG-006: missing relative target through alias workspace is allo
   );
   await handlers.get("turn_start")({ turnIndex: 0 });
 
-  // Missing file: resolves lexically inside alias workspace → must be allowed
-  const result = await handlers.get("tool_call")({
-    toolName: "read",
-    input: { path: path.join(symlinkWorkspace, "nonexistent.txt") },
-  });
-  assert.equal(
-    result,
-    undefined,
-    "librarian: missing in-root target through alias workspace must be allowed",
-  );
+  for (const inputPath of [path.join(symlinkWorkspace, "nonexistent.txt"), "nonexistent.txt"]) {
+    const result = await handlers.get("tool_call")({
+      toolName: "read",
+      input: { path: inputPath },
+    });
+    assert.equal(
+      result,
+      undefined,
+      `librarian: ${inputPath} must be allowed via symlinked workspace`,
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------
