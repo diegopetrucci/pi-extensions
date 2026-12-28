@@ -659,11 +659,14 @@ function buildTree(files) {
   return collapseTreeNode(root, true);
 }
 
+function cachePrefix(scope, commitSha = null) {
+  return scope === "commits"
+    ? `${scope}:${commitSha ?? state.selectedCommitSha ?? ""}:`
+    : `${scope}:`;
+}
+
 function cacheKey(scope, fileId, commitSha = null) {
-  if (scope === "commits") {
-    return `commits:${commitSha ?? state.selectedCommitSha ?? ""}:${fileId}`;
-  }
-  return `${scope}:${fileId}`;
+  return cachePrefix(scope, commitSha) + fileId;
 }
 
 function saveCurrentScrollPosition() {
@@ -861,14 +864,14 @@ function clearFileRequestStateByPrefixes(prefixes) {
 }
 
 function clearCommitScopedState(sha) {
-  clearFileRequestStateByPrefixes([`commits:${sha}:`]);
+  clearFileRequestStateByPrefixes([cachePrefix("commits", sha)]);
 }
 
 function clearRefreshableFileState() {
-  const prefixes = ["branch:", "all:"];
+  const prefixes = [cachePrefix("branch"), cachePrefix("all")];
   for (const commit of reviewData.commits) {
     if (commit.kind === "working-tree") {
-      prefixes.push(`commits:${commit.sha}:`);
+      prefixes.push(cachePrefix("commits", commit.sha));
     }
   }
   clearFileRequestStateByPrefixes(prefixes);
@@ -921,7 +924,7 @@ function clearWorkingTreeCommitState() {
 
 function clearCommitScopedErrors(sha) {
   for (const key of Object.keys(state.fileErrors)) {
-    if (key.startsWith(`commits:${sha}:`)) delete state.fileErrors[key];
+    if (key.startsWith(cachePrefix("commits", sha))) delete state.fileErrors[key];
   }
 }
 
@@ -940,8 +943,9 @@ function reconcileCommitState(nextCommits) {
     ...Object.keys(state.fileErrors),
     ...Object.keys(state.pendingRequestIds),
   ]) {
-    if (!key.startsWith("commits:")) continue;
-    const rest = key.slice("commits:".length);
+    const prefix = "commits:";
+    if (!key.startsWith(prefix)) continue;
+    const rest = key.slice(prefix.length);
     const separator = rest.indexOf(":");
     if (separator > 0) knownShas.add(rest.slice(0, separator));
   }
@@ -992,6 +996,39 @@ function openFile(fileId) {
   ensureFileLoaded(fileId, state.currentScope);
 }
 
+function createFileRow(file, label) {
+  const count = state.comments.filter(
+    (comment) => comment.fileId === file.id && comment.scope === state.currentScope,
+  ).length;
+  const reviewed = isFileReviewed(file.id);
+  const requestState = getRequestState(file.id, state.currentScope);
+  const loading = requestState.requestId != null && requestState.contents == null;
+  const errored = requestState.error != null;
+  const status = getActiveStatus(file);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "gh-tree-row";
+  button.dataset.selected = file.id === state.activeFileId ? "true" : "false";
+  if (reviewed) button.style.opacity = "0.6";
+  const loadingBadge = loading
+    ? '<span class="text-[10px] text-review-accent">…</span>'
+    : errored
+      ? '<span class="text-[10px] text-review-danger">!</span>'
+      : "";
+  button.innerHTML = `
+			${OCTICON_FILE}
+			${label}
+			<span class="gh-row-trail">
+				${fileKindBadgeMarkup(file)}
+				${loadingBadge}
+				${count > 0 ? `<span class="gh-comment-count">${count}</span>` : ""}
+				${status ? `<span class="${statusBadgeClass(status)}">${escapeHtml(statusCode(status))}</span>` : ""}
+			</span>
+		`;
+  button.addEventListener("click", () => openFile(file.id));
+  return button;
+}
+
 function renderTreeNode(node, depth) {
   const children = [...node.children.values()].sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
@@ -1022,36 +1059,9 @@ function renderTreeNode(node, depth) {
     }
 
     const file = child.file;
-    const count = state.comments.filter(
-      (comment) => comment.fileId === file.id && comment.scope === state.currentScope,
-    ).length;
-    const reviewed = isFileReviewed(file.id);
-    const requestState = getRequestState(file.id, state.currentScope);
-    const loading = requestState.requestId != null && requestState.contents == null;
-    const errored = requestState.error != null;
-    const status = getActiveStatus(file);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "gh-tree-row";
-    button.dataset.selected = file.id === state.activeFileId ? "true" : "false";
-    if (reviewed) button.style.opacity = "0.6";
+    const label = `<span class="gh-row-name">${escapeHtml(child.name)}</span>`;
+    const button = createFileRow(file, label);
     button.style.paddingLeft = `${depth * indentPx + 26}px`;
-    const loadingBadge = loading
-      ? '<span class="text-[10px] text-review-accent">…</span>'
-      : errored
-        ? '<span class="text-[10px] text-review-danger">!</span>'
-        : "";
-    button.innerHTML = `
-			${OCTICON_FILE}
-			<span class="gh-row-name">${escapeHtml(child.name)}</span>
-			<span class="gh-row-trail">
-				${fileKindBadgeMarkup(file)}
-				${loadingBadge}
-				${count > 0 ? `<span class="gh-comment-count">${count}</span>` : ""}
-				${status ? `<span class="${statusBadgeClass(status)}">${escapeHtml(statusCode(status))}</span>` : ""}
-			</span>
-		`;
-    button.addEventListener("click", () => openFile(file.id));
     fileTreeEl.appendChild(button);
   }
 }
@@ -1061,40 +1071,15 @@ function renderSearchResults(files) {
     const path = getFileSearchPath(file);
     const baseName = getBaseName(path);
     const parentPath = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    const count = state.comments.filter(
-      (comment) => comment.fileId === file.id && comment.scope === state.currentScope,
-    ).length;
-    const reviewed = isFileReviewed(file.id);
-    const requestState = getRequestState(file.id, state.currentScope);
-    const loading = requestState.requestId != null && requestState.contents == null;
-    const errored = requestState.error != null;
-    const status = getActiveStatus(file);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "gh-tree-row";
-    button.dataset.selected = file.id === state.activeFileId ? "true" : "false";
-    if (reviewed) button.style.opacity = "0.6";
-    button.style.alignItems = "flex-start";
-    button.style.padding = "6px 8px";
-    const loadingBadge = loading
-      ? '<span class="text-[10px] text-review-accent">…</span>'
-      : errored
-        ? '<span class="text-[10px] text-review-danger">!</span>'
-        : "";
-    button.innerHTML = `
-			${OCTICON_FILE}
-			<span class="min-w-0 flex-1">
+    const button = createFileRow(
+      file,
+      `<span class="min-w-0 flex-1">
 				<span class="block truncate text-[13px]">${escapeHtml(baseName)}</span>
 				<span class="block truncate text-[11px] text-review-muted">${escapeHtml(parentPath || path)}</span>
-			</span>
-			<span class="gh-row-trail">
-				${fileKindBadgeMarkup(file)}
-				${loadingBadge}
-				${count > 0 ? `<span class="gh-comment-count">${count}</span>` : ""}
-				${status ? `<span class="${statusBadgeClass(status)}">${escapeHtml(statusCode(status))}</span>` : ""}
-			</span>
-		`;
-    button.addEventListener("click", () => openFile(file.id));
+			</span>`,
+    );
+    button.style.alignItems = "flex-start";
+    button.style.padding = "6px 8px";
     fileTreeEl.appendChild(button);
   });
 }

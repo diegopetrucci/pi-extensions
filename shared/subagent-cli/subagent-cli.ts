@@ -1,42 +1,11 @@
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
-import type { Usage, TextContent } from "@earendil-works/pi-ai";
+import type { Usage } from "@earendil-works/pi-ai";
 import type { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import type { UsageOptions, UsageStats } from "./cli-usage.ts";
-import type { selectionThinking } from "./subagent-thinking.ts";
+import type { UsageOptions } from "./cli-usage.ts";
 
-export type CliSelection = ReturnType<typeof selectionThinking> & {
-  modelRef: string;
-  provider: string;
-  modelId: string;
-  modelName?: string;
-  autoSelected: boolean;
-  selectionReason: string;
-};
-
-export type CliDetails = CliSelection & {
-  includeBash: boolean;
-  usage: UsageStats;
-  stderr: string;
-  exitCode: number;
-  durationMs: number;
-  cwd: string;
-};
-
-export interface CliUiRun {
-  task: string;
-  includeBash: boolean;
-  startedAt: number;
-  selection?: CliSelection;
-  preview?: string;
-}
-
-export type CliUpdate = { content: TextContent[]; details: CliDetails };
-export type CliOutcome =
-  | { ok: true; output: string; details: CliDetails }
-  | { ok: false; error: string; details: CliDetails; modelUnavailable?: boolean };
 export type CliDependencies = { spawnImpl?: typeof spawn };
 
 function getPiInvocation(args: string[]): { command: string; args: string[] } {

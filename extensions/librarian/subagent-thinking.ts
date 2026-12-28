@@ -19,11 +19,13 @@ export function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
 }
 
 const suffix = new RegExp(`^(.*):(${THINKING_LEVELS.join("|")})$`, "i");
-const cliSuffix = new RegExp(`(?:^|/)[^:]+:(${THINKING_LEVELS.join("|")})$`, "i");
 
-export type ModelDefaults = { model?: string; thinkingLevel?: ThinkingLevel };
+export type ModelDefaults = ReturnType<typeof parseModelPreference>;
 
-export function parseModelPreference(value: unknown): ModelDefaults {
+export function parseModelPreference(value: unknown): {
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+} {
   const model = typeof value === "string" ? value.trim() : "";
   if (!model) return {};
   const match = model.match(suffix);
@@ -32,7 +34,7 @@ export function parseModelPreference(value: unknown): ModelDefaults {
 }
 
 export function withThinking(modelRef: string, thinkingLevel: ThinkingLevel): string {
-  return cliSuffix.test(modelRef) ? modelRef : `${modelRef}:${thinkingLevel}`;
+  return parseModelPreference(modelRef).thinkingLevel ? modelRef : `${modelRef}:${thinkingLevel}`;
 }
 
 // Keep support checks compatible with Pi hosts predating the clamp helpers.

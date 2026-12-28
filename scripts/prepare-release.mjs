@@ -19,6 +19,7 @@ import { gzipPayloadEqual } from "./gzip-payload.mjs";
 import {
   assertStablePackageVersion,
   isReleaseVersion,
+  describeReleaseTag,
   discoverPackages,
   findRoot,
   isExactNotFound,
@@ -52,7 +53,7 @@ async function defaultRun(file, args, options = {}) {
   }
 }
 
-/** Previous release ref: explicit input, else latest reachable v* tag, else v<root version>. */
+/** Previous release ref: explicit input, else latest reachable release tag, else v<root version>. */
 async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
   if (input.previousTag !== undefined) {
     if (
@@ -63,13 +64,10 @@ async function resolvePreviousTag(input, root, releaseVersion, rootVersion) {
     return input.previousTag;
   }
   try {
-    const { stdout } = await execFileAsync(
-      "git",
-      ["describe", "--tags", "--abbrev=0", "--match", "v*", "--exclude", `v${releaseVersion}`],
-      { cwd: root, encoding: "utf8" },
+    return await describeReleaseTag(
+      async (args) => (await execFileAsync("git", args, { cwd: root, encoding: "utf8" })).stdout,
+      { exclude: `v${releaseVersion}` },
     );
-    const tag = stdout.trim();
-    if (isReleaseVersion(tag, { tag: true })) return tag;
   } catch {
     // No git or no reachable tag: fall back to the root manifest version.
   }
@@ -218,7 +216,7 @@ function scaffolds(version, ordered, versions, previousTag, bodyPath) {
     ],
     [
       `publish-checklist-v${version}.md`,
-      `# Publish checklist — v${version}\n\n## Target package versions\n\n${ordered.map((pkg) => `- [ ] \`${pkg.name}@${versions[pkg.name]}\``).join("\n")}\n\n## Validation evidence\n\n- [ ] record completed checks here\n- [ ] replace changelog placeholders in each package CHANGELOG.md\n- [ ] confirm no staged files\n\n## Agent-safe follow-up actions\n\n- [ ] run \`npm run release:contributors -- --from ${previousTag} --to HEAD "${bodyPath}"\` and fix any missing credits before committing and tagging\n- [ ] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- [ ] tag the release outside this tool\n- [ ] push the branch and tag outside this tool\n- [ ] after tagging, re-run \`npm run release:contributors -- --from ${previousTag} --to v${version} "${bodyPath}"\` as final verification before dispatching publish.yml\n- [ ] create the GitHub release outside this tool\n\n## Authorized trusted OIDC release actions\n\n- [ ] with an explicit user release request, run \`scripts/publish-release.mjs v${version} --dry-run\` and review the exact tag, body, package, and tarball evidence\n- [ ] before dispatch, confirm on npmjs.com that each selected package's \`publish.yml\` / \`npm-release\` trusted publisher shows Active. \`npm trust list\` cannot show expiry (see [#268](https://github.com/diegopetrucci/pi-extensions/issues/268)). If this check is skipped, record the maintainer's explicit waiver for this release.\n- [ ] dispatch the trusted \`publish.yml\` workflow only when the authenticated GitHub identity is permitted, from verified \`main\`, with the exact release tag in both \`release_tag\` and \`confirmation\` fields\n- [ ] inspect the verified package plan and confirm the audited contributor evidence and exact public-body/package evidence before approval\n- [ ] approve the protected \`npm-release\` environment deployment only with an eligible authenticated GitHub identity; required reviewers and the \`main\` deployment-branch restriction remain enforced and must never be bypassed or disabled; because the repository has a single maintainer, \`npm-release\` has \`prevent_self_review\` off, so record which identity dispatched and which approved, and note any self-approval explicitly in the release checklist\n- [ ] if GitHub rejects the identity's dispatch or approval, escalate to an eligible human; never bypass or disable protection\n- [ ] let the workflow publish through npm OIDC only; never run local \`npm publish\` or use legacy npm token/OTP credentials\n- [ ] after verified workflow publication success, wait five minutes before post-publish registry/package-page or npm-install verification\n\n${marker}\n`,
+      `# Publish checklist — v${version}\n\n## Target package versions\n\n${ordered.map((pkg) => `- [ ] \`${pkg.name}@${versions[pkg.name]}\``).join("\n")}\n\n## Validation evidence\n\n- [ ] record completed checks here\n- [ ] replace changelog placeholders in each package CHANGELOG.md\n- [ ] confirm no staged files\n\n## Agent-safe follow-up actions\n\n- [ ] run \`npm run release:contributors -- --from ${previousTag} --to HEAD "${bodyPath}"\` and fix any missing credits before committing and tagging\n- [ ] obtain explicit user approval before any commit-creating command, then commit release prep changes outside this tool\n- [ ] tag the release outside this tool\n- [ ] push the branch and tag outside this tool\n- [ ] after tagging, re-run \`npm run release:contributors -- --from ${previousTag} --to v${version} "${bodyPath}"\` as final verification before dispatching publish.yml\n- [ ] create the GitHub release outside this tool\n\n## Authorized trusted OIDC release actions\n\n- [ ] with an explicit user release request, run \`scripts/publish-release.mjs v${version} --dry-run\` and review the exact tag, body, package, and tarball evidence\n- [ ] dispatch the trusted \`publish.yml\` workflow only when the authenticated GitHub identity is permitted, from verified \`main\`, with the exact release tag in both \`release_tag\` and \`confirmation\` fields\n- [ ] inspect the verified package plan and confirm the audited contributor evidence and exact public-body/package evidence before approval\n- [ ] approve the protected \`npm-release\` environment deployment only with an eligible authenticated GitHub identity; required reviewers and the \`main\` deployment-branch restriction remain enforced and must never be bypassed or disabled; because the repository has a single maintainer, \`npm-release\` has \`prevent_self_review\` off, so record which identity dispatched and which approved, and note any self-approval explicitly in the release checklist\n- [ ] if GitHub rejects the identity's dispatch or approval, escalate to an eligible human; never bypass or disable protection\n- [ ] let the workflow publish through npm OIDC only; never run local \`npm publish\` or use legacy npm token/OTP credentials\n- [ ] after verified workflow publication success, wait five minutes before post-publish registry/package-page or npm-install verification\n\n${marker}\n`,
     ],
   ]);
 }

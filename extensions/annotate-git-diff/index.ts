@@ -251,17 +251,16 @@ export default function (pi: ExtensionAPI) {
       };
 
       const commitFileCache = new Map<string, Promise<ReviewFile[]>>();
-      const contentCache = new Map<string, Promise<ReviewFileContents>>();
+      // Group promises by revision so invalidation never has to decode a file ID.
+      type FileContents = Map<string, Promise<ReviewFileContents>>;
+      const commitContents = new Map<string, FileContents>();
+      const snapshotContents = {
+        branch: new Map() as FileContents,
+        all: new Map() as FileContents,
+      };
       let currentSnapshot = createReviewReadSnapshot(reviewData, 0, null);
       const isLiveWindow = (): boolean =>
         activeWindow === window && attempt === reviewAttempt && !window.closed && !window.exited;
-
-      const cacheCommitSha = (cacheKey: string): string | null => {
-        if (!cacheKey.startsWith("commits:")) return null;
-        const rest = cacheKey.slice("commits:".length);
-        const separator = rest.indexOf(":");
-        return separator < 0 ? null : rest.slice(0, separator);
-      };
 
       const pruneCachesForReviewData = (nextReviewData: typeof reviewData): void => {
         const retainedImmutableCommits = new Set(
@@ -272,12 +271,11 @@ export default function (pi: ExtensionAPI) {
         for (const sha of commitFileCache.keys()) {
           if (!retainedImmutableCommits.has(sha)) commitFileCache.delete(sha);
         }
-        for (const cacheKey of contentCache.keys()) {
-          const commitSha = cacheCommitSha(cacheKey);
-          if (commitSha == null || !retainedImmutableCommits.has(commitSha)) {
-            contentCache.delete(cacheKey);
-          }
+        for (const sha of commitContents.keys()) {
+          if (!retainedImmutableCommits.has(sha)) commitContents.delete(sha);
         }
+        snapshotContents.branch.clear();
+        snapshotContents.all.clear();
       };
 
       const replaceReviewData = (nextReviewData: typeof reviewData): void => {
@@ -343,9 +341,15 @@ export default function (pi: ExtensionAPI) {
         commitSha: string | null,
         snapshot: ReviewReadSnapshot,
       ): Promise<ReviewFileContents> => {
-        const cacheKey =
-          scope === "commits" ? `commits:${commitSha ?? ""}:${file.id}` : `${scope}:${file.id}`;
-        const cached = contentCache.get(cacheKey);
+        let contentCache: FileContents;
+        if (scope === "commits") {
+          if (!commitSha) throw new Error("Missing commit for file contents");
+          contentCache = commitContents.get(commitSha) ?? new Map();
+          commitContents.set(commitSha, contentCache);
+        } else {
+          contentCache = snapshotContents[scope];
+        }
+        const cached = contentCache.get(file.id);
         if (cached != null) return cached;
 
         const pending = loadReviewFileContents(
@@ -356,11 +360,10 @@ export default function (pi: ExtensionAPI) {
           commitSha,
           snapshot.data.branchMergeBaseSha,
         );
-        contentCache.set(cacheKey, pending);
+        contentCache.set(file.id, pending);
         pending.catch(() => {
           // Do not let an older rejection remove a newer retry's promise.
-          if (isLiveWindow() && contentCache.get(cacheKey) === pending)
-            contentCache.delete(cacheKey);
+          if (isLiveWindow() && contentCache.get(file.id) === pending) contentCache.delete(file.id);
         });
         return pending;
       };

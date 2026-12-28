@@ -1,3 +1,4 @@
+import { addUsage, createEmptyUsage as emptyChildUsage } from "./child-usage.ts";
 import type { Usage } from "@earendil-works/pi-ai";
 export type UsageOptions = { countTurn?: boolean; updateContextTokens?: boolean };
 
@@ -59,7 +60,8 @@ export function mergeUsageStats(target: UsageStats, source: UsageStats | undefin
     target.costFromProvider = (target.costFromProvider ?? true) && source.costFromProvider;
   }
   target.turns += source.turns;
-  target.contextTokens = source.contextTokens || target.contextTokens;
+  // Only assistant turns replace the last context size, which may be zero.
+  if (source.turns > 0) target.contextTokens = source.contextTokens;
   return target;
 }
 
@@ -89,28 +91,21 @@ export function addUsageStats(
   options: UsageOptions = {},
 ): void {
   if (!source) return;
-  if (options.countTurn) target.turns += 1;
-  target.input += source.input || 0;
-  target.output += source.output || 0;
-  target.cacheRead += source.cacheRead || 0;
-  target.cacheWrite += source.cacheWrite || 0;
-  if (source.cacheWrite1h !== undefined) {
-    target.cacheWrite1h = (target.cacheWrite1h ?? 0) + source.cacheWrite1h;
-  }
-  if (source.reasoning !== undefined) {
-    target.reasoning = (target.reasoning ?? 0) + source.reasoning;
-  }
-  target.totalTokens += source.totalTokens || 0;
-  target.cost += source.cost?.total || 0;
-  target.costInput += source.cost?.input || 0;
-  target.costOutput += source.cost?.output || 0;
-  target.costCacheRead += source.cost?.cacheRead || 0;
-  target.costCacheWrite += source.cost?.cacheWrite || 0;
-  target.costFromProvider =
-    (target.costFromProvider ?? true) && source.cost?.totalFromProvider === true;
-  if (options.updateContextTokens) {
-    target.contextTokens = source.totalTokens || target.contextTokens;
-  }
+  const usage = emptyChildUsage();
+  addUsage(usage, source);
+  const { cost, ...tokens } = usage;
+  mergeUsageStats(target, {
+    ...tokens,
+    cost: cost.total,
+    costInput: cost.input,
+    costOutput: cost.output,
+    costCacheRead: cost.cacheRead,
+    costCacheWrite: cost.cacheWrite,
+    costFromProvider: cost.totalFromProvider === true,
+    turns: options.countTurn ? 1 : 0,
+    contextTokens: target.contextTokens,
+  });
+  if (options.updateContextTokens) target.contextTokens = usage.totalTokens;
 }
 export function usageSnapshot<T extends { usage: UsageStats }>(details: T, aggregate: UsageStats) {
   const usage = cloneUsageStats(aggregate);
