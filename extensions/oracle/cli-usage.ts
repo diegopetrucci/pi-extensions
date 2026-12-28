@@ -37,10 +37,6 @@ export function createEmptyUsage(): UsageStats {
   };
 }
 
-function cloneUsageStats(stats: UsageStats): UsageStats {
-  return { ...stats };
-}
-
 export function mergeUsageStats(target: UsageStats, source: UsageStats | undefined): UsageStats {
   if (!source) return target;
   target.input += source.input;
@@ -111,6 +107,6 @@ export function addUsageStats(
   if (options.updateContextTokens) target.contextTokens = usage.totalTokens;
 }
 export function usageSnapshot<T extends { usage: UsageStats }>(details: T, aggregate: UsageStats) {
-  const usage = cloneUsageStats(aggregate);
+  const usage: UsageStats = { ...aggregate };
   return { details: { ...details, usage }, usage: usageStatsToToolUsage(usage) };
 }
