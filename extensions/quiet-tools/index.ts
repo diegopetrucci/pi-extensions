@@ -300,9 +300,7 @@ function finishBashTiming(options: ToolRenderResultParams[1], context: ToolRende
 
 function renderQuietCollapsedResult(
   toolName: string,
-  _result: ToolRenderResultParams[0],
   options: ToolRenderResultParams[1],
-  _theme: RenderTheme,
   context: ToolRenderContext,
 ): QuietResultRenderComponent {
   if (toolName === "bash") finishBashTiming(options, context);
@@ -386,7 +384,7 @@ export function createQuietResolver(): ToolRendererResolver {
       },
       renderResult(result, options, theme, context) {
         if (options.expanded) return delegateResult(nextRenderers, result, options, theme, context);
-        return renderQuietCollapsedResult(toolName, result, options, theme, context);
+        return renderQuietCollapsedResult(toolName, options, context);
       },
     };
   };
