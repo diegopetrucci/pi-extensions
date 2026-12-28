@@ -269,6 +269,18 @@ test("inline-bash extracts nested command substitutions", async () => {
   });
 });
 
+test("inline-bash leaves an unterminated unquoted command substitution literal", async () => {
+  const { handler, harness } = await loadInputHandler();
+
+  const result = await handler(
+    { text: "Run !{echo $(echo nested} done", source: "rpc" },
+    { hasUI: false },
+  );
+
+  assert.deepEqual(harness.execCalls, []);
+  assert.deepEqual(result, { action: "continue" });
+});
+
 test("inline-bash ignores an unquoted escaped closing brace while scanning", async () => {
   const capturedCommands = [];
   const { handler } = await loadInputHandler(async (_cmd, args) => {
