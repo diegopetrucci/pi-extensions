@@ -78,7 +78,6 @@ function createInlineEditor(line) {
   const textarea = document.createElement("textarea");
   textarea.placeholder =
     "Explain what should change here, what is unclear, or what planning detail is missing.";
-  textarea.value = state.inlineComments.get(line.number) || "";
   container.append(textarea);
 
   return { container, textarea };
@@ -247,7 +246,6 @@ function createLineRow(line, lineType) {
   const toggle = document.createElement("button");
   toggle.className = "inline-toggle";
   toggle.type = "button";
-  toggle.textContent = "Add inline note";
   row.append(toggle);
 
   const editor = createInlineEditor(line);
@@ -308,7 +306,6 @@ function createSectionCard(section) {
   const textarea = document.createElement("textarea");
   textarea.placeholder =
     "Describe what should change across this section or what larger concern should be addressed.";
-  textarea.value = state.sectionComments.get(section.id) || "";
   textarea.addEventListener("input", () => {
     setSectionComment(section.id, textarea.value);
   });
@@ -318,7 +315,6 @@ function createSectionCard(section) {
 }
 
 function renderMessageLines() {
-  elements.messageLines.replaceChildren();
   for (let i = 0; i < messageData.lines.length; i++) {
     elements.messageLines.append(
       createLineRow(messageData.lines[i], fullMessageFenceState[i].lineType),
@@ -327,7 +323,6 @@ function renderMessageLines() {
 }
 
 function renderSectionComments() {
-  elements.sectionComments.replaceChildren();
   if (messageData.sections.length === 0) {
     const empty = document.createElement("p");
     empty.className = "empty-hint";
