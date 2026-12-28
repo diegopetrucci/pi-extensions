@@ -273,7 +273,6 @@ test("parseMcpJson: valid stdio server is parsed correctly", () => {
   assert.equal(s?.name, "myServer");
   const cfg = s?.config;
   assert.equal(cfg?.type, "stdio");
-  if (cfg?.type !== "stdio") throw new Error("expected stdio");
   assert.equal(cfg.command, "npx");
   assert.deepEqual(cfg.args, ["-y", "some-package"]);
   // env values are encoded literals
@@ -388,7 +387,6 @@ test("parseMcpJson: valid http server is parsed correctly", () => {
   assert.equal(servers.length, 1);
   const cfg = servers[0]?.config;
   assert.equal(cfg?.type, "http");
-  if (cfg?.type !== "http") throw new Error("expected http");
   assert.equal(cfg.url, "https://example.com/mcp");
   assert.equal(cfg.timeout, 60);
   assert.equal(cfg.description, "Remote server");
