@@ -24,7 +24,6 @@ test("registers the diff_summarizer tool with the expected params", async () => 
   mod.default({
     on() {},
     registerTool: (tool) => tools.push(tool),
-    getThinkingLevel: () => "off",
   });
   assert.equal(tools.length, 1);
   assert.equal(tools[0].name, "diff_summarizer");

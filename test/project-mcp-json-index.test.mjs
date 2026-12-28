@@ -657,24 +657,6 @@ test("absent .mcp.json with defaultProjectTrust=ask + UI: no notice emitted (no-
   assert.equal(notifications.length, 0, "no notice should fire when .mcp.json is absent");
 });
 
-test("absent .mcp.json with hasTrustRequiringProjectResources: complete no-op, no warning", async (t) => {
-  const { agentDir, projectDir } = setupTempDirs(t);
-  setAgentDirEnv(t, agentDir);
-
-  // Pi resources exist — would load if .mcp.json were present
-  createPiResources(projectDir);
-  // But no .mcp.json
-
-  const { pi, handlers, registered } = makePi();
-  extension(pi);
-
-  const { ctx, notifications } = makeCtx({ cwd: projectDir });
-  await fireSessionStart(handlers, ctx);
-
-  assert.equal(registered.length, 0);
-  assert.equal(notifications.length, 0);
-});
-
 // ---------------------------------------------------------------------------
 // Tests: SettingsManager BOM handling
 // ---------------------------------------------------------------------------

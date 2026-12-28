@@ -175,7 +175,6 @@ function isAlive(pid) {
 
 async function readPidFile(pidFile) {
   try {
-    const { readFileSync } = await import("node:fs");
     return Number(readFileSync(pidFile, "utf8").trim());
   } catch {
     return undefined;

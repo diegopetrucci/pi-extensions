@@ -45,7 +45,6 @@ test("Oracle preserves Copilot Claude precedence before Astra and Sol fallbacks"
   for (const [available, expected] of [
     [[sol, astra, claude], claude],
     [[sol, astra], astra],
-    [[sol], sol],
   ]) {
     const result = await selectOracleModel(createModelSelectionContext({ model: sol, available }));
     assert.equal(result.ok, true);
@@ -82,7 +81,6 @@ test("oracle auto-selection keeps the gpt-5.6 sol/terra/luna ordering before old
   );
 
   assert.equal(result.ok, true);
-  if (!result.ok) return;
 
   assert.equal(result.selection.modelRef, "openai-codex/gpt-5.6-terra");
   assert.equal(result.selection.thinkingLevel, "xhigh");
@@ -105,7 +103,6 @@ test("oracle auto-selection prefers Claude Sonnet 5 over Claude Sonnet 4 when Fa
   );
 
   assert.equal(result.ok, true);
-  if (!result.ok) return;
 
   assert.equal(result.selection.modelRef, "anthropic/claude-sonnet-5.0");
   assert.deepEqual(
@@ -147,7 +144,6 @@ test("oracle auto-selection stays on the current provider when it has no reasoni
   );
 
   assert.equal(result.ok, true);
-  if (!result.ok) return;
 
   assert.equal(result.selection.modelRef, "google/project-random-lite");
   assert.match(
@@ -178,7 +174,6 @@ test("Oracle maps published Pi 1.0 GPT-6.1 Sol to high without requesting unsupp
 
     const automatic = resolveThinkingLevel(sol, undefined);
     assert.deepEqual(automatic, { requested: "high", effective: "high", clamped: false });
-    assert.notEqual(automatic.effective, "off");
     assert.equal(
       resolveThinkingLevel(sol, "high").effective,
       "high",

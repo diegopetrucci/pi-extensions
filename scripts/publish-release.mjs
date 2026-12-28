@@ -41,7 +41,6 @@ async function defaultRun(file, args, options = {}) {
     const result = await execFileAsync(file, args, {
       cwd: options.cwd,
       timeout: options.timeout,
-      input: options.input,
       encoding: "utf8",
       env: options.replaceEnv ? options.env : { ...process.env, ...options.env },
       maxBuffer: 20 * 1024 * 1024,

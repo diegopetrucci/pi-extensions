@@ -1796,10 +1796,7 @@ function computeDeliveredFileReadRange(
   };
 }
 
-interface FileOpOccurrence extends Pick<
-  ToolCallOccurrence,
-  "toolCallId" | "isError" | "assistantIndex"
-> {
+interface FileOpOccurrence extends Pick<ToolCallOccurrence, "toolCallId" | "isError"> {
   kind: FileOpKind;
   normalizedPath: string;
   range: FileReadRange | undefined;
@@ -1830,7 +1827,6 @@ function collectFileOpOccurrences(
           : undefined,
       isError: occurrence.isError,
       resultTextLength: contentTextLength(resultMessage.content),
-      assistantIndex: occurrence.assistantIndex,
     });
   }
   return occurrences;

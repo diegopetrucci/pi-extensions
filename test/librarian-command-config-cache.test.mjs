@@ -692,7 +692,6 @@ test("librarian cleanup preserves recent live owners despite delayed heartbeats"
   const expired = Date.now() - 8 * 24 * 60 * 60 * 1000;
   const oldDate = new Date(expired);
   utimesSync(markerPath, oldDate, oldDate);
-  rmSync(path.join(root, CLEANUP_LOCK_FILE), { force: true });
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const lockPath = path.join(root, CLEANUP_LOCK_FILE);

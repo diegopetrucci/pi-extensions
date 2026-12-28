@@ -160,7 +160,6 @@ async function inspectPackage(pkg, run) {
       ...pkg,
       originalVersion: pkg.manifest.version,
       changed: true,
-      baseline: "absent",
       pack: local,
     };
   if (baselineResult.code !== 0)
@@ -174,7 +173,6 @@ async function inspectPackage(pkg, run) {
     ...pkg,
     originalVersion: pkg.manifest.version,
     changed,
-    baseline: baseline.shasum,
     pack: local,
   };
 }

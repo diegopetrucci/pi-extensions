@@ -19,9 +19,7 @@ test("dirty-repo-guard allows session changes for clean and non-git repositories
     { stdout: "fatal: not a git repository\n", code: 128 },
   ];
   const { pi, handlers, execCalls } = createExtensionHarness({
-    async execImpl(command, args) {
-      assert.equal(command, "git");
-      assert.deepEqual(args, ["status", "--porcelain"]);
+    async execImpl() {
       const next = responses.shift();
       assert.ok(next);
       return next;

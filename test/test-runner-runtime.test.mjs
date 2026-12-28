@@ -21,7 +21,6 @@ test("registers test_runner with steps/context/cwd params", async () => {
   mod.default({
     on() {},
     registerTool: (tool) => tools.push(tool),
-    getThinkingLevel: () => "off",
   });
   assert.equal(tools.length, 1);
   assert.equal(tools[0].name, "test_runner");

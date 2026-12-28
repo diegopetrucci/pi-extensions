@@ -25,7 +25,6 @@ test("contrarian auto-selection prefers Claude Sonnet 5 over Claude Sonnet 4 acr
   );
 
   assert.equal(result.ok, true);
-  if (!result.ok) return;
 
   assert.equal(result.selection.modelRef, "vercel-ai-gateway/anthropic/claude-sonnet-5.0");
   assert.deepEqual(
@@ -52,7 +51,6 @@ test("contrarian auto-selection keeps the gpt-5.6 sol/terra/luna ordering across
   );
 
   assert.equal(result.ok, true);
-  if (!result.ok) return;
 
   assert.equal(result.selection.modelRef, "openai-codex/gpt-5.6-terra");
   assert.deepEqual(
@@ -78,7 +76,6 @@ test("contrarian auto-selection falls back to the current provider when no oppos
   );
 
   assert.equal(result.ok, true);
-  if (!result.ok) return;
 
   assert.equal(result.selection.modelRef, "custom/solver-2");
   assert.match(

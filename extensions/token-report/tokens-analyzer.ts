@@ -373,9 +373,6 @@ export function analyzeSessionEntries(
     // Cache-miss detection: compaction and branch_summary legitimately change context — clear prev.
     if (entry.type === "compaction" || entry.type === "branch_summary") {
       cacheMissAnalyzer.reset();
-    }
-
-    if (entry.type === "compaction" || entry.type === "branch_summary") {
       // Summary generation is provider spend but not an assistant turn.
       const usage = normalizeUsage((entry as { usage?: unknown }).usage);
       if (usage) {
@@ -529,11 +526,10 @@ export function analyzeSessionEntries(
     },
   }));
 
-  const primaryTotals = cloneUsageTotals(primaryAssistantUsage);
+  const primaryTotals = { ...primaryAssistantUsage };
   for (const bucket of [primaryCacheWarmUsage, primarySummaryUsage, primaryOtherUsage])
     addUsage(primaryTotals, bucket);
-  const combinedTotals = cloneUsageTotals(primaryTotals);
-  // Native Pi records are the source of truth.
+  const combinedTotals = { ...primaryTotals };
   addUsage(combinedTotals, toolResultTotals);
 
   // Compute per-tool observed wall-clock latency from paired call/result events.
@@ -663,11 +659,9 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
 
   return {
     reset() {
-      // Compaction and branch_summary legitimately change context, so clear the previous baseline.
       state.previous = undefined;
     },
     record(message, timestamp, usage) {
-      // Cache-miss detection is ported from pi-coding-agent@1.12.0 core/cache-stats.
       // Raw per-message cost breakdown is read directly here; normalizeUsage collapses
       // cost to a single total and is NOT sufficient for the per-component rate math.
       const rawMsgUsage = isRecord(message.usage) ? message.usage : undefined;
@@ -719,7 +713,6 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
         }
       }
 
-      // Update prev for next iteration (only when promptTokens > 0).
       remember(request, !!previous?.reportedCache || cmCacheRead + cmCacheWrite > 0);
       state.assistantTurnIndex += 1;
     },
@@ -754,10 +747,6 @@ function createUsageTotals(): UsageTotals {
     turns: 0,
     assistantMessages: 0,
   };
-}
-
-function cloneUsageTotals(usage: UsageTotals): UsageTotals {
-  return { ...usage };
 }
 
 /** Pi groups assistant spend by `responseModel ?? model`. */

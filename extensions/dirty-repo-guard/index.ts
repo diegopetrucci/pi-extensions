@@ -1,10 +1,3 @@
-/**
- * Dirty Repo Guard Extension
- *
- * Prevents session changes when there are uncommitted git changes.
- * Useful to ensure work is committed before switching context.
- */
-
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 async function checkDirtyRepo(

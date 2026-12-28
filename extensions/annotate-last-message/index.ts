@@ -58,7 +58,7 @@ function isCancelPayload(value: unknown): value is AnnotateLastMessageCancelPayl
   return typeof value === "object" && value != null && "type" in value && value.type === "cancel";
 }
 
-function registerAnnotateLastMessageCommand(pi: ExtensionAPI): void {
+export default function (pi: ExtensionAPI): void {
   const windows = createWindowLifecycle<QuietGlimpseWindow>();
 
   async function openAnnotationWindow(ctx: ExtensionCommandContext): Promise<void> {
@@ -172,8 +172,4 @@ function registerAnnotateLastMessageCommand(pi: ExtensionAPI): void {
   pi.on("session_shutdown", async () => {
     windows.close();
   });
-}
-
-export default function (pi: ExtensionAPI): void {
-  registerAnnotateLastMessageCommand(pi);
 }

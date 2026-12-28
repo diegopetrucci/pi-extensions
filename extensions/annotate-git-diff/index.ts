@@ -391,7 +391,6 @@ export default function (pi: ExtensionAPI) {
               window.removeListener("closed", onClosed);
               window.removeListener("error", onError);
               removeUiServerErrorListener();
-              removeUiServerErrorListener = (): void => {};
               if (windows.release(window)) stopActiveWatcher();
               if (activeUiServer === uiServer) activeUiServer = null;
               uiServer.dispose();

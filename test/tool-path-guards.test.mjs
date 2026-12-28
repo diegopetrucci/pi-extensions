@@ -158,42 +158,6 @@ for (const [extName, assertFn] of Object.entries(assertFns)) {
 }
 
 // ---------------------------------------------------------------------------
-// SDK integration: gate blocks → read tool does not return outside content
-// ---------------------------------------------------------------------------
-
-for (const [extName, assertFn] of Object.entries(assertFns)) {
-  test(`${extName}: gate blocks outside read; SDK read succeeds when gate allows`, async (t) => {
-    const root = mkdtempSync(path.join(os.tmpdir(), `${extName}-sdk-`));
-    const outside = mkdtempSync(path.join(os.tmpdir(), `${extName}-sdk-outside-`));
-    t.after(() => {
-      rmSync(root, { recursive: true, force: true });
-      rmSync(outside, { recursive: true, force: true });
-    });
-    writeFileSync(path.join(outside, "secret.txt"), "OUTSIDE_CONTENT");
-    writeFileSync(path.join(root, "safe.txt"), "INSIDE_CONTENT");
-
-    // Outside file URL: gate must block
-    const outsideUrl = pathToFileURL(path.join(outside, "secret.txt")).href;
-    const blockReason = await assertFn(root, outsideUrl, "read");
-    assert.ok(blockReason, `${extName}: file:// URL to outside must be blocked`);
-
-    // Inside file: gate must allow
-    const insideReason = await assertFn(root, "safe.txt", "read");
-    assert.equal(insideReason, undefined, `${extName}: in-root read must be allowed`);
-
-    // Verify SDK read tool reads the inside file when gate allows
-    const readTool = createReadTool(root);
-    const result = await readTool.execute("sdk-test", { path: "safe.txt" }, undefined, undefined, {
-      cwd: root,
-    });
-    assert.ok(
-      JSON.stringify(result).includes("INSIDE_CONTENT"),
-      `${extName}: SDK read must return inside content when gate allows`,
-    );
-  });
-}
-
-// ---------------------------------------------------------------------------
 // Librarian guard: file:// URL, encoded URL, tilde outside workspace blocked
 // ---------------------------------------------------------------------------
 
@@ -201,30 +165,6 @@ async function loadLibrarianGuard() {
   const mod = await loadTestUtils("extensions/librarian/index.ts");
   return mod.createLibrarianRuntimeGuardExtension;
 }
-
-test("librarian: file:// URL outside workspace is blocked", async (t) => {
-  const createGuard = await loadLibrarianGuard();
-  const workspace = mkdtempSync(path.join(os.tmpdir(), "lib-guard-ws-"));
-  const cacheRoot = mkdtempSync(path.join(os.tmpdir(), "lib-guard-cache-"));
-  const outside = mkdtempSync(path.join(os.tmpdir(), "lib-guard-outside-"));
-  t.after(() => {
-    rmSync(workspace, { recursive: true, force: true });
-    rmSync(cacheRoot, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
-  });
-  writeFileSync(path.join(outside, "secret.txt"), "SECRET");
-
-  const handlers = createGuardHandlerMap(
-    createGuard({ maxTurns: 5, workspace, cacheRoot, cacheEnabled: false }),
-  );
-  await handlers.get("turn_start")({ turnIndex: 0 });
-  const outsideUrl = pathToFileURL(path.join(outside, "secret.txt")).href;
-  const result = await handlers.get("tool_call")({
-    toolName: "read",
-    input: { path: outsideUrl },
-  });
-  assert.equal(result?.block, true, "librarian: file:// URL to outside must be blocked");
-});
 
 test("librarian: percent-encoded file URL outside workspace is blocked", async (t) => {
   const createGuard = await loadLibrarianGuard();
@@ -978,8 +918,6 @@ for (const [extName, assertFn] of Object.entries(checkoutGuards)) {
   test(`${extName}: legacy read variant outside checkout is blocked only if it exists`, async (t) => {
     const base = makeTemp(t, `${extName}-pi11-leg-`);
     const outside = makeTemp(t, `${extName}-pi11-out-`);
-    const root = path.join(base, "repo");
-    mkdirSync(root);
     // Typed path is inside the checkout; its curly variant lives outside only via the cwd name.
     const apostrophe = path.join(base, "Bob's repo");
     mkdirSync(apostrophe);

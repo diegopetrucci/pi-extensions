@@ -414,8 +414,6 @@ function formatToolCall(call: ToolCall): string {
 function appendRunDetails(report: string, details: ReviewDetails): string {
   const trimmed = report.trim();
   const suffix = formatRunSummary(details, formatToolCall);
-  if (!trimmed)
-    return `## Verdict\nNo review output was produced.\n\n## Findings\n- major — Missing review output. Evidence: the isolated code_reviewer session returned no assistant text. Why it matters: the review could not be completed.\n\n## Validation\n- none\n\n## Scope check\nReview could not be completed.${suffix}`;
   return `${trimmed}${suffix}`;
 }
 

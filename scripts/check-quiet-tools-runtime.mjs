@@ -131,7 +131,6 @@ async function prepareIsolatedEnvironment(tempRoot, profileDir) {
   };
   for (const key of Object.keys(process.env)) delete process.env[key];
   Object.assign(process.env, isolatedEnvironment);
-  return { home, cacheDir, tmpDir };
 }
 
 export function stripTerminalFormatting(text) {
@@ -335,11 +334,9 @@ async function packCandidate(tempRoot) {
   );
 
   return {
-    candidateRoot,
     candidateEntry,
     candidateManifest,
     filename,
-    pack: packResult[0],
   };
 }
 
@@ -383,8 +380,6 @@ function createResultForTool(toolName) {
       });
     case "write":
       return makeTextResult("runtime write completed", 3333);
-    default:
-      return makeTextResult("runtime tool output", 1111);
   }
 }
 
@@ -404,8 +399,6 @@ function createArgsForTool(toolName) {
       return { path: "edit-target.txt", edits: [{ oldText: "old line", newText: "new line" }] };
     case "write":
       return { path: "write-target.md", content: "runtime write content\n" };
-    default:
-      return { input: "runtime" };
   }
 }
 
@@ -445,7 +438,6 @@ async function loadPackagedExtension({ piPackageDir, candidateEntry, cwd, profil
     host,
     hostRenderers,
     hostTui,
-    extension,
     resolver: extension.toolRenderers[0],
   };
 }
@@ -890,7 +882,6 @@ async function writeSeededSmokeFixtures(root, piPackageDir, candidateEntry, cand
   await mkdir(sessionDir, { recursive: true });
   await writeFile(path.join(cwd, "edit-target.txt"), "old line\n", "utf8");
   await writeFile(path.join(cwd, "write-target.md"), "before\n", "utf8");
-  await writeFile(path.join(cwd, "read-target.txt"), "seeded read content\n", "utf8");
   await writeFile(path.join(cwd, "image.png"), Buffer.from(ONE_PIXEL_PNG, "base64"));
 
   const entries = [];
@@ -1000,7 +991,6 @@ async function writeSeededSmokeFixtures(root, piPackageDir, candidateEntry, cand
     PI_CODING_AGENT_DIR: profileDir,
     PI_PACKAGE_DIR: piPackageDir,
     PI_PROGRAM_STATUS: "0",
-    ...INHERITED_TERMINAL_ENV,
   };
   const prefix = [
     `cd ${shellQuote(cwd)}`,

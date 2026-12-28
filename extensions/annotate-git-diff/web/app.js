@@ -53,7 +53,6 @@ const scopeCommitsButton = document.getElementById("scope-commits-button");
 const scopeAllButton = document.getElementById("scope-all-button");
 const commitPickerEl = document.getElementById("commit-picker");
 const commitListEl = document.getElementById("commit-list");
-const windowTitleEl = document.getElementById("window-title");
 const repoRootEl = document.getElementById("repo-root");
 const fileTreeEl = document.getElementById("file-tree");
 const summaryEl = document.getElementById("summary");
@@ -91,7 +90,6 @@ const OCTICON_FILE =
   '<svg class="gh-file-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M2 1.75C2 .784 2.784 0 3.75 0h6.586c.464 0 .909.184 1.237.513l2.914 2.914c.329.328.513.773.513 1.237v9.586A1.75 1.75 0 0 1 13.25 16h-9.5A1.75 1.75 0 0 1 2 14.25V1.75Zm1.75-.25a.25.25 0 0 0-.25.25v12.5c0 .138.112.25.25.25h9.5a.25.25 0 0 0 .25-.25V6h-2.75A1.75 1.75 0 0 1 9 4.25V1.5H3.75Zm6.75.5v2.25c0 .138.112.25.25.25h2.25a.25.25 0 0 0 .177-.427L10.927 1.573a.25.25 0 0 0-.427.177Z"/></svg>';
 
 repoRootEl.textContent = reviewData.repoRoot || "";
-windowTitleEl.textContent = "Review";
 
 let monacoApi = null;
 let diffEditor = null;
@@ -309,8 +307,6 @@ function statusBadgeClass(status) {
       return "gh-status gh-status-renamed";
     case "type-changed":
       return "gh-status gh-status-type-changed";
-    case "modified":
-      return "gh-status gh-status-modified";
     default:
       return "gh-status gh-status-modified";
   }
@@ -318,7 +314,6 @@ function statusBadgeClass(status) {
 
 function statusCode(status) {
   if (!status) return "";
-  if (status === "renamed") return "R";
   return status.charAt(0).toUpperCase();
 }
 
@@ -981,10 +976,6 @@ function requestLatestReviewData() {
   window.glimpse.send({ type: "request-review-data", requestId });
 }
 
-function refreshReviewData() {
-  requestLatestReviewData();
-}
-
 function openFile(fileId) {
   if (state.activeFileId === fileId) {
     ensureFileLoaded(fileId, state.currentScope);
@@ -1630,8 +1621,6 @@ function getPlaceholderContents(file, scope) {
     return {
       originalContent: body,
       modifiedContent: body,
-      kind: file.kind,
-      mimeType: file.mimeType,
       originalExists: false,
       modifiedExists: false,
       originalPreviewUrl: null,
@@ -1642,8 +1631,6 @@ function getPlaceholderContents(file, scope) {
   return {
     originalContent: body,
     modifiedContent: body,
-    kind: file.kind,
-    mimeType: file.mimeType,
     originalExists: false,
     modifiedExists: false,
     originalPreviewUrl: null,
@@ -2107,7 +2094,6 @@ window.__reviewReceive = (message) => {
     reviewData.files = nextFiles;
     reviewData.commits = nextCommits;
     reviewData.branchBaseRef = message.branchBaseRef ?? null;
-    reviewData.branchMergeBaseSha = message.branchMergeBaseSha ?? null;
     reviewData.repositoryHasHead = message.repositoryHasHead === true;
     const requestStartedAt = state.reviewDataRequestStartedAt;
     state.reviewDataRequestId = null;
@@ -2182,8 +2168,6 @@ window.__reviewReceive = (message) => {
     state.fileContents[key] = {
       originalContent: message.originalContent,
       modifiedContent: message.modifiedContent,
-      kind: message.kind,
-      mimeType: message.mimeType,
       originalExists: message.originalExists,
       modifiedExists: message.modifiedExists,
       originalPreviewUrl: message.originalPreviewUrl,
@@ -2252,15 +2236,6 @@ function disposeFailedMonacoSetup() {
 }
 
 function setupMonaco() {
-  if (reviewAssetConfig.bootstrapError) {
-    showAssetFailure(
-      "The review window could not finish loading.",
-      "annotate-git-diff could not load its packaged review assets. Close this window and rerun /annotate-git-diff after reinstalling or updating the annotate-git-diff package.",
-      reviewAssetConfig.bootstrapError,
-    );
-    return;
-  }
-
   const vsBaseUrl =
     typeof reviewAssetConfig.monacoVsBaseUrl === "string" ? reviewAssetConfig.monacoVsBaseUrl : "";
   if (!vsBaseUrl) {
@@ -2457,9 +2432,6 @@ function switchScope(scope) {
   state.currentScope = scope;
   state.activeFileId = null;
   if (scope === "commits") {
-    if (!state.selectedCommitSha && reviewData.commits[0]) {
-      state.selectedCommitSha = reviewData.commits[0].sha;
-    }
     if (state.selectedCommitSha) ensureCommitFilesLoaded(state.selectedCommitSha);
   }
   renderAll({ restoreFileScroll: true });
@@ -2489,18 +2461,12 @@ cancelButton.addEventListener("click", () => {
   window.glimpse.close();
 });
 
-overallCommentButton.addEventListener("click", () => {
-  showOverallCommentPopover();
-});
+overallCommentButton.addEventListener("click", showOverallCommentPopover);
 
-fileCommentButton.addEventListener("click", () => {
-  showFileCommentPopover();
-});
+fileCommentButton.addEventListener("click", showFileCommentPopover);
 
 if (refreshReviewButton) {
-  refreshReviewButton.addEventListener("click", () => {
-    refreshReviewData();
-  });
+  refreshReviewButton.addEventListener("click", requestLatestReviewData);
 }
 
 toggleUnchangedButton.addEventListener("click", () => {

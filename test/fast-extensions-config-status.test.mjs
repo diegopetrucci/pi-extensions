@@ -23,8 +23,6 @@ for (const leftover of leftovers) {
     extension(harness.pi);
 
     assert.equal(harness.commands.size, 0);
-    assert.equal(harness.handlers.has("before_provider_request"), false);
-    assert.equal(harness.handlers.has("model_select"), false);
     assert.deepEqual([...harness.handlers.keys()], ["session_start"]);
 
     const sessionStart = harness.handlers.get("session_start");

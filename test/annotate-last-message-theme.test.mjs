@@ -104,7 +104,6 @@ test("theme bridge isolates failing tokens and can use public Theme.fg/bg as a s
     },
   };
 
-  assert.doesNotThrow(() => getThemeCssVars(theme));
   const vars = getThemeCssVars(theme);
   assert.equal(vars["--mdHeading"], "#12ab34");
   assert.equal(vars["--text"], "#1f2328");

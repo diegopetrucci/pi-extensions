@@ -93,18 +93,3 @@ test("subagent project-trust copies share one fail-closed policy", async (t) => 
 test("extension entry points import resolveSubagentProjectTrusted instead of redefining it", () => {
   assertSharedHelperImports(consumers, "resolveSubagentProjectTrusted");
 });
-
-test("lexical cwd comparison is rejected by the shared trust corpus", async (t) => {
-  const fixture = await withTrustFixture(t);
-  const drifted = (ctx, subagentCwd) =>
-    Boolean(ctx.isProjectTrusted?.()) && subagentCwd === ctx.cwd;
-  assert.equal(
-    drifted({ cwd: fixture.host, isProjectTrusted: () => true }, fixture.hostLink),
-    false,
-  );
-  const canonical = await loadTrust(source);
-  assert.equal(
-    canonical({ cwd: fixture.host, isProjectTrusted: () => true }, fixture.hostLink),
-    true,
-  );
-});

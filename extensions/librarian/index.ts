@@ -214,7 +214,6 @@ function getUserCacheReposRoot(): string {
 function expandHome(value: string): string {
   if (value === "~") return os.homedir();
   if (value.startsWith(`~${path.sep}`)) return path.join(os.homedir(), value.slice(2));
-  if (path.sep === "/" && value.startsWith("~/")) return path.join(os.homedir(), value.slice(2));
   return value;
 }
 
@@ -1273,14 +1272,6 @@ export default function librarianExtension(pi: ExtensionAPI) {
 
       if (action === "thinking" || action === "think" || action === "thinking-level") {
         const value = rest[0]?.trim().toLowerCase();
-        if (!value) {
-          notifyCommand(
-            ctx,
-            `Usage: /librarian-config thinking ${THINKING_LEVELS.join(" | ")} | auto`,
-            "warning",
-          );
-          return;
-        }
         const thinkingLevel =
           value === "auto" || value === "clear" || value === "default"
             ? DEFAULT_THINKING_LEVEL
