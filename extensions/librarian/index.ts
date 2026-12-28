@@ -222,7 +222,6 @@ function getUserCacheReposRoot(): string {
 function expandHome(value: string): string {
   if (value === "~") return os.homedir();
   if (value.startsWith(`~${path.sep}`)) return path.join(os.homedir(), value.slice(2));
-  if (path.sep === "/" && value.startsWith("~/")) return path.join(os.homedir(), value.slice(2));
   return value;
 }
 
