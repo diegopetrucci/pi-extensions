@@ -1,4 +1,4 @@
-import { shouldNotify } from "./notification-eligibility.ts";
+import { shouldNotify, type NotificationEligibility } from "./notification-eligibility.ts";
 /**
  * Pi Notify Extension
  *
@@ -32,9 +32,7 @@ type TmuxPassthrough = (typeof CONFIG_ENUMS)["terminal.tmuxPassthrough"][number]
 type DesktopBackend = (typeof CONFIG_ENUMS)["desktop.backend"][number];
 type SoundBackend = (typeof CONFIG_ENUMS)["sound.backend"][number];
 
-interface NotifyConfig {
-  enabled: boolean;
-  onlyWhenInteractive: boolean;
+interface NotifyConfig extends NotificationEligibility {
   title: string;
   body: string;
   channels: {

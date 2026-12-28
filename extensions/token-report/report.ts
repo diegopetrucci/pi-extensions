@@ -15,11 +15,10 @@ import {
   type ToolLatency,
   type ToolSourceUsage,
   type ToolUsage,
-  type UsageKindBucket,
   type UsageTimelineTurn,
   type UsageTotals,
 } from "./tokens-analyzer.ts";
-import { reportOpenCommands } from "./windows-report-open.ts";
+import { reportOpenCommands, type OpenCommand } from "./windows-report-open.ts";
 
 const TOKENS_COMMAND_HELP = "Usage: /tokens";
 const REPORT_FILE_NAME = "tokens-report.html";
@@ -57,12 +56,6 @@ type LocalTokensReport = {
   directory: string;
 };
 
-type OpenCommand = {
-  command: string;
-  args: string[];
-  cwd?: string;
-};
-
 export type TokensReportSessionManager = Pick<
   ExtensionContext["sessionManager"],
   "getSessionDir" | "getSessionFile"
@@ -91,7 +84,10 @@ export function createTokensCommandHandler(
   const now = dependencies.now ?? (() => new Date());
 
   return async (args: string, ctx: ExtensionContext): Promise<void> => {
-    const notify = (message: string, level: "info" | "warning" | "error"): void => {
+    const notify = (
+      message: string,
+      level: NonNullable<Parameters<ExtensionContext["ui"]["notify"]>[1]>,
+    ): void => {
       if (ctx.hasUI && ctx.ui) {
         ctx.ui.notify(message, level);
       } else {
@@ -626,7 +622,7 @@ function createPrivateReportDirectory(preferredParent?: string): string {
 
 export async function openLocalReport(
   path: string,
-  seams: { exec?: ExecFile; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {},
+  seams: Pick<TokensCommandDependencies, "exec" | "platform" | "env"> = {},
 ): Promise<void> {
   let lastError: unknown;
   const run: ExecFile = seams.exec ?? execFileAsync;
@@ -687,14 +683,15 @@ function formatCurrency(value: number): string {
   return USD_FORMATTER.format(value);
 }
 
-type PrimaryUsageBreakdown = {
-  assistantTurnUsage: UsageTotals;
-  cacheWarmUsage: UsageTotals;
-  summaryUsage: UsageTotals;
-  otherUsage: UsageTotals;
-  otherUsageByKind: UsageKindBucket[];
-  cacheWarmRequestCount: number;
-};
+type PrimaryUsageBreakdown = Pick<
+  SessionUsageAnalysis["primaryAssistant"],
+  | "assistantTurnUsage"
+  | "cacheWarmUsage"
+  | "summaryUsage"
+  | "otherUsage"
+  | "otherUsageByKind"
+  | "cacheWarmRequestCount"
+>;
 
 function getPrimaryUsageBreakdown(analysis: SessionUsageAnalysis): PrimaryUsageBreakdown {
   const cacheWarmUsage = analysis.primaryAssistant.cacheWarmUsage ?? createUsageTotals();

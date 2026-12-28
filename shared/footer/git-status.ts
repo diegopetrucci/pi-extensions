@@ -23,16 +23,14 @@ export type CommandResult = {
   exitCode: number | null;
 };
 
-export type CommandRunner = (
-  command: string,
-  args: readonly string[],
-  options: { cwd: string; signal: AbortSignal },
-) => Promise<CommandResult>;
+export type CommandRunner = typeof defaultRunner;
 
 export type RunCommandSafelyResult =
   | { kind: "ok"; result: CommandResult }
   | { kind: "transient" }
   | { kind: "unavailable" };
+
+type CommandFailure = Exclude<RunCommandSafelyResult, { kind: "ok" }>;
 
 export type TimerHandle = unknown;
 
@@ -433,10 +431,7 @@ export class GitFooterCache {
   }
 
   private async fetchGitStatus(): Promise<
-    | { kind: "ok"; status: GitStatusSnapshot }
-    | { kind: "not-a-repo" }
-    | { kind: "transient" }
-    | { kind: "unavailable" }
+    { kind: "ok"; status: GitStatusSnapshot } | { kind: "not-a-repo" } | CommandFailure
   > {
     const result = await this.runCommandSafely("git", GIT_STATUS_ARGS, this.gitTimeoutMs);
     if (result.kind !== "ok") return result;
@@ -447,8 +442,7 @@ export class GitFooterCache {
   private async fetchPullRequest(): Promise<
     | { kind: "ok"; pullRequest: PullRequestSnapshot | undefined }
     | { kind: "not-found" }
-    | { kind: "transient" }
-    | { kind: "unavailable" }
+    | CommandFailure
   > {
     const result = await this.runCommandSafely("gh", GH_PR_VIEW_ARGS, this.ghTimeoutMs);
     if (result.kind !== "ok") return result;

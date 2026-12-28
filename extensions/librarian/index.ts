@@ -718,7 +718,7 @@ function formatLibrarianPreferences(preferences: LibrarianPreferences): string {
 function notifyCommand(
   ctx: ExtensionContext,
   message: string,
-  type: "info" | "warning" | "error" = "info",
+  type: NonNullable<Parameters<ExtensionContext["ui"]["notify"]>[1]> = "info",
 ): void {
   if (ctx.hasUI) {
     ctx.ui.notify(message, type);
