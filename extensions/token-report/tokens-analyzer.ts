@@ -371,9 +371,6 @@ export function analyzeSessionEntries(
     // Cache-miss detection: compaction and branch_summary legitimately change context — clear prev.
     if (entry.type === "compaction" || entry.type === "branch_summary") {
       cacheMissAnalyzer.reset();
-    }
-
-    if (entry.type === "compaction" || entry.type === "branch_summary") {
       // Summary generation is provider spend but not an assistant turn.
       const usage = normalizeUsage((entry as { usage?: unknown }).usage);
       if (usage) {
