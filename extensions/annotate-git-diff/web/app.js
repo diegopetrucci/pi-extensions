@@ -2464,13 +2464,9 @@ cancelButton.addEventListener("click", () => {
   window.glimpse.close();
 });
 
-overallCommentButton.addEventListener("click", () => {
-  showOverallCommentPopover();
-});
+overallCommentButton.addEventListener("click", showOverallCommentPopover);
 
-fileCommentButton.addEventListener("click", () => {
-  showFileCommentPopover();
-});
+fileCommentButton.addEventListener("click", showFileCommentPopover);
 
 if (refreshReviewButton) {
   refreshReviewButton.addEventListener("click", requestLatestReviewData);
