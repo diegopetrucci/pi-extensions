@@ -437,11 +437,6 @@ test("illustration package dry-run publishes compressed assets and excludes lega
     examplePaths.every((file) => file.endsWith(".webp")),
     "expected published calibration assets to be .webp",
   );
-  assert.deepEqual(
-    examplePaths.filter((file) => file.endsWith(".png")),
-    [],
-    "expected illustration package to exclude legacy .png calibration assets",
-  );
 });
 
 test("release discovery agrees with npm workspace packing", async () => {
