@@ -70,8 +70,6 @@
           /^\s*$/.test(afterDelim)
         ) {
           inFence = false;
-          fenceChar = "";
-          fenceLen = 0;
           result.push({ text, lineType: "fence-close" });
         } else {
           result.push({ text, lineType: "fence-body" });
