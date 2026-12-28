@@ -16,6 +16,7 @@
     "directory": "extensions/oracle"
   },
   "files": [
+    "preference-completions.ts",
     "string-enum.ts",
     "duration.ts",
     "cli-role.ts",

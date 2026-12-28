@@ -129,6 +129,7 @@ test("contrarian commands report status, offer completions, persist preferences 
   ]);
   assert.deepEqual(completionValues(contrarianCommand.getArgumentCompletions("thi")), ["thinking"]);
   const levels = contrarianCommand.getArgumentCompletions("thinking ");
+  assert.equal(levels.at(0).value, "thinking auto");
   assert.ok(levels.some(({ label, value }) => label === "medium" && value === "thinking medium"));
   assert.deepEqual(completionValues(contrarianCommand.getArgumentCompletions("thinking m")), [
     "thinking minimal",

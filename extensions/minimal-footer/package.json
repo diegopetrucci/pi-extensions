@@ -15,6 +15,7 @@
     "directory": "extensions/minimal-footer"
   },
   "files": [
+    "object-guards.ts",
     "project-trust.ts",
     "git-references.ts",
     "config-layers.ts",

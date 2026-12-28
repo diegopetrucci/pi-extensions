@@ -1,3 +1,4 @@
+import { isObjectLike as isRecord } from "./object-guards.ts";
 import { sessionTime } from "./timestamp.ts";
 import { NATIVE_TOOL_NAMES } from "./builtin-tools.ts";
 import type { ExtensionContext, SessionEntry, ToolInfo } from "@earendil-works/pi-coding-agent";
@@ -845,10 +846,6 @@ function costFromUnknown(value: unknown): number | undefined {
 
 function numberFromUnknown(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 // A result can precede its call or be the only event for a tool on the active branch.
