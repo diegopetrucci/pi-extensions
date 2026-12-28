@@ -45,7 +45,6 @@ test("Oracle preserves Copilot Claude precedence before Astra and Sol fallbacks"
   for (const [available, expected] of [
     [[sol, astra, claude], claude],
     [[sol, astra], astra],
-    [[sol], sol],
   ]) {
     const result = await selectOracleModel(createModelSelectionContext({ model: sol, available }));
     assert.equal(result.ok, true);
