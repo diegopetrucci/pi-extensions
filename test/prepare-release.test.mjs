@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -999,6 +999,20 @@ test("inspections keep input order across batches even when the first package fi
 
 test("target version probes overlap and all complete before the first write", async (t) => {
   const { root } = await fixture(t);
+  await enableChangelog(root);
+  async function snapshotRepository() {
+    const entries = await readdir(root, { recursive: true, withFileTypes: true });
+    const snapshot = new Map();
+    for (const entry of entries) {
+      const file = path.join(entry.parentPath, entry.name);
+      snapshot.set(
+        path.relative(root, file),
+        entry.isDirectory() ? null : await readFile(file, "utf8"),
+      );
+    }
+    return snapshot;
+  }
+  const before = await snapshotRepository();
   const runner = mockRunner(root, { local: changedHashes });
   const probes = [];
   let completed = 0;
@@ -1007,6 +1021,7 @@ test("target version probes overlap and all complete before the first write", as
       probes.push(args[1]);
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(probes.length, 3);
+      assert.deepEqual(await snapshotRepository(), before);
       completed++;
     }
     if (args[0] === "install") assert.equal(completed, 3);
@@ -1014,4 +1029,5 @@ test("target version probes overlap and all complete before the first write", as
   };
   await prepareRelease({ cwd: root, inputPath: "release.json", write: true, run });
   assert.equal(completed, 3);
+  assert.ok((await stat(path.join(root, "docs"))).isDirectory());
 });
