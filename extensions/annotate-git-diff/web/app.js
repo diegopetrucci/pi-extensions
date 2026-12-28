@@ -886,28 +886,16 @@ function preservePreviousComment(comment, file) {
   panel.hidden = false;
 }
 
-function clearWorkingTreeReviewArtifacts(sha) {
-  const previousFiles = state.commitFilesBySha[sha] ?? [];
-  const files = new Map(previousFiles.map((file) => [file.id, file]));
-  state.comments = state.comments.filter((comment) => {
-    if (comment.scope !== "commits" || comment.commitSha !== sha) return true;
-    if (comment.body.trim()) preservePreviousComment(comment, files.get(comment.fileId));
-    return false;
-  });
-  for (const file of previousFiles) {
-    delete state.reviewedFiles[file.id];
-    delete state.scrollPositions[cacheKey("commits", file.id, sha)];
-  }
-}
-
-function clearWorkingTreeCommitState() {
-  for (const commit of reviewData.commits) {
-    if (commit.kind !== "working-tree") continue;
-    clearWorkingTreeReviewArtifacts(commit.sha);
-    clearCommitScopedState(commit.sha);
-    delete state.commitFilesBySha[commit.sha];
-    delete state.commitErrors[commit.sha];
-    delete state.commitRequestIds[commit.sha];
+function preserveWorkingTreeComments() {
+  for (const { kind, sha } of reviewData.commits) {
+    if (kind !== "working-tree") continue;
+    const previousFiles = state.commitFilesBySha[sha] ?? [];
+    const files = new Map(previousFiles.map((file) => [file.id, file]));
+    state.comments = state.comments.filter((comment) => {
+      if (comment.scope !== "commits" || comment.commitSha !== sha) return true;
+      if (comment.body.trim()) preservePreviousComment(comment, files.get(comment.fileId));
+      return false;
+    });
   }
 }
 
@@ -2076,7 +2064,7 @@ window.__reviewReceive = (message) => {
   if (message.type === "review-data") {
     if (state.reviewDataRequestId !== message.requestId) return;
     clearRefreshableFileState();
-    clearWorkingTreeCommitState();
+    preserveWorkingTreeComments();
     const nextFiles = Array.isArray(message.files) ? message.files : [];
     const nextCommits = Array.isArray(message.commits) ? message.commits : [];
     reconcileCommitState(nextCommits);
