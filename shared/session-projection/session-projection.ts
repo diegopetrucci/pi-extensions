@@ -1,3 +1,5 @@
+import { isObjectLike as isRecord } from "./object-guards.ts";
+
 // Validate only the cross-package projection envelope. Each consumer
 // interprets message content according to its own host types.
 type ProjectedMessage = { role: string };
@@ -10,10 +12,6 @@ export type SessionProjection<Entry = SourceEntry, Message = ProjectedMessage> =
   entries: ProjectedEntry<Entry, Message>[];
   messages: Message[];
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
 
 function isProjectedMessage(value: unknown): value is ProjectedMessage {
   return isRecord(value) && typeof value.role === "string" && value.role.length > 0;

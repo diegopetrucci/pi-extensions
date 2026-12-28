@@ -33,7 +33,13 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/duration.ts`,
     }),
   ),
-  ...["diff-summarizer", "repo-scout", "web-scout"].map((role) =>
+  ...["agent-workflow-audit", "triage-comments"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-runtime/notify-command.ts",
+      destination: `extensions/${role}/notify-command.ts`,
+    }),
+  ),
+  ...["developer", "diff-summarizer", "repo-scout", "test-runner", "web-scout"].map((role) =>
     Object.freeze({
       source: "shared/subagent-runtime/single-model.ts",
       destination: `extensions/${role}/single-model.ts`,
@@ -113,6 +119,12 @@ export const SYNC_PAIRS = Object.freeze([
     Object.freeze({
       source: "shared/subagent-cli/subagent-cli.ts",
       destination: `extensions/${role}/subagent-cli.ts`,
+    }),
+  ),
+  ...["librarian", "triage-comments"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-tool-calls/tool-history.ts",
+      destination: `extensions/${role}/tool-history.ts`,
     }),
   ),
   ...["oracle", "contrarian", "librarian", "triage-comments"].map((role) =>
@@ -219,8 +231,10 @@ export const SYNC_PAIRS = Object.freeze([
     "context-inspector",
     "dynamic-context-pruning",
     "fast",
+    "minimal-footer",
     "project-mcp-json",
     "token-report",
+    "triage-comments",
     "web-scout",
   ].map((role) =>
     Object.freeze({
@@ -276,6 +290,12 @@ export const SYNC_PAIRS = Object.freeze([
     Object.freeze({
       source: "shared/child-usage/child-usage.ts",
       destination: `extensions/${role}/child-usage.ts`,
+    }),
+  ),
+  ...["oracle", "contrarian", "librarian"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-thinking/preference-completions.ts",
+      destination: `extensions/${role}/preference-completions.ts`,
     }),
   ),
   ...["oracle", "contrarian"].flatMap((role) => [
