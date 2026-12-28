@@ -875,9 +875,7 @@ export async function loadReviewFileContents(
         : { exists: false, previewUrl: null };
       return {
         ...emptyContents,
-        originalExists: false,
         modifiedExists: modifiedSide.exists,
-        originalPreviewUrl: null,
         modifiedPreviewUrl: modifiedSide.previewUrl,
       };
     }
