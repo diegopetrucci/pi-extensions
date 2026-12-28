@@ -108,8 +108,6 @@ async function createPackageLayout(name) {
     tailwindPath,
     monacoVsDirectory,
     monacoLoaderPath,
-    editorCssPath,
-    workerPath,
   };
 }
 
