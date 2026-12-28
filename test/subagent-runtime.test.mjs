@@ -216,16 +216,19 @@ test("caller cancellation wins at turn_end even with a complete answer", async (
   }
 });
 
-test("isolated sessions reuse settings and resources but never reuse a transcript", async () => {
-  const { isolatedSession } = await import("../shared/subagent-runtime/isolated-session.ts");
-  const { sessionOptions } = isolatedSession({}, process.cwd(), false, {
-    extensionFactories: [],
-    systemPromptOverride: () => "test",
+for (const projectTrusted of [false, true]) {
+  test(`isolated sessions preserve projectTrusted=${projectTrusted} and reuse settings across fresh transcripts`, async () => {
+    const { isolatedSession } = await import("../shared/subagent-runtime/isolated-session.ts");
+    const { sessionOptions } = isolatedSession({}, process.cwd(), projectTrusted, {
+      extensionFactories: [],
+      systemPromptOverride: () => "test",
+    });
+    const a = sessionOptions(),
+      b = sessionOptions();
+    assert.equal(a.settingsManager.isProjectTrusted(), projectTrusted);
+    assert.equal(a.settingsManager.getCacheWarmingMode(), "streaming");
+    assert.equal(a.resourceLoader, b.resourceLoader);
+    assert.equal(a.settingsManager, b.settingsManager);
+    assert.notEqual(a.sessionManager, b.sessionManager);
   });
-  const a = sessionOptions(),
-    b = sessionOptions();
-  assert.equal(a.settingsManager.getCacheWarmingMode(), "streaming");
-  assert.equal(a.resourceLoader, b.resourceLoader);
-  assert.equal(a.settingsManager, b.settingsManager);
-  assert.notEqual(a.sessionManager, b.sessionManager);
-});
+}
