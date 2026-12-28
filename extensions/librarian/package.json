@@ -17,6 +17,8 @@
     "directory": "extensions/librarian"
   },
   "files": [
+    "preference-completions.ts",
+    "tool-history.ts",
     "duration.ts",
     "isolated-session.ts",
     "version.ts",

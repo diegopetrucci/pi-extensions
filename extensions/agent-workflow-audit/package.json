@@ -17,6 +17,7 @@
     "directory": "extensions/agent-workflow-audit"
   },
   "files": [
+    "notify-command.ts",
     "duration.ts",
     "isolated-session.ts",
     "version.ts",

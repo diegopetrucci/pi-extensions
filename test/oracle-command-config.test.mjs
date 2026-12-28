@@ -129,6 +129,7 @@ test("oracle commands report status, offer completions, persist preferences in a
   ]);
   assert.deepEqual(completionValues(oracleCommand.getArgumentCompletions("thi")), ["thinking"]);
   const levels = oracleCommand.getArgumentCompletions("thinking ");
+  assert.equal(levels.at(0).value, "thinking auto");
   assert.ok(levels.some(({ label, value }) => label === "medium" && value === "thinking medium"));
   assert.deepEqual(completionValues(oracleCommand.getArgumentCompletions("thinking m")), [
     "thinking minimal",

@@ -80,6 +80,9 @@ for (const role of [...reports, "triage-comments", "librarian"]) {
         assert.match(rendered, /81 tools/);
         assert.match(rendered, /Recent/);
         assert.match(rendered, /missing-81\.txt/);
+        assert.equal(rendered.includes("missing-75.txt"), expanded);
+        assert.match(rendered, /✗ .*missing-76\.txt/);
+        assert.equal(rendered.includes("…"), !expanded);
         assert.doesNotMatch(rendered, /missing-1\.txt/);
       }
       const { toolCallCount, ...legacy } = result.details;
