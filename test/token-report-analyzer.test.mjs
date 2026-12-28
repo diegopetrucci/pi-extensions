@@ -1446,3 +1446,23 @@ test("numeric tool timestamps work without entry timestamps", async () => {
   b.message.timestamp = 125;
   assert.equal(pairToolCalls([a, b]).toolPairs[0].observedLatencyMs, 125);
 });
+
+test("overlapping IDs do not invalidate later sequential reuse", async () => {
+  const { pairToolCalls } = await import("../extensions/token-report/tool-pairing.ts");
+  const entries = Array.from("ccrrcr", (kind, i) => ({
+    type: "message",
+    message: {
+      timestamp: i,
+      ...(kind === "c"
+        ? { role: "assistant", content: [{ type: "toolCall", id: "r", name: "read" }] }
+        : { role: "toolResult", toolCallId: "r" }),
+    },
+  }));
+  const result = pairToolCalls(entries);
+  assert.equal(result.duplicateToolCallIdCount, 1);
+  assert.equal(result.owners.size, 1);
+  assert.equal(result.owners.get(entries[5]).entry, entries[4]);
+  assert.equal(result.toolPairs.length, 1);
+  assert.equal(result.unmatchedToolCallCount, 2);
+  assert.equal(result.unmatchedToolResultCount, 2);
+});
