@@ -156,7 +156,6 @@ function applyContextCap(
       effective,
       reserveTokens: guard.reserveTokens,
       reason: guard.reason,
-      holders: hold?.holders.size,
     };
   }
 

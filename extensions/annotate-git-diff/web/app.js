@@ -863,13 +863,7 @@ function clearCommitScopedState(sha) {
 }
 
 function clearRefreshableFileState() {
-  const prefixes = [cachePrefix("branch"), cachePrefix("all")];
-  for (const commit of reviewData.commits) {
-    if (commit.kind === "working-tree") {
-      prefixes.push(cachePrefix("commits", commit.sha));
-    }
-  }
-  clearFileRequestStateByPrefixes(prefixes);
+  clearFileRequestStateByPrefixes([cachePrefix("branch"), cachePrefix("all")]);
 }
 
 // A working-tree ID only identifies paths. The same lines may now hold unrelated text.
@@ -892,28 +886,16 @@ function preservePreviousComment(comment, file) {
   panel.hidden = false;
 }
 
-function clearWorkingTreeReviewArtifacts(sha) {
-  const previousFiles = state.commitFilesBySha[sha] ?? [];
-  const files = new Map(previousFiles.map((file) => [file.id, file]));
-  state.comments = state.comments.filter((comment) => {
-    if (comment.scope !== "commits" || comment.commitSha !== sha) return true;
-    if (comment.body.trim()) preservePreviousComment(comment, files.get(comment.fileId));
-    return false;
-  });
-  for (const file of previousFiles) {
-    delete state.reviewedFiles[file.id];
-    delete state.scrollPositions[cacheKey("commits", file.id, sha)];
-  }
-}
-
-function clearWorkingTreeCommitState() {
-  for (const commit of reviewData.commits) {
-    if (commit.kind !== "working-tree") continue;
-    clearWorkingTreeReviewArtifacts(commit.sha);
-    clearCommitScopedState(commit.sha);
-    delete state.commitFilesBySha[commit.sha];
-    delete state.commitErrors[commit.sha];
-    delete state.commitRequestIds[commit.sha];
+function preserveWorkingTreeComments() {
+  for (const { kind, sha } of reviewData.commits) {
+    if (kind !== "working-tree") continue;
+    const previousFiles = state.commitFilesBySha[sha] ?? [];
+    const files = new Map(previousFiles.map((file) => [file.id, file]));
+    state.comments = state.comments.filter((comment) => {
+      if (comment.scope !== "commits" || comment.commitSha !== sha) return true;
+      if (comment.body.trim()) preservePreviousComment(comment, files.get(comment.fileId));
+      return false;
+    });
   }
 }
 
@@ -1207,10 +1189,8 @@ function updateToggleButtons() {
 }
 
 function applyEditorOptions() {
-  const addedOnly = activeFileIsAddedOnly();
   const showDiff = activeFileShowsDiff();
   const wrapMode = state.wrapLines ? "on" : "off";
-  editorContainerEl.dataset.addedOnly = addedOnly ? "true" : "false";
   if (singleEditor) {
     singleEditor.updateOptions({
       wordWrap: wrapMode,
@@ -1236,13 +1216,10 @@ function applyEditorOptions() {
       revealLineCount: 12,
     },
   });
-  // For added-only files, hide the original editor's line numbers so the inline diff
-  // gutter doesn't paint a redundant two-column layout alongside the modified numbers.
   diffEditor.getOriginalEditor().updateOptions({
     wordWrap: wrapMode,
     wordWrapOverride1: wrapMode,
     wordWrapOverride2: wrapMode,
-    lineNumbers: addedOnly ? "off" : "on",
   });
   diffEditor.getModifiedEditor().updateOptions({
     wordWrap: wrapMode,
@@ -1947,7 +1924,6 @@ function updateCommentsUI() {
 function renderAll(options = {}) {
   renderTree();
   renderCommitList();
-  submitButton.disabled = state.assetInitFailed;
   if (state.assetInitFailed) {
     renderFileComments();
     return;
@@ -2047,9 +2023,6 @@ function createGlyphHoverActions(editor, side) {
   });
 
   editor.onMouseDown((event) => {
-    const file = activeFile();
-    if (!file || !canCommentOnSide(file, side) || !isActiveFileReady()) return;
-
     const target = event.target;
     if (
       target.type === monacoApi.editor.MouseTargetType.GUTTER_GLYPH_MARGIN ||
@@ -2087,7 +2060,7 @@ window.__reviewReceive = (message) => {
   if (message.type === "review-data") {
     if (state.reviewDataRequestId !== message.requestId) return;
     clearRefreshableFileState();
-    clearWorkingTreeCommitState();
+    preserveWorkingTreeComments();
     const nextFiles = Array.isArray(message.files) ? message.files : [];
     const nextCommits = Array.isArray(message.commits) ? message.commits : [];
     reconcileCommitState(nextCommits);
@@ -2111,7 +2084,6 @@ window.__reviewReceive = (message) => {
     if (!reviewData.commits.some((commit) => commit.sha === state.selectedCommitSha)) {
       state.selectedCommitSha = reviewData.commits[0]?.sha ?? null;
     }
-    renderCommitList();
     renderAll({ restoreFileScroll: false });
     if (state.currentScope === "commits" && state.selectedCommitSha) {
       ensureCommitFilesLoaded(state.selectedCommitSha, {
@@ -2140,7 +2112,6 @@ window.__reviewReceive = (message) => {
     }
     renderCommitList();
     if (state.currentScope === "commits" && state.selectedCommitSha === message.sha) {
-      ensureActiveFileForScope();
       renderAll({ restoreFileScroll: false });
       const file = activeFile();
       if (file) {
@@ -2556,9 +2527,7 @@ sidebarSearchInputEl.addEventListener("keydown", (event) => {
 if (state.currentScope === "commits" && state.selectedCommitSha) {
   ensureCommitFilesLoaded(state.selectedCommitSha);
 }
-ensureActiveFileForScope();
 renderTree();
 renderCommitList();
 renderFileComments();
-updateSidebarLayout();
 setupMonaco();

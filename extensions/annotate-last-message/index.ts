@@ -123,8 +123,6 @@ export default function (pi: ExtensionAPI): void {
         window.on("message", onMessage);
         window.on("closed", onClosed);
         window.on("error", onError);
-        if (window.failure != null) onError(window.failure);
-        else if (window.closed) onClosed();
       });
 
       void (async () => {
