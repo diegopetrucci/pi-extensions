@@ -1,4 +1,4 @@
-type ModelIdentity = { provider: string; id: string };
+export type ModelIdentity = { provider: string; id: string };
 type Scope = { scopedModels?: readonly { model: ModelIdentity }[] };
 
 export type ModelSelectionContext<M extends ModelIdentity> = Scope & {

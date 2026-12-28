@@ -2,14 +2,12 @@
 // Edit the canonical source, then run `npm run sync:shared`.
 // Do not edit this package-local copy directly.
 import type { Usage } from "@earendil-works/pi-ai";
-export interface UsageStats {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cacheWrite1h?: number;
-  reasoning?: number;
-  totalTokens: number;
+export type UsageOptions = { countTurn?: boolean; updateContextTokens?: boolean };
+
+export interface UsageStats extends Pick<
+  Usage,
+  "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h" | "reasoning" | "totalTokens"
+> {
   cost: number;
   costInput: number;
   costOutput: number;
@@ -91,7 +89,7 @@ export function usageStatsToToolUsage(stats: UsageStats): Usage {
 export function addUsageStats(
   target: UsageStats,
   source: Usage | undefined,
-  options: { countTurn?: boolean; updateContextTokens?: boolean } = {},
+  options: UsageOptions = {},
 ): void {
   if (!source) return;
   if (options.countTurn) target.turns += 1;

@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, Text, truncateToWidth } from "@earendil-works/pi-tui";
-import { Type, type TUnsafe } from "typebox";
+import { Type, type Static, type TUnsafe } from "typebox";
 
 // Local helper: pi-ai 1.5 StringEnum no longer returns a TypeBox schema, which breaks Static inference.
 function StringEnum<const T extends readonly string[]>(
@@ -22,7 +22,7 @@ interface Todo {
 }
 
 interface TodoDetails {
-  action: "list" | "add" | "toggle" | "clear";
+  action: Static<typeof TodoParams>["action"];
   todos: Todo[];
   nextId: number;
   error?: string;

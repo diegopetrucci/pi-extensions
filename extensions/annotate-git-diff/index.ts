@@ -18,7 +18,6 @@ import { startReviewUiServer, type ReviewUiServer } from "./review-server.js";
 import type {
   CommentSide,
   DiffReviewComment,
-  ReviewCancelPayload,
   ReviewClipboardReadPayload,
   ReviewClipboardWritePayload,
   ReviewCommitKind,
@@ -96,6 +95,8 @@ function parseSubmitPayload(value: unknown): ReviewSubmitPayload | null {
     draft: value.draft !== false,
   };
 }
+
+type ReviewTerminalMessage = Extract<ReviewWindowMessage, { type: "submit" | "cancel" }>;
 
 // Every request field, including optional ones, must have a runtime check.
 type Request = Exclude<ReviewWindowMessage, ReviewSubmitPayload>;
@@ -396,24 +397,27 @@ export default function (pi: ExtensionAPI) {
         return files.get(file.id) === file;
       };
 
-      const terminalMessagePromise = new Promise<ReviewSubmitPayload | ReviewCancelPayload | null>(
+      const terminalMessagePromise = new Promise<ReviewTerminalMessage | null>(
         (resolve, reject) => {
           let removeUiServerErrorListener = (): void => {};
-          const { settle, onClosed, onError } = createWindowResult<
-            ReviewSubmitPayload | ReviewCancelPayload
-          >(window, resolve, reject, () => {
-            window.removeListener("message", onMessage);
-            window.removeListener("closed", onClosed);
-            window.removeListener("error", onError);
-            removeUiServerErrorListener();
-            removeUiServerErrorListener = (): void => {};
-            if (activeWindow === window) {
-              activeWindow = null;
-              stopActiveWatcher();
-            }
-            if (activeUiServer === uiServer) activeUiServer = null;
-            uiServer.dispose();
-          });
+          const { settle, onClosed, onError } = createWindowResult<ReviewTerminalMessage>(
+            window,
+            resolve,
+            reject,
+            () => {
+              window.removeListener("message", onMessage);
+              window.removeListener("closed", onClosed);
+              window.removeListener("error", onError);
+              removeUiServerErrorListener();
+              removeUiServerErrorListener = (): void => {};
+              if (activeWindow === window) {
+                activeWindow = null;
+                stopActiveWatcher();
+              }
+              if (activeUiServer === uiServer) activeUiServer = null;
+              uiServer.dispose();
+            },
+          );
 
           const handleRequestFile = async (message: ReviewRequestFilePayload): Promise<void> => {
             const snapshot = currentSnapshot;

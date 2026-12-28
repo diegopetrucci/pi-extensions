@@ -106,14 +106,14 @@ type TriageDetails = {
   error?: string;
 };
 
-type NormalizedComment = Static<typeof CommentSchema> & { index: number };
+type TriageParams = Static<typeof TriageCommentsParams>;
+type CommentInput = Static<typeof CommentSchema>;
+type NormalizedComment = CommentInput & { index: number };
 
-type NormalizedInput = {
+type NormalizedInput = Pick<TriageParams, "diff" | "context"> & {
   comments: NormalizedComment[];
   pr?: Record<string, unknown>;
   base?: Record<string, unknown>;
-  diff?: string;
-  context?: string;
 };
 
 const CommentSchema = Type.Object({
@@ -451,17 +451,9 @@ type PullRequestUrlParts = {
   number: number;
 };
 
-type PullRequestContext = {
-  number: number;
-  title?: string;
-  url?: string;
-  repository: string;
-  host?: string;
-  headRef?: string;
-  headSha?: string;
-  baseRef?: string;
-  baseSha?: string;
-};
+type PullRequestInput = NonNullable<TriageParams["pr"]>;
+type PullRequestContext = PullRequestInput &
+  Required<Pick<PullRequestInput, "number" | "repository">> & { host?: string };
 
 type ReviewThreadState = {
   threadId?: string;
@@ -491,32 +483,19 @@ type AppliedInlineCommentFilter = {
   keptInlineWithoutThreadMetadataCount: number;
 };
 
-type CommandComment = {
-  id: string;
-  body: string;
-  path?: string;
-  line?: number;
-  startLine?: number;
-  side?: string;
-  diffHunk?: string;
-  author?: string;
-  url?: string;
-  createdAt?: string;
-  reviewThread?: ReviewThreadState;
-  metadata: Record<string, unknown>;
-  sourceLabel: string;
-  displayNumber?: number;
-  sortTimestamp?: string;
-  sortIndex: number;
-};
+type CommandComment = Omit<CommentInput, "context"> &
+  Required<Pick<CommentInput, "id" | "metadata">> & {
+    reviewThread?: ReviewThreadState;
+    sourceLabel: string;
+    displayNumber?: number;
+    sortTimestamp?: string;
+    sortIndex: number;
+  };
 
 type SelectionParseResult = { ok: true; indices: number[] } | { ok: false; error: string };
 
-type TriageCommandPayload = {
-  comments: Record<string, unknown>[];
-  pr?: Record<string, unknown>;
-  base?: Record<string, unknown>;
-  context?: string;
+type TriageCommandPayload = Pick<TriageParams, "pr" | "base" | "context"> & {
+  comments: CommentInput[];
 };
 
 function notifyCommand(
@@ -1473,10 +1452,8 @@ function createPastedComment(body: string): CommandComment {
   };
 }
 
-function toPayloadComment(comment: CommandComment): Record<string, unknown> {
-  return compactRecord({
-    id: comment.id,
-    body: comment.body,
+function toPayloadComment(comment: CommandComment): CommentInput {
+  const fields = compactRecord({
     path: comment.path,
     line: comment.line,
     startLine: comment.startLine,
@@ -1490,7 +1467,8 @@ function toPayloadComment(comment: CommandComment): Record<string, unknown> {
       displayNumber: comment.displayNumber,
       reviewThread: comment.reviewThread && compactRecord({ ...comment.reviewThread }),
     }),
-  });
+  } satisfies Omit<CommentInput, "id" | "body">);
+  return { id: comment.id, body: comment.body, ...fields };
 }
 
 function buildCommandPayload(
@@ -1498,7 +1476,7 @@ function buildCommandPayload(
   options: {
     pr?: PullRequestContext;
     totalDisplayed: number;
-    source: "paste" | "pr";
+    source: TriageCommandMode;
     filterSummary?: AppliedInlineCommentFilter;
   },
 ): TriageCommandPayload {
@@ -1523,7 +1501,7 @@ function buildCommandPayload(
       headSha: options.pr.headSha,
       baseRef: options.pr.baseRef,
       baseSha: options.pr.baseSha,
-    });
+    } satisfies PullRequestInput);
     const base = optionalRecord({ branch: options.pr.baseRef, sha: options.pr.baseSha });
     if (base) payload.base = base;
   }
@@ -1953,13 +1931,11 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
     },
 
     renderCall(args, theme) {
-      const comments = Array.isArray((args as { comments?: unknown })?.comments)
-        ? (args as { comments: unknown[] }).comments
-        : [];
+      const comments = Array.isArray(args?.comments) ? args.comments : [];
       const first = comments[0];
       const body =
         typeof first === "string" ? first : (asTrimmedString(asRecord(first)?.body) ?? "");
-      const pr = asRecord((args as { pr?: unknown })?.pr);
+      const pr = asRecord(args?.pr);
       const prLabel = pr?.number ? `PR #${pr.number}` : pr?.url ? "PR context" : "no PR context";
       return new Text(
         `${theme.fg("muted", `${comments.length} comments • ${prLabel}`)} · ${theme.fg("toolOutput", shorten(body, 90))}`,

@@ -1,5 +1,13 @@
 import { formatExpandHint } from "./expand-hint.ts";
 import { classifyAssistantStop } from "./subagent-completion.ts";
+import type {
+  CliSelection as OracleSelection,
+  CliDetails as OracleDetails,
+  CliUiRun as OracleUiRun,
+  CliDependencies as OracleExtensionDeps,
+  CliUpdate,
+  CliOutcome,
+} from "./subagent-cli.ts";
 import { renderCollapsedText, runPiChild } from "./subagent-cli.ts";
 import {
   isTransientErrorMessage,
@@ -21,10 +29,17 @@ import {
   usageSnapshot,
 } from "./cli-usage.ts";
 import { PROVIDER_MODEL_PREFERENCES } from "./model-preferences.ts";
-import { type ModelPreferences, orderModels } from "./model-ranking.ts";
+import {
+  type Candidate,
+  type SelectionResult,
+  type ModelPreferences,
+  orderModels,
+} from "./model-ranking.ts";
 import {
   type ThinkingLevel,
-  type ThinkingLevelMap,
+  type ThinkingModel,
+  type StoredDefaults,
+  type ModelDefaults as OraclePreferences,
   THINKING_LEVELS,
   readModelDefaults,
   serializeModelDefaults,
@@ -50,7 +65,7 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
-import { Type, type TUnsafe } from "typebox";
+import { Type, type Static, type TUnsafe } from "typebox";
 import { cliReadTools, SUBAGENT_MCP_TOOLS } from "./subagent-mcp.ts";
 
 // Local helper: pi-ai 1.5 StringEnum no longer returns a TypeBox schema, which breaks Static inference.
@@ -66,51 +81,8 @@ function StringEnum<const T extends readonly string[]>(
   });
 }
 
-type PiModel = {
-  provider: string;
-  id: string;
-  name?: string;
-  reasoning?: boolean;
-  contextWindow?: number;
-  maxTokens?: number;
-  thinkingLevelMap?: ThinkingLevelMap;
-};
-
+type PiModel = Candidate & ThinkingModel;
 type ModelSelectionContext = SelectionContext<PiModel>;
-
-interface OracleSelection {
-  modelRef: string;
-  provider: string;
-  modelId: string;
-  modelName?: string;
-  thinkingLevel: ThinkingLevel;
-  requestedThinkingLevel?: ThinkingLevel;
-  thinkingLevelClamped?: boolean;
-  autoSelected: boolean;
-  selectionReason: string;
-}
-
-interface OracleDetails extends OracleSelection {
-  includeBash: boolean;
-  usage: UsageStats;
-  stderr: string;
-  exitCode: number;
-  durationMs: number;
-  cwd: string;
-}
-
-interface OracleUiRun {
-  task: string;
-  includeBash: boolean;
-  startedAt: number;
-  selection?: OracleSelection;
-  preview?: string;
-}
-
-interface OraclePreferences {
-  model?: string;
-  thinkingLevel?: ThinkingLevel;
-}
 
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "xhigh";
 const ORACLE_STATUS_ID = "oracle";
@@ -169,12 +141,7 @@ function getOracleConfigPath(): string {
 async function readOraclePreferences(): Promise<OraclePreferences> {
   try {
     const raw = await fs.readFile(getOracleConfigPath(), "utf8");
-    const parsed = JSON.parse(raw) as {
-      model?: unknown;
-      defaultModel?: unknown;
-      thinkingLevel?: unknown;
-      defaultThinkingLevel?: unknown;
-    };
+    const parsed = JSON.parse(raw) as StoredDefaults;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("Expected a JSON object.");
     }
@@ -210,7 +177,11 @@ function formatOraclePreferences(preferences: OraclePreferences): string {
   return `Oracle defaults: model=${model}, thinkingLevel=${thinkingLevel}. Config: ${getOracleConfigPath()}`;
 }
 
-function notifyCommand(ctx: any, message: string, kind = "info"): void {
+function notifyCommand(
+  ctx: ExtensionContext,
+  message: string,
+  kind: NonNullable<Parameters<ExtensionContext["ui"]["notify"]>[1]> = "info",
+): void {
   if (ctx.hasUI && ctx.ui) ctx.ui.notify(message, kind);
   else if (kind === "error") console.error(message);
   else console.log(message);
@@ -313,10 +284,7 @@ function withFallbackReason(
 async function selectOracleModel(
   ctx: ModelSelectionContext,
   thinkingLevelOverride?: ThinkingLevel,
-): Promise<
-  | { ok: true; selection: OracleSelection; ordered: OracleSelection[] }
-  | { ok: false; error: string }
-> {
+): Promise<SelectionResult<OracleSelection>> {
   const available = await getAutoSelectableModels(ctx);
   if (available.length === 0) {
     return {
@@ -414,17 +382,12 @@ function updateOracleUi(ctx: ExtensionContext, activeRuns: Map<string, OracleUiR
 
 async function runOracle(
   selection: OracleSelection,
-  params: { task: string; includeBash?: boolean; cwd?: string },
+  params: Pick<Static<typeof OracleParams>, "task" | "includeBash" | "cwd">,
   signal: AbortSignal | undefined,
-  onUpdate:
-    | ((result: { content: Array<{ type: "text"; text: string }>; details: OracleDetails }) => void)
-    | undefined,
+  onUpdate: ((result: CliUpdate) => void) | undefined,
   defaultCwd: string,
   spawnImpl: typeof spawn = spawn,
-): Promise<
-  | { ok: true; output: string; details: OracleDetails }
-  | { ok: false; error: string; details: OracleDetails; modelUnavailable?: boolean }
-> {
+): Promise<CliOutcome> {
   const cwd = params.cwd ?? defaultCwd;
   const includeBash = params.includeBash ?? false;
   const tools = cliReadTools(includeBash);
@@ -523,10 +486,6 @@ async function runOracle(
     details,
   };
 }
-
-type OracleExtensionDeps = {
-  spawnImpl?: typeof spawn;
-};
 
 export const __test__ = {
   modelPreferences,
@@ -780,7 +739,7 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
     parameters: OracleParams,
 
     async execute(toolCallId, params, signal, onUpdate, ctx) {
-      const rawTask = (params as { task?: unknown }).task;
+      const rawTask = params.task;
       const task = typeof rawTask === "string" ? rawTask.trim() : "";
       if (!task) throw new Error("Invalid parameters: expected task to be a non-empty string.");
 
@@ -804,10 +763,7 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
         const attempts: OracleSelection[] = [];
         const seen = new Set<string>();
         const aggregateUsage = createEmptyUsage();
-        const finalizeResult = (result: {
-          content: Array<{ type: "text"; text: string }>;
-          details: OracleDetails;
-        }): AgentToolResult<OracleDetails> => ({
+        const finalizeResult = (result: CliUpdate): AgentToolResult<OracleDetails> => ({
           ...result,
           ...usageSnapshot(result.details, aggregateUsage),
         });
@@ -876,10 +832,7 @@ function createOracleExtension(pi: ExtensionAPI, deps: OracleExtensionDeps = {})
 
         pushAttempt(buildSessionFallbackSelection(ctx, configuredThinkingLevel));
 
-        const handleUpdate = (partial: {
-          content: Array<{ type: "text"; text: string }>;
-          details: OracleDetails;
-        }) => {
+        const handleUpdate = (partial: CliUpdate) => {
           uiRun.preview = partial.content[0]?.text ?? uiRun.preview;
           updateOracleUi(ctx, activeRuns);
           onUpdate?.(partial);
