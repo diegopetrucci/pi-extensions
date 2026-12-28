@@ -251,3 +251,15 @@ test("aborting a streamed preview replaces partial text in both modes", async (t
     }
   }
 });
+
+test("reused tool call IDs keep separate success and failure records", async () => {
+  const { finishToolCall } = await import("../shared/subagent-tool-calls/subagent-tool-calls.ts");
+  const details = { toolCalls: [{ id: "r", name: "read", startedAt: 1 }] };
+  finishToolCall(details, "r", false);
+  const first = { ...details.toolCalls[0] };
+  details.toolCalls.push({ id: "r", name: "ls", startedAt: 2 });
+  finishToolCall(details, "r", true);
+  assert.deepEqual(details.toolCalls[0], first);
+  assert.equal(details.toolCalls[1].isError, true);
+  assert.ok(details.toolCalls.every((c) => c.endedAt > 0));
+});

@@ -43,7 +43,7 @@ import { firstOutsideToolPath } from "./pi-tool-paths.ts";
 import { isFilesystemRoot, isInside } from "./is-inside.ts";
 import { readFinalAssistant, type AssistantLikeMessage } from "./subagent-answer.ts";
 import type { AssistantOutcome } from "./subagent-answer.ts";
-import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import { finishToolCall, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import type { RunDetails, TimedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -1621,14 +1621,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
                   emit();
                   break;
                 case "tool_execution_end": {
-                  // A fallback session can reuse a previous attempt's call IDs.
-                  for (let i = details.toolCalls.length - 1; i >= 0; i--) {
-                    const call = details.toolCalls[i];
-                    if (call.id !== event.toolCallId) continue;
-                    call.endedAt = Date.now();
-                    call.isError = event.isError;
-                    break;
-                  }
+                  finishToolCall(details, event.toolCallId, event.isError);
                   emit();
                   break;
                 }

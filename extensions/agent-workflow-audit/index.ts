@@ -22,7 +22,7 @@ import {
 import * as path from "node:path";
 import { checkInspectionPath, assertToolPathInsideCwd } from "./checkout-path-guard.ts";
 import { type AssistantOutcome, readFinalAssistant } from "./subagent-answer.ts";
-import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import { finishToolCall, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import type { RunDetails, TimedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -1395,11 +1395,7 @@ async function runAudit(
           emit();
           break;
         case "tool_execution_end": {
-          const call = details.toolCalls.find((item) => item.id === event.toolCallId);
-          if (call) {
-            call.endedAt = Date.now();
-            call.isError = event.isError;
-          }
+          finishToolCall(details, event.toolCallId, event.isError);
           emit();
           break;
         }

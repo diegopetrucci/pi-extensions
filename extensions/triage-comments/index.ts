@@ -20,7 +20,7 @@ import {
 import * as path from "node:path";
 import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import { finishToolCall, recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
 import type { CheckoutRunDetails, TrackedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { commandInterruption } from "./command-interruption.ts";
 import { pullRequestNumber, currentBranchName } from "./git-references.ts";
@@ -1778,10 +1778,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
             if (collectingUsage) addSessionEventUsage(usage, event);
           },
           tool: (name, args, id) => recordToolCall(details, { id, name, args }),
-          finished: (id, isError) => {
-            const call = details.toolCalls.find((item) => item.id === id);
-            if (call) call.isError = isError;
-          },
+          finished: (id, isError) => finishToolCall(details, id, isError),
         });
 
         if (!caller.aborted) {

@@ -68,3 +68,18 @@ export function formatRunSummary<T>(
     : "thinking unknown";
   return `\n\n---\nRun details: ${modelSummary}; ${thinkingSummary}; ${details.turns} turn(s); ${totalToolCalls(details)} tool call(s); duration ${duration}; cwd ${details.cwd}; ${toolSummary}.`;
 }
+
+/** IDs may be reused across turns and fallback sessions. */
+export function finishToolCall(
+  details: ToolHistory<TrackedToolCall>,
+  id: string,
+  isError: boolean,
+): void {
+  for (let i = details.toolCalls.length - 1; i >= 0; i--) {
+    const call = details.toolCalls[i];
+    if (call.id !== id || call.isError !== undefined) continue;
+    call.isError = isError;
+    if ("startedAt" in call) (call as TimedToolCall).endedAt = Date.now();
+    return;
+  }
+}
