@@ -23,7 +23,6 @@ const publishablePackages = [
   {
     label: "root collection",
     manifestPath: "package.json",
-    packageRoot: repoRoot,
   },
   ...getWorkspacePackageDefs(),
 ];
