@@ -632,10 +632,21 @@ function normalizePullRequestContext(raw: unknown, target: string): PullRequestC
   if (!record)
     throw new Error("Could not parse PR metadata from `gh pr view`: expected a JSON object.");
 
-  const number =
-    record.number == null ? parsePullRequestUrl(target)?.number : pullRequestNumber(record.number);
+  const requested = parsePullRequestUrl(target);
+  const expectedNumber = requested?.number ?? pullRequestNumber(target);
+  const number = record.number == null ? requested?.number : pullRequestNumber(record.number);
   const url = asTrimmedString(record.url);
-  const parsedUrl = (url ? parsePullRequestUrl(url) : undefined) ?? parsePullRequestUrl(target);
+  const parsedUrl = url ? parsePullRequestUrl(url) : requested;
+  if (
+    (expectedNumber !== undefined && number !== expectedNumber) ||
+    (requested &&
+      parsedUrl &&
+      (requested.host !== parsedUrl.host ||
+        requested.owner.toLowerCase() !== parsedUrl.owner.toLowerCase() ||
+        requested.repo.toLowerCase() !== parsedUrl.repo.toLowerCase()))
+  ) {
+    throw new Error("Returned PR metadata does not match the requested pull request.");
+  }
   if (number === undefined || (parsedUrl && parsedUrl.number !== number)) {
     throw new Error("Could not parse the PR number from `gh pr view` output.");
   }
