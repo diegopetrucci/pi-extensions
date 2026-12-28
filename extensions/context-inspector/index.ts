@@ -128,12 +128,9 @@ type MinimalContentBlock = {
   name?: string;
   id?: string;
   arguments?: Record<string, unknown>;
-  data?: string;
   mimeType?: string;
   source?: {
-    type?: string;
     mediaType?: string;
-    data?: string;
   };
 };
 
@@ -773,7 +770,6 @@ function contextEntryToMessage(entry: MinimalEntry): MinimalMessage | undefined 
       customType: entry.customType,
       content: entry.content,
       display: entry.display,
-      details: entry.details,
       timestamp: entry.timestamp ? new Date(entry.timestamp).getTime() : undefined,
     };
   }
