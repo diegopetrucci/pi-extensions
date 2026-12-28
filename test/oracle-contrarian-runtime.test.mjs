@@ -896,10 +896,6 @@ test("oracle and contrarian decode stdout correctly when multibyte UTF-8 is spli
 
   const payload = Buffer.from(JSON.stringify(makeMessageEnd(expected)) + "\n");
 
-  // Locate multibyte sequences in the serialised payload.
-  // \u00e9 = 0xC3 0xA9  (2 bytes)
-  // \u6771 = 0xE6 0x9D 0xB1  (3 bytes)
-  // \ud83d\udd2e = 0xF0 0x9F 0x94 0xAE  (4 bytes)
   const ePos = payload.indexOf(Buffer.from([0xc3, 0xa9]));
   const higashiPos = payload.indexOf(Buffer.from([0xe6, 0x9d, 0xb1]));
   const crystalBallPos = payload.indexOf(Buffer.from([0xf0, 0x9f, 0x94, 0xae]));
