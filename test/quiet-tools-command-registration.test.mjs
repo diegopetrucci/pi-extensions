@@ -4,6 +4,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { createExtensionHarness } from "./extension-test-helpers.mjs";
+import { quietToolCases } from "./support/quiet-tool-cases.ts";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -82,16 +83,6 @@ function simulateExpandedCall(harness, toolName, nextRenderers) {
     state: {},
   });
 }
-
-const quietToolCases = new Map([
-  ["bash", { command: "echo hello" }],
-  ["edit", { file_path: "README.md" }],
-  ["find", { pattern: "src/**/*.ts" }],
-  ["grep", { pattern: "TODO" }],
-  ["ls", { path: "." }],
-  ["read", { path: "README.md" }],
-  ["write", { path: "README.md", content: "" }],
-]);
 
 test("quiet-tools registers one resolver via registerToolRenderer (not registerTool)", () => {
   const harness = createExtensionHarness();
