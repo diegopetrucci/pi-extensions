@@ -9,7 +9,6 @@ const dcp = await import(pathToFileURL(modulePath).href);
 
 const {
   defaultConfig,
-  normalizeConfig,
   estimateTailTokens,
   estimateDecisionSavings,
   computeCacheCostModel,
