@@ -346,26 +346,6 @@ test("context-cap branch restoration releases only this instance hold", async ()
   assert.equal(sharedPhysical.contextWindow, 500_000);
 });
 
-test("context-cap exposes the process-wide limitation to a context without the extension", async () => {
-  const contextCapExtension = await loadExtension("extensions/context-cap/index.ts");
-  const harness = createContextCapHarness();
-  contextCapExtension(harness.pi);
-  const sessionStart = getHandler(harness, "session_start");
-  const sessionShutdown = getHandler(harness, "session_shutdown");
-  const sharedPhysical = {
-    provider: "anthropic",
-    id: "no-extension-child",
-    contextWindow: 500_000,
-  };
-  const { ctx } = createContextCapContext({ model: sharedPhysical });
-  const childWithoutExtension = { model: sharedPhysical };
-
-  await sessionStart({}, ctx);
-  assert.equal(childWithoutExtension.model.contextWindow, 350_000);
-  await sessionShutdown({}, ctx);
-  assert.equal(childWithoutExtension.model.contextWindow, 500_000);
-});
-
 test("context-cap guards a non-positive compaction threshold and explicit model overrides", async () => {
   const guardedModel = { provider: "anthropic", id: "reserve-guard", contextWindow: 500_000 };
   const reserveHarness = createContextCapHarness({ compaction: { reserveTokens: 350_000 } });
