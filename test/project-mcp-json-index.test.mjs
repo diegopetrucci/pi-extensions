@@ -302,7 +302,7 @@ test("savedTrust=true (ancestor path): loads .mcp.json", async (t) => {
   assert.equal(registered[0].name, "myserver");
 });
 
-test("savedTrust=false: skips .mcp.json without notification", async (t) => {
+test("savedTrust=false: does not read .mcp.json, register or notify", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
 
@@ -314,7 +314,10 @@ test("savedTrust=false: skips .mcp.json without notification", async (t) => {
   extension(pi);
 
   const { ctx, notifications } = makeCtx({ cwd: projectDir });
+  const wasRead = watchProjectConfig(t, projectDir);
   await fireSessionStart(handlers, ctx);
+
+  assert.equal(wasRead(), false);
 
   assert.equal(registered.length, 0, "should not register when saved trust is false");
   assert.equal(notifications.length, 0, "should not notify when explicitly untrusted");
@@ -342,7 +345,7 @@ test("defaultProjectTrust=always: loads .mcp.json when no resources, no saved tr
   assert.equal(registered[0].name, "myserver");
 });
 
-test("defaultProjectTrust=never: skips .mcp.json without notification", async (t) => {
+test("defaultProjectTrust=never: does not read .mcp.json, register or notify", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
 
@@ -353,7 +356,10 @@ test("defaultProjectTrust=never: skips .mcp.json without notification", async (t
   extension(pi);
 
   const { ctx, notifications } = makeCtx({ cwd: projectDir });
+  const wasRead = watchProjectConfig(t, projectDir);
   await fireSessionStart(handlers, ctx);
+
+  assert.equal(wasRead(), false);
 
   assert.equal(registered.length, 0, "should not register when defaultProjectTrust=never");
   assert.equal(notifications.length, 0, "should not notify when defaultProjectTrust=never");
@@ -419,42 +425,6 @@ test("no settings.json: defaults to ask behaviour (skips with UI notify)", async
     notifications.some((n) => n.message.includes("/trust")),
     "should emit /trust notification when no settings (defaulting to ask)",
   );
-});
-
-// ---------------------------------------------------------------------------
-// Tests: no read when skipped
-// ---------------------------------------------------------------------------
-
-test("savedTrust=false: does not attempt to read .mcp.json (no error on absent file)", async (t) => {
-  const { agentDir, projectDir } = setupTempDirs(t);
-  setAgentDirEnv(t, agentDir);
-
-  // No .mcp.json file — if we tried to read it and it were absent, no error should occur
-  writeTrustStore(agentDir, { [projectDir]: false });
-
-  const { pi, handlers, registered } = makePi();
-  extension(pi);
-
-  const { ctx, notifications } = makeCtx({ cwd: projectDir });
-  // Should not throw even without .mcp.json, since we skip before reading
-  await assert.doesNotReject(() => fireSessionStart(handlers, ctx));
-  assert.equal(registered.length, 0);
-  assert.equal(notifications.length, 0);
-});
-
-test("defaultProjectTrust=never: does not attempt to read .mcp.json", async (t) => {
-  const { agentDir, projectDir } = setupTempDirs(t);
-  setAgentDirEnv(t, agentDir);
-
-  // No .mcp.json — if we tried to read it, it would throw; no error expected
-  writeGlobalSettings(agentDir, "never");
-
-  const { pi, handlers, registered } = makePi();
-  extension(pi);
-
-  const { ctx } = makeCtx({ cwd: projectDir });
-  await assert.doesNotReject(() => fireSessionStart(handlers, ctx));
-  assert.equal(registered.length, 0);
 });
 
 // ---------------------------------------------------------------------------
