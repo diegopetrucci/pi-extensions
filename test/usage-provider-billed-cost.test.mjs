@@ -150,7 +150,7 @@ test("child totals derive missing amounts without adding optional subcategories 
   assert.equal(total.cost.totalFromProvider, undefined);
 });
 
-test("only assistant completions and compactions contribute SDK tool spend", async () => {
+test("assistant completions, compactions and warm requests contribute SDK tool spend", async () => {
   const { createEmptyUsage, addSessionEventUsage } =
     await import("../shared/child-usage/child-usage.ts");
   const total = createEmptyUsage(),
@@ -163,8 +163,8 @@ test("only assistant completions and compactions contribute SDK tool spend", asy
     { type: "compaction_end", result: { usage } },
   ])
     addSessionEventUsage(total, event);
-  assert.equal(total.cost.total, 2);
-  assert.equal(total.totalTokens, 6);
+  assert.equal(total.cost.total, 3);
+  assert.equal(total.totalTokens, 9);
 });
 
 test("CLI and audit preserve components, explicit zeros and billing provenance", async () => {

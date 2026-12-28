@@ -1,5 +1,5 @@
 import { filePathArgument, formatReadLineRange } from "./read-range.ts";
-import { addUsage, createEmptyUsage } from "./child-usage.ts";
+import { addUsage, createEmptyUsage, cacheWarmEntry } from "./child-usage.ts";
 import {
   gitCommandParsers,
   READ_ONLY_GIT_SUBCOMMANDS,
@@ -1122,14 +1122,9 @@ function createUsageRecorder(fallback?: Partial<Pick<UsageBucket, "provider" | "
         // compaction runs against the child's selected model, so the selected-model bucket is
         // an explicit fallback. Failed/cancelled compactions may emit no usage at all.
         add(fallback?.provider, fallback?.model, event.result.usage);
-      } else if (
-        event?.type === "entry_appended" &&
-        event.entry?.type === "usage" &&
-        event.entry.kind === "cache_warm"
-      ) {
-        // Pi 1.8.0 child-session cache warms carry their own model identity; these are
-        // separate entries from assistant messages/compactions, so there is no overlap.
-        add(event.entry.provider, event.entry.model, event.entry.usage);
+      } else {
+        const warm = cacheWarmEntry(event);
+        if (warm) add(warm.provider, warm.model, warm.usage);
       }
     },
     flush(pi: { appendUsage?: unknown }): void {

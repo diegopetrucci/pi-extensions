@@ -1299,3 +1299,13 @@ for (const role of ["oracle", "contrarian"])
       );
     assert.equal(result.details.durationMs, 6000);
   });
+
+test("cache refreshes contribute CLI spend without changing context or turn counts", async () => {
+  const result = await runAssistantTurns("oracle", [
+    messageEndEvent({ text: "done", usage: { input: 100 } }),
+    { type: "entry_appended", entry: { type: "usage", kind: "cache_warm", usage: { input: 20 } } },
+  ]);
+  assert.equal(result.details.usage.input, 120);
+  assert.equal(result.details.usage.turns, 1);
+  assert.equal(result.details.usage.contextTokens, 100);
+});

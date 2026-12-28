@@ -1,3 +1,4 @@
+import { cacheWarmEntry } from "./child-usage.ts";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { spawn } from "node:child_process";
@@ -138,6 +139,8 @@ export async function runPiChild({
         return;
       }
 
+      const warm = cacheWarmEntry(event);
+      if (warm?.usage) onUsage(warm.usage);
       if (event.type === "compaction_end") {
         onUsage(event.result?.usage as Usage | undefined);
       }
