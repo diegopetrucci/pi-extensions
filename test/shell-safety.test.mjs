@@ -51,27 +51,18 @@ function createPi({ execImpl } = {}) {
 
 function createToolEventRecorder(events) {
   return (pi) => {
-    for (const eventName of [
-      "tool_call",
-      "tool_result",
-      "tool_execution_start",
-      "tool_execution_update",
-      "tool_execution_end",
-    ]) {
+    for (const eventName of ["tool_call", "tool_result", "tool_execution_end"]) {
       pi.on(eventName, async (event) => {
         events.push({
           type: event.type,
           toolCallId: event.toolCallId,
           toolName: event.toolName,
           parentToolCallId: event.parentToolCallId,
-          input: event.input,
-          args: event.args,
           isError: event.isError,
           content: event.content?.map((block) =>
             block.type === "text" ? block.text : `[${block.type}]`,
           ),
           structuredContent: event.structuredContent,
-          resultStructuredContent: event.result?.structuredContent,
         });
       });
     }
