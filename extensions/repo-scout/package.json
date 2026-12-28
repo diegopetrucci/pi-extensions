@@ -16,6 +16,7 @@
     "directory": "extensions/repo-scout"
   },
   "files": [
+    "isolated-session.ts",
     "version.ts",
     "mcp-names.ts",
     "index.ts",

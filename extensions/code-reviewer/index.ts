@@ -1,3 +1,4 @@
+import { isolatedSession } from "./isolated-session.ts";
 import {
   inspectionGuard,
   MAX_RUN_MS,
@@ -13,8 +14,6 @@ import {
   type SystemPromptOptions,
   type SessionModel,
   disposeSubagentSession,
-  getModelRuntimeOption,
-  isolatedLoaderOptions,
   createSubagentRun,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
@@ -52,13 +51,7 @@ import {
 import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
 
 import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import {
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-  createAgentSession,
-  getAgentDir,
-} from "@earendil-works/pi-coding-agent";
+import { createAgentSession } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
@@ -536,10 +529,8 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
         signal?.throwIfAborted();
 
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
-        const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
-        const resourceLoader = new DefaultResourceLoader({
-          ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
+        const { resourceLoader, sessionOptions } = isolatedSession(ctx, cwd, projectTrusted, {
           extensionFactories: [
             createCodeReviewerRuntimeGuardExtension({
               cwd,
@@ -554,11 +545,6 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
               maxTurns: MAX_TURNS,
               maxRunSeconds: Math.round(MAX_RUN_MS / 1000),
             }),
-          appendSystemPromptOverride: () => [],
-          skillsOverride: () => ({ skills: [], diagnostics: [] }),
-          promptsOverride: () => ({ prompts: [], diagnostics: [] }),
-          themesOverride: () => ({ themes: [], diagnostics: [] }),
-          agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
         await guard.step(() => resourceLoader.reload());
@@ -589,11 +575,7 @@ export default function codeReviewerExtension(pi: ExtensionAPI) {
             const created = await guard.step(
               () =>
                 createAgentSession({
-                  cwd,
-                  ...getModelRuntimeOption(ctx),
-                  resourceLoader,
-                  settingsManager: isolatedSettingsManager,
-                  sessionManager: SessionManager.inMemory(cwd),
+                  ...sessionOptions(),
                   model: candidate,
                   thinkingLevel: thinking.effective,
                   tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],

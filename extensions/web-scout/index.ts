@@ -1,3 +1,4 @@
+import { isolatedSession } from "./isolated-session.ts";
 import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { isNonArrayRecord as isRecord } from "./object-guards.ts";
 import {
@@ -9,8 +10,6 @@ import {
   type SessionModel,
   createTurnGuard,
   disposeSubagentSession,
-  getModelRuntimeOption,
-  isolatedLoaderOptions,
   createSubagentRun,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
@@ -40,14 +39,7 @@ import type {
   ExtensionFactory,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import {
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-  createAgentSession,
-  defineTool,
-  getAgentDir,
-} from "@earendil-works/pi-coding-agent";
+import { createAgentSession, defineTool } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 
 import type { Usage } from "@earendil-works/pi-ai";
@@ -597,10 +589,8 @@ export default function webScoutExtension(pi: ExtensionAPI) {
           );
 
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
-        const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
-        const resourceLoader = new DefaultResourceLoader({
-          ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
+        const { resourceLoader, sessionOptions } = isolatedSession(ctx, cwd, projectTrusted, {
           extensionFactories: [
             createWebScoutRuntimeGuardExtension({
               cwd,
@@ -615,11 +605,6 @@ export default function webScoutExtension(pi: ExtensionAPI) {
               maxTurns: MAX_TURNS,
               maxRunSeconds: Math.round(MAX_RUN_MS / 1000),
             }),
-          appendSystemPromptOverride: () => [],
-          skillsOverride: () => ({ skills: [], diagnostics: [] }),
-          promptsOverride: () => ({ prompts: [], diagnostics: [] }),
-          themesOverride: () => ({ themes: [], diagnostics: [] }),
-          agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
         await guard.step(() => resourceLoader.reload());
@@ -631,11 +616,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         const created = await guard.step(
           () =>
             createAgentSession({
-              cwd,
-              ...getModelRuntimeOption(ctx),
-              resourceLoader,
-              settingsManager: isolatedSettingsManager,
-              sessionManager: SessionManager.inMemory(cwd),
+              ...sessionOptions(),
               model,
               thinkingLevel: thinking.effective,
               customTools: createWebScoutCustomTools(),

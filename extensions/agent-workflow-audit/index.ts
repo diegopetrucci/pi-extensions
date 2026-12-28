@@ -1,3 +1,4 @@
+import { isolatedSession } from "./isolated-session.ts";
 import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { addUsage, createEmptyUsage, cacheWarmEntry } from "./child-usage.ts";
 import {
@@ -14,8 +15,6 @@ import {
   type SystemPromptOptions,
   createTurnGuard,
   disposeSubagentSession,
-  getModelRuntimeOption,
-  isolatedLoaderOptions,
   createSubagentRun,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
@@ -39,14 +38,7 @@ import type {
   ExtensionCommandContext,
   ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
-import {
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-  createAgentSession,
-  getAgentDir,
-  getMarkdownTheme,
-} from "@earendil-works/pi-coding-agent";
+import { createAgentSession, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import * as piTui from "@earendil-works/pi-tui";
 import { Container, Markdown, matchesKey, Spacer, Text } from "@earendil-works/pi-tui";
 
@@ -1283,15 +1275,8 @@ async function runAudit(
     emit();
     checkCancelled();
     const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
-    // "streaming" restricts cache warming to the active run, so cache_warm usage
-    // cannot arrive after the recorder unsubscribes. Older Pi ignores the key.
-    const isolatedSettingsManager = SettingsManager.inMemory(
-      { cacheWarming: "streaming" },
-      { projectTrusted },
-    );
     const turns = createSubagentTurnBudget(MAX_TURNS);
-    const resourceLoader = new DefaultResourceLoader({
-      ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
+    const { resourceLoader, sessionOptions } = isolatedSession(ctx, cwd, projectTrusted, {
       extensionFactories: [
         createAuditRuntimeGuardExtension({
           cwd,
@@ -1308,11 +1293,6 @@ async function runAudit(
           maxRunSeconds: Math.round(MAX_RUN_MS / 1000),
           planOnly: options.planOnly,
         }),
-      appendSystemPromptOverride: () => [],
-      skillsOverride: () => ({ skills: [], diagnostics: [] }),
-      promptsOverride: () => ({ prompts: [], diagnostics: [] }),
-      themesOverride: () => ({ themes: [], diagnostics: [] }),
-      agentsFilesOverride: () => ({ agentsFiles: [] }),
     });
 
     await guard.step(() => resourceLoader.reload());
@@ -1322,11 +1302,7 @@ async function runAudit(
     const created = await guard.step(
       () =>
         runtimeOverrides.createAgentSession({
-          cwd,
-          ...getModelRuntimeOption(ctx),
-          resourceLoader,
-          settingsManager: isolatedSettingsManager,
-          sessionManager: SessionManager.inMemory(cwd),
+          ...sessionOptions(),
           model,
           thinkingLevel: pi.getThinkingLevel(),
           tools,

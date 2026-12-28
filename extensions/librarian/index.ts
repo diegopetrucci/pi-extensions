@@ -1,3 +1,4 @@
+import { isolatedSession } from "./isolated-session.ts";
 import { filePathArgument, formatReadLineRange } from "./read-range.ts";
 import { isModelAvailabilityError } from "./model-errors.ts";
 import { formatExpandHint } from "./expand-hint.ts";
@@ -8,8 +9,6 @@ import {
   type SessionModel,
   createTurnGuard,
   disposeSubagentSession,
-  getModelRuntimeOption,
-  isolatedLoaderOptions,
   createSubagentRun,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
@@ -61,14 +60,7 @@ import type {
   ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
-import {
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-  createAgentSession,
-  getAgentDir,
-  getMarkdownTheme,
-} from "@earendil-works/pi-coding-agent";
+import { createAgentSession, getAgentDir, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
@@ -1551,10 +1543,8 @@ export default function librarianExtension(pi: ExtensionAPI) {
         // workspace is a temp clone dir — always a different dir from ctx.cwd,
         // so projectTrusted is always false here (project .pi/mcp.json is never loaded).
         const projectTrusted = resolveSubagentProjectTrusted(ctx, workspace);
-        const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
-        const resourceLoader = new DefaultResourceLoader({
-          ...isolatedLoaderOptions(workspace, getAgentDir(), isolatedSettingsManager),
+        const { resourceLoader, sessionOptions } = isolatedSession(ctx, workspace, projectTrusted, {
           extensionFactories: [
             createLibrarianRuntimeGuardExtension({
               turnsUsed: turns.used,
@@ -1566,8 +1556,6 @@ export default function librarianExtension(pi: ExtensionAPI) {
             ...createMcpSubagentFactories(),
           ],
           systemPromptOverride: () => systemPrompt,
-          skillsOverride: () => ({ skills: [], diagnostics: [] }),
-          agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
         await guard.step(() => resourceLoader.reload());
@@ -1581,11 +1569,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
           const created = await guard.step(
             () =>
               createAgentSession({
-                cwd: workspace,
-                ...getModelRuntimeOption(ctx),
-                resourceLoader,
-                settingsManager: isolatedSettingsManager,
-                sessionManager: SessionManager.inMemory(workspace),
+                ...sessionOptions(),
                 model: candidate.model,
                 thinkingLevel: candidate.details.thinkingLevel,
                 tools: ["read", "bash", ...SUBAGENT_MCP_TOOLS],

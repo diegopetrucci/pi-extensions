@@ -17,6 +17,7 @@
     "directory": "extensions/librarian"
   },
   "files": [
+    "isolated-session.ts",
     "version.ts",
     "mcp-names.ts",
     "*.ts",

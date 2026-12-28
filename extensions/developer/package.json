@@ -16,6 +16,7 @@
     "directory": "extensions/developer"
   },
   "files": [
+    "isolated-session.ts",
     "version.ts",
     "mcp-names.ts",
     "index.ts",

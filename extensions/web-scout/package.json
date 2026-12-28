@@ -17,6 +17,7 @@
     "directory": "extensions/web-scout"
   },
   "files": [
+    "isolated-session.ts",
     "version.ts",
     "mcp-names.ts",
     "index.ts",

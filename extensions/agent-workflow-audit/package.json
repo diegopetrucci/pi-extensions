@@ -17,6 +17,7 @@
     "directory": "extensions/agent-workflow-audit"
   },
   "files": [
+    "isolated-session.ts",
     "version.ts",
     "mcp-names.ts",
     "index.ts",

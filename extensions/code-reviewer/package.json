@@ -16,6 +16,7 @@
     "directory": "extensions/code-reviewer"
   },
   "files": [
+    "isolated-session.ts",
     "version.ts",
     "mcp-names.ts",
     "model-errors.ts",

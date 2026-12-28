@@ -1,3 +1,4 @@
+import { isolatedSession } from "./isolated-session.ts";
 import {
   inspectionGuard,
   MAX_RUN_MS,
@@ -12,8 +13,6 @@ import {
   classifyRunFailure,
   type SystemPromptOptions,
   disposeSubagentSession,
-  getModelRuntimeOption,
-  isolatedLoaderOptions,
   createSubagentRun,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
@@ -41,14 +40,7 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
-import {
-  DefaultResourceLoader,
-  SessionManager,
-  SettingsManager,
-  createAgentSession,
-  getAgentDir,
-  getMarkdownTheme,
-} from "@earendil-works/pi-coding-agent";
+import { createAgentSession, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 
@@ -1738,20 +1730,13 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
 
         // Keep the guarded subagent from inheriting user/project shell prefix or shell path settings.
         const projectTrusted = resolveSubagentProjectTrusted(ctx, cwd);
-        const isolatedSettingsManager = SettingsManager.inMemory({}, { projectTrusted });
         const turns = createSubagentTurnBudget(MAX_TURNS);
-        const resourceLoader = new DefaultResourceLoader({
-          ...isolatedLoaderOptions(cwd, getAgentDir(), isolatedSettingsManager),
+        const { resourceLoader, sessionOptions } = isolatedSession(ctx, cwd, projectTrusted, {
           extensionFactories: [
             createTriageRuntimeGuardExtension({ cwd, turnsUsed: turns.used, maxTurns: MAX_TURNS }),
             ...createMcpSubagentFactories(),
           ],
           systemPromptOverride: () => systemPrompt,
-          appendSystemPromptOverride: () => [],
-          skillsOverride: () => ({ skills: [], diagnostics: [] }),
-          promptsOverride: () => ({ prompts: [], diagnostics: [] }),
-          themesOverride: () => ({ themes: [], diagnostics: [] }),
-          agentsFilesOverride: () => ({ agentsFiles: [] }),
         });
 
         await guard.step(() => resourceLoader.reload());
@@ -1760,11 +1745,7 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
         const created = await guard.step(
           () =>
             createAgentSession({
-              cwd,
-              ...getModelRuntimeOption(ctx),
-              resourceLoader,
-              settingsManager: isolatedSettingsManager,
-              sessionManager: SessionManager.inMemory(cwd),
+              ...sessionOptions(),
               model: ctx.model,
               thinkingLevel: pi.getThinkingLevel(),
               tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],

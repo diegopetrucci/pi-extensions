@@ -21,6 +21,22 @@ const SDK_ROLES = [
 
 // Keep this allowlist explicit: only these package-local copies are generated.
 export const SYNC_PAIRS = Object.freeze([
+  ...[
+    "agent-workflow-audit",
+    "code-reviewer",
+    "developer",
+    "diff-summarizer",
+    "librarian",
+    "repo-scout",
+    "test-runner",
+    "triage-comments",
+    "web-scout",
+  ].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-runtime/isolated-session.ts",
+      destination: `extensions/${role}/isolated-session.ts`,
+    }),
+  ),
   ...["oracle", "contrarian"].map((role) =>
     Object.freeze({
       source: "shared/subagent-cli/cli-role.ts",

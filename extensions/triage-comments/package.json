@@ -17,6 +17,7 @@
     "directory": "extensions/triage-comments"
   },
   "files": [
+    "isolated-session.ts",
     "version.ts",
     "mcp-names.ts",
     "expand-hint.ts",
