@@ -14,7 +14,7 @@ import {
 } from "./changelog.mjs";
 import { evidenceMarker, readEvidenceMarker, packageEvidence } from "./release-evidence.mjs";
 import { PUBLIC_REGISTRY, REGISTRY_READ_TIMEOUT_MS } from "./release-targets.mjs";
-import { packArgs, singlePackResult } from "./release-pack.mjs";
+import { packArgs, packResults, singlePackResult } from "./release-pack.mjs";
 import { gzipPayloadEqual } from "./gzip-payload.mjs";
 import {
   assertStablePackageVersion,
@@ -28,6 +28,14 @@ import {
 
 const execFileAsync = promisify(execFile);
 export { PUBLIC_REGISTRY };
+
+const DRY_PACK_ARGS = [
+  "pack",
+  "--dry-run",
+  "--json",
+  "--ignore-scripts",
+  `--registry=${PUBLIC_REGISTRY}`,
+];
 
 async function defaultRun(file, args, options = {}) {
   try {
@@ -88,7 +96,10 @@ async function readJson(filePath) {
 }
 
 function parsePack(stdout, label) {
-  const pack = singlePackResult(stdout, label);
+  return packSummary(singlePackResult(stdout, label));
+}
+
+function packSummary(pack) {
   return {
     filename: typeof pack.filename === "string" ? pack.filename : null,
     shasum: pack.shasum,
@@ -141,20 +152,39 @@ async function canonicalPackEqual(pkg, run) {
   }
 }
 
-async function inspectPackage(pkg, run) {
-  const args = ["pack", "--dry-run", "--json", "--ignore-scripts", `--registry=${PUBLIC_REGISTRY}`];
-  const localResult = await checked(
+async function packLocalWorkspaces(root, expected, run) {
+  const result = await checked(
     run,
     "npm",
-    args,
-    { cwd: pkg.root },
-    `local pack for ${pkg.name}`,
+    [...DRY_PACK_ARGS, "--offline", "--workspaces", "--include-workspace-root"],
+    { cwd: root },
+    "local workspace pack",
   );
-  const local = parsePack(localResult.stdout, pkg.name);
-  const baselineResult = await run("npm", [...args, `${pkg.name}@${pkg.manifest.version}`], {
-    cwd: pkg.root,
-    timeout: REGISTRY_READ_TIMEOUT_MS,
-  });
+  const packs = new Map();
+  for (const pack of packResults(result.stdout, "local workspaces")) {
+    if (!expected.has(pack.name)) throw new Error(`Unexpected local pack result for ${pack.name}`);
+    if (packs.has(pack.name)) throw new Error(`Duplicate local pack result for ${pack.name}`);
+    if (pack.version !== expected.get(pack.name))
+      throw new Error(
+        `Local pack version mismatch for ${pack.name}: expected ${expected.get(pack.name)}, got ${pack.version}`,
+      );
+    packs.set(pack.name, packSummary(pack));
+  }
+  for (const name of expected.keys()) {
+    if (!packs.has(name)) throw new Error(`Missing local pack result for ${name}`);
+  }
+  return packs;
+}
+
+async function inspectPackage(pkg, local, run) {
+  const baselineResult = await run(
+    "npm",
+    [...DRY_PACK_ARGS, `${pkg.name}@${pkg.manifest.version}`],
+    {
+      cwd: pkg.root,
+      timeout: REGISTRY_READ_TIMEOUT_MS,
+    },
+  );
   if (!baselineResult.killed && !baselineResult.signal && isExactNotFound(baselineResult))
     return {
       ...pkg,
@@ -321,12 +351,14 @@ export async function prepareRelease({
   if (input.releaseVersion !== undefined && !isReleaseVersion(input.releaseVersion))
     throw new Error("Input releaseVersion must be an exact version string");
   const allPackages = await discoverPackages(root);
-  const known = new Set(allPackages.map((pkg) => pkg.name));
+  const localVersions = new Map(allPackages.map((pkg) => [pkg.name, pkg.manifest.version]));
+  if (localVersions.size !== allPackages.length) throw new Error("Duplicate local package names");
   for (const name of Object.keys(input.versions))
-    if (!known.has(name)) throw new Error(`Unknown package in versions: ${name}`);
+    if (!localVersions.has(name)) throw new Error(`Unknown package in versions: ${name}`);
+  const localPacks = await packLocalWorkspaces(root, localVersions, run);
   const inspected = [];
   await inspectInParallel(allPackages, async (pkg, index) => {
-    inspected[index] = await inspectPackage(pkg, run);
+    inspected[index] = await inspectPackage(pkg, localPacks.get(pkg.name), run);
   });
   const changed = inspected.filter((pkg) => pkg.changed);
   const unselectedMarkers = Object.keys(input.fleetMarkers ?? {}).filter(
