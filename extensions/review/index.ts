@@ -363,6 +363,16 @@ type ReviewTarget =
   | { type: "pullRequest"; prNumber: number; baseBranch: string; title: string }
   | { type: "folder"; paths: string[] };
 
+type RecentCommit = Required<Pick<Extract<ReviewTarget, { type: "commit" }>, "sha" | "title">>;
+type PullRequestInfo = Pick<
+  Extract<ReviewTarget, { type: "pullRequest" }>,
+  "baseBranch" | "title"
+> & { headBranch: string };
+type ReviewOptions = {
+  includeLocalChanges?: boolean;
+  extraInstruction?: string;
+};
+
 // Prompts (adapted from Codex)
 const UNCOMMITTED_PROMPT =
   "Review the current code changes (staged, unstaged, and untracked files) and provide prioritized findings.";
@@ -575,7 +585,7 @@ async function getLocalBranches(pi: ExtensionAPI): Promise<string[]> {
 async function getRecentCommits(
   pi: ExtensionAPI,
   limit: number = 10,
-): Promise<Array<{ sha: string; title: string }> | GitReadFailure> {
+): Promise<RecentCommit[] | GitReadFailure> {
   const result = await pi.exec("git", ["log", `--oneline`, `-n`, `${limit}`], {
     timeout: GIT_GH_COMMAND_TIMEOUT_MS,
   });
@@ -635,7 +645,7 @@ function parsePrReference(ref: string): { prNumber: number; repoUrl?: string } |
 async function getPrInfo(
   pi: ExtensionAPI,
   prRef: string,
-): Promise<{ baseBranch: string; title: string; headBranch: string } | null | CommandInterruption> {
+): Promise<PullRequestInfo | null | CommandInterruption> {
   const result = await pi.exec(
     "gh",
     ["pr", "view", prRef, "--json", "baseRefName,title,headRefName"],
@@ -768,7 +778,7 @@ async function getDefaultBranch(pi: ExtensionAPI): Promise<string> {
 async function buildReviewPrompt(
   pi: ExtensionAPI,
   target: ReviewTarget,
-  options?: { includeLocalChanges?: boolean },
+  options?: Pick<ReviewOptions, "includeLocalChanges">,
 ): Promise<string> {
   const includeLocalChanges = options?.includeLocalChanges === true;
 
@@ -810,10 +820,9 @@ async function buildReviewPrompt(
   }
 }
 
-type ComposeReviewPromptOptions = {
+type ComposeReviewPromptOptions = Pick<ReviewOptions, "extraInstruction"> & {
   snapshot?: boolean;
   customInstructions?: string;
-  extraInstruction?: string;
   projectGuidelines?: string | null;
 };
 
@@ -975,9 +984,8 @@ function parseReviewPaths(value: string): string[] {
     .filter((item) => item.length > 0);
 }
 
-type ParsedReviewArgs = {
+type ParsedReviewArgs = Pick<ReviewOptions, "extraInstruction"> & {
   target: ReviewTarget | { type: "pr"; ref: string } | null;
-  extraInstruction?: string;
   error?: string;
 };
 
@@ -1175,7 +1183,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
 
   async function getSmartDefault(
     ctx: ExtensionContext,
-  ): Promise<"uncommitted" | "baseBranch" | "commit"> {
+  ): Promise<Extract<ReviewTarget["type"], "uncommitted" | "baseBranch" | "commit">> {
     const status = await readGitStatus(pi);
     if ("error" in status) {
       ctx.ui.notify(
@@ -1541,9 +1549,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
     ctx: ExtensionCommandContext,
     target: ReviewTarget,
     useFreshSession: boolean,
-    options?: {
-      includeLocalChanges?: boolean;
-      extraInstruction?: string;
+    options?: ReviewOptions & {
       onBeforeSend?: () => void;
     },
   ): Promise<boolean> {
@@ -1867,7 +1873,7 @@ Instructions:
 9. End with: fixed items, deferred/skipped items (with reasons), and verification results.`;
 
   type EndReviewAction = "returnOnly" | "returnAndFix" | "returnAndSummarize";
-  type EndReviewActionResult = "ok" | "cancelled" | "late-success" | "error";
+  type EndReviewActionResult = "ok" | Exclude<SummaryNavigationResult["status"], "success">;
   type EndReviewActionOptions = {
     showSummaryLoader?: boolean;
     notifySuccess?: boolean;

@@ -1,12 +1,11 @@
 import { isNonArrayRecord } from "./object-guards.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Model, Api } from "@earendil-works/pi-ai";
 import { isVirtualModel, isKnownContextWindow } from "./model-window.ts";
 
 const DEFAULT_MAX_CONTEXT_WINDOW = 350_000;
 const DEFAULT_RESERVE_TOKENS = 16_384;
 const PROCESS_STATE_KEY = Symbol.for("pi-extensions.context-cap.model-holds.v1");
-type AnyModel = Model<Api> | Model<any>;
+type AnyModel = NonNullable<ExtensionContext["model"]>;
 
 type ModelWindow = number | undefined;
 type HolderToken = object;
@@ -58,7 +57,7 @@ function isNonNegativeSafeInteger(value: unknown): value is number {
 }
 
 function readCapGuard(pi: ExtensionAPI, model: AnyModel): CapGuard {
-  const getSettings = (pi as ExtensionAPI & { getSettings?: () => unknown }).getSettings;
+  const getSettings = pi.getSettings;
   // Pi before getSettings existed has no way to expose the effective
   // compaction settings. Preserve the older-host cap behavior there.
   if (typeof getSettings !== "function") return { allowed: true };

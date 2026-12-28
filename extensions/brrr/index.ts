@@ -1,4 +1,4 @@
-import { shouldNotify } from "./notification-eligibility.ts";
+import { shouldNotify, type NotificationEligibility } from "./notification-eligibility.ts";
 /**
  * Pi brrr Extension
  *
@@ -16,18 +16,12 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { promisify } from "node:util";
-import {
-  type ExtensionAPI,
-  type ExtensionCommandContext,
-  type SessionEntry,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 
 const execFileAsync = promisify(execFile);
 
-interface BrrrConfig {
-  enabled: boolean;
-  onlyWhenInteractive: boolean;
+interface BrrrConfig extends NotificationEligibility {
   webhook: string;
   idleSeconds: number | null;
   title: string;
@@ -166,16 +160,14 @@ function lastAssistantMessage(messages: readonly unknown[]): string | undefined 
   return extractTextContent(last?.content).trim() || undefined;
 }
 
-type SessionMessageSource = {
-  buildContextEntries(): SessionEntry[];
-};
+type SessionMessageSource = Pick<ExtensionCommandContext["sessionManager"], "buildContextEntries">;
 
 function sessionMessages(sessionManager: SessionMessageSource | undefined): readonly unknown[] {
   if (!sessionManager) return [];
 
   return sessionManager
     .buildContextEntries()
-    .flatMap((entry: SessionEntry) => (entry.type === "message" ? [entry.message] : []));
+    .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
 }
 
 function truncateMessage(value: string): string {
@@ -226,7 +218,7 @@ async function sendBrrr(
 function notify(
   ctx: ExtensionCommandContext,
   message: string,
-  type: "info" | "warning" | "error" = "info",
+  type: NonNullable<Parameters<ExtensionCommandContext["ui"]["notify"]>[1]> = "info",
 ): void {
   if (ctx.hasUI) ctx.ui.notify(message, type);
 }

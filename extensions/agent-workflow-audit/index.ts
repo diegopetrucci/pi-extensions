@@ -150,7 +150,7 @@ function parseArgs(args: string): ParsedArgs {
 function notifyCommand(
   ctx: ExtensionCommandContext,
   message: string,
-  type: "info" | "warning" | "error" = "info",
+  type: NonNullable<Parameters<ExtensionCommandContext["ui"]["notify"]>[1]> = "info",
 ): void {
   if (ctx.hasUI) {
     ctx.ui.notify(message, type);

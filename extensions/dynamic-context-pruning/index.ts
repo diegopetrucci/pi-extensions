@@ -2,11 +2,17 @@ import { isObjectLike } from "./object-guards.ts";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { IMAGE_TOKEN_ESTIMATE, estimateTokensForText } from "./token-estimate.ts";
-import { normalizeSessionProjection as validateProjection } from "./session-projection.ts";
+import {
+  normalizeSessionProjection as validateProjection,
+  type ProjectedEntry,
+  type SessionProjection,
+} from "./session-projection.ts";
 import { lastReadLine } from "./read-range.ts";
 
 import {
   getAgentDir,
+  type ContextUsage,
+  type SessionEntryBase,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
@@ -37,36 +43,36 @@ export type MinimalAssistantContentBlock =
   | { type: "thinking"; thinking: string; [key: string]: unknown }
   | MinimalToolCallContent;
 
-export interface MinimalUserMessage {
-  role: "user";
-  content: string | (MinimalTextContent | MinimalImageContent)[];
+type ResultBlock = MinimalTextContent | MinimalImageContent;
+
+interface MinimalMessageBase {
   timestamp?: number;
   [key: string]: unknown;
 }
 
-export interface MinimalAssistantMessage {
+export interface MinimalUserMessage extends MinimalMessageBase {
+  role: "user";
+  content: string | ResultBlock[];
+}
+
+export interface MinimalAssistantMessage extends MinimalMessageBase {
   role: "assistant";
   content: MinimalAssistantContentBlock[];
-  timestamp?: number;
-  [key: string]: unknown;
 }
 
-export interface MinimalToolResultMessage {
+export interface MinimalToolResultMessage extends MinimalMessageBase {
   role: "toolResult";
   toolCallId: string;
   toolName: string;
-  content: (MinimalTextContent | MinimalImageContent)[];
+  content: ResultBlock[];
   /** Bounded nested-call metadata; child calls have no transcript results to prune. */
   nestedCalls?: unknown;
   isError: boolean;
-  timestamp?: number;
-  [key: string]: unknown;
 }
 
-export interface MinimalOtherMessage {
-  role: Exclude<string, "user" | "assistant" | "toolResult">;
-  timestamp?: number;
-  [key: string]: unknown;
+export interface MinimalOtherMessage extends MinimalMessageBase {
+  // Unknown roles can overlap the known ones, so consumers still check message shapes.
+  role: string;
 }
 
 export type MinimalMessage =
@@ -75,30 +81,22 @@ export type MinimalMessage =
   | MinimalToolResultMessage
   | MinimalOtherMessage;
 
-export interface MinimalSessionEntry {
-  type: string;
-  id: string;
-  parentId: string | null;
-  timestamp: string;
+export interface MinimalSessionEntry extends SessionEntryBase {
   message?: MinimalMessage;
   customType?: string;
   data?: unknown;
   [key: string]: unknown;
 }
 
-export interface MinimalProjectedSessionEntry {
-  sourceEntry: MinimalSessionEntry;
-  messages: MinimalMessage[];
-}
+export type MinimalProjectedSessionEntry = ProjectedEntry<MinimalSessionEntry, MinimalMessage>;
 
-export interface MinimalSessionProjection {
-  entries: MinimalProjectedSessionEntry[];
-  messages?: MinimalMessage[];
-}
+type FullProjection = SessionProjection<MinimalSessionEntry, MinimalMessage>;
+export type MinimalSessionProjection = Pick<FullProjection, "entries"> &
+  Partial<Pick<FullProjection, "messages">>;
 
 const isRecord = isObjectLike;
 
-function isResultBlock(value: unknown): value is MinimalTextContent | MinimalImageContent {
+function isResultBlock(value: unknown): value is ResultBlock {
   if (!isRecord(value)) return false;
   return (
     (value.type === "text" && typeof value.text === "string") ||
@@ -216,13 +214,14 @@ const DEFAULT_MIN_CHARS_SAVED = 200;
 const DEFAULT_ERROR_PURGE_MIN_TURNS_OLD = 4;
 
 const STRATEGY_DEFINITIONS = {
-  dedupe: { id: "dedupe", defaults: { enabled: true } },
+  dedupe: { id: "dedupe" as const, defaults: { enabled: true } },
   errorPurge: {
-    id: "error-purge",
+    id: "error-purge" as const,
     defaults: { enabled: true, minTurnsOld: DEFAULT_ERROR_PURGE_MIN_TURNS_OLD },
   },
-  supersededFileOps: { id: "superseded-file-ops", defaults: { enabled: true } },
-} as const;
+  /** Replace stale read/write/edit outputs with placeholders. */
+  supersededFileOps: { id: "superseded-file-ops" as const, defaults: { enabled: true } },
+};
 export type StrategyKey = keyof typeof STRATEGY_DEFINITIONS;
 const strategyKeys = Object.keys(STRATEGY_DEFINITIONS) as StrategyKey[];
 const STRATEGY_ALIASES = new Map<string, StrategyKey>();
@@ -249,16 +248,9 @@ export interface PruneThresholds {
 }
 
 /** Per-strategy toggles/config. Each strategy can be disabled independently. */
-export interface StrategiesConfig {
-  dedupe: { enabled: boolean };
-  errorPurge: {
-    enabled: boolean;
-    /** A tool call's input is only eligible for purging once it is older than this many turns. */
-    minTurnsOld: number;
-  };
-  /** Superseded file-ops strategy: stale read/write/edit outputs replaced by a placeholder. */
-  supersededFileOps: { enabled: boolean };
-}
+export type StrategiesConfig = {
+  [Key in StrategyKey]: (typeof STRATEGY_DEFINITIONS)[Key]["defaults"];
+};
 
 export type GateMode = "on" | "off" | "always-apply";
 
@@ -286,7 +278,7 @@ export interface PruneGateConfig {
    */
   breakEvenThreshold: number;
   /** Per-state overrides. normalizeConfig defaults to idle 22 and mid_loop 1. */
-  breakEvenThresholdByState: { idle: number; mid_loop: number };
+  breakEvenThresholdByState: Record<AgentState, number>;
 }
 
 export interface DynamicContextPruningConfig {
@@ -465,7 +457,7 @@ async function writeConfig(config: DynamicContextPruningConfig): Promise<void> {
 export { estimateTokensForText };
 
 export function estimateTokensForContent(
-  content: string | (MinimalTextContent | MinimalImageContent)[],
+  content: MinimalUserMessage["content"],
   estimateTokens: TokenEstimator = estimateTokensForText,
 ): number {
   if (typeof content === "string") return estimateTokens(content);
@@ -760,13 +752,12 @@ export interface ProposedPrune {
 }
 
 /** What actually gets persisted once the pipeline applies a proposal. */
-export interface PruneDecisionRecord {
+export interface PruneDecisionRecord extends Pick<
+  ProposedPrune,
+  "strategyId" | "kind" | "reason" | "placeholder"
+> {
   idempotencyKey: string;
-  strategyId: string;
   correlation: { type: "toolCallId"; toolCallId: string };
-  kind: PruneTargetKind;
-  reason: string;
-  placeholder?: string;
   createdAt: string;
   source: PruneDecisionSource;
 }
@@ -853,10 +844,7 @@ export function parseDecisionRecord(data: unknown): PruneDecisionRecord | undefi
  * idempotently no matter how many times they replay, without needing to
  * mutate or delete anything.
  */
-export interface RestoreRecord {
-  idempotencyKey: string;
-  createdAt: string;
-}
+export type RestoreRecord = Pick<PruneDecisionRecord, "idempotencyKey" | "createdAt">;
 
 export function buildRestoreRecord(
   idempotencyKey: string,
@@ -969,7 +957,7 @@ function buildPlaceholderText(reason: string, charsRemoved: number): string {
   return `[pruned by ${EXTENSION_ID}: ${reason} (${charsRemoved} chars removed)]`;
 }
 
-function contentTextLength(content: (MinimalTextContent | MinimalImageContent)[]): number {
+function contentTextLength(content: MinimalToolResultMessage["content"]): number {
   return content.reduce((sum, block) => (block.type === "text" ? sum + block.text.length : sum), 0);
 }
 
@@ -1115,19 +1103,20 @@ export interface DecisionSavingsEstimate {
   tokensRemoved: number;
 }
 
-type DecisionApplyPreview =
-  | {
-      kind: "tool_result_content";
-      position: number;
-      before: (MinimalTextContent | MinimalImageContent)[];
-      after: (MinimalTextContent | MinimalImageContent)[];
-    }
-  | {
-      kind: "tool_call_input";
-      position: number;
-      beforeArgs: Record<string, unknown>;
-      afterArgs: Record<string, unknown>;
-    };
+type PreviewChanges = {
+  tool_result_content: {
+    before: MinimalToolResultMessage["content"];
+    after: MinimalToolResultMessage["content"];
+  };
+  tool_call_input: {
+    beforeArgs: MinimalToolCallContent["arguments"];
+    afterArgs: MinimalToolCallContent["arguments"];
+  };
+};
+
+type DecisionApplyPreview = {
+  [Kind in PruneTargetKind]: { kind: Kind; position: number } & PreviewChanges[Kind];
+}[PruneTargetKind];
 
 /**
  * Non-mutating before/after for one decision. A shallow array copy keeps the
@@ -1263,10 +1252,8 @@ export function computeCacheCostModel(input: CacheCostModelInput): CacheCostMode
 }
 
 /** A fresh, automatic (non-manual, non-persisted) decision pending the net-benefit gate. */
-export interface GateCandidate {
+export interface GateCandidate extends DecisionSavingsEstimate {
   decision: PruneDecisionRecord;
-  position: number;
-  tokensRemoved: number;
 }
 
 export interface NetBenefitGateResult {
@@ -1365,9 +1352,10 @@ export function evaluateNetBenefitGate(
   };
 }
 
-export interface PruneStatsRecord {
-  idempotencyKey: string;
-  strategyId: string;
+export interface PruneStatsRecord extends Pick<
+  PruneDecisionRecord,
+  "idempotencyKey" | "strategyId"
+> {
   tokensRemoved: number;
   appliedAt: string;
 }
@@ -1550,12 +1538,12 @@ export function buildDedupeKey(toolName: string, args: unknown): string {
 }
 
 /** Exported for /prune picker item building and direct unit testing. */
-export interface ToolCallOccurrence {
+export interface ToolCallOccurrence extends Required<
+  Pick<ToolCallPairIndices, "assistantIndex" | "resultIndex">
+> {
   toolCallId: string;
   toolName: string;
-  arguments: Record<string, unknown> | undefined;
-  assistantIndex: number;
-  resultIndex: number;
+  arguments: MinimalToolCallContent["arguments"] | undefined;
   isError: boolean;
 }
 
@@ -1743,9 +1731,9 @@ export const errorPurgeStrategy: PruneStrategy = {
 
 const SUPERSEDED_FILE_OPS_STRATEGY_ID = STRATEGY_DEFINITIONS.supersededFileOps.id;
 
-type FileOpKind = "read" | "write" | "edit";
-
-const FILE_OP_TOOL_NAMES: ReadonlySet<string> = new Set(["read", "write", "edit"]);
+const FILE_OPS = ["read", "write", "edit"] as const;
+type FileOpKind = (typeof FILE_OPS)[number];
+const FILE_OP_TOOL_NAMES: ReadonlySet<string> = new Set(FILE_OPS);
 
 /** Extract a file path from tool-call arguments, checking common arg names defensively. */
 export function extractFileOpPathArg(
@@ -1837,14 +1825,14 @@ function computeDeliveredFileReadRange(
   };
 }
 
-interface FileOpOccurrence {
-  toolCallId: string;
+interface FileOpOccurrence extends Pick<
+  ToolCallOccurrence,
+  "toolCallId" | "isError" | "assistantIndex"
+> {
   kind: FileOpKind;
   normalizedPath: string;
   range: FileReadRange | undefined;
-  isError: boolean;
   resultTextLength: number;
-  assistantIndex: number;
 }
 
 function collectFileOpOccurrences(
@@ -2042,13 +2030,11 @@ function collectProposals(input: StrategyProposeInput): ProposedPrune[] {
   return proposals;
 }
 
-export interface PipelineInput {
+export interface PipelineInput extends Pick<StrategyProposeInput, "messages" | "config" | "cwd"> {
   /** Repeated IDs on the active branch or in the projection, including hidden pairs. */
   ambiguousIds?: ReadonlySet<string>;
   /** Potential old dedupe collisions, including a later call hidden by an edit. */
   suspectDedupeIds?: ReadonlySet<string>;
-  messages: MinimalMessage[];
-  config: DynamicContextPruningConfig;
   persistedDecisions: PruneDecisionRecord[];
   /** Idempotency keys already known/persisted; used to avoid re-emitting appendEntry calls. */
   knownIdempotencyKeys: ReadonlySet<string>;
@@ -2058,8 +2044,6 @@ export interface PipelineInput {
   restoredIdempotencyKeys?: ReadonlySet<string>;
   /** Omitted defaults to idle. The context handler passes the classified state. */
   agentState?: AgentState;
-  /** Session working directory, forwarded to strategies for path normalization. */
-  cwd?: string;
 }
 
 export interface PipelineResult {
@@ -2311,9 +2295,7 @@ function sessionTargets(ctx: ExtensionContext) {
 
 function resolveSessionProjection(ctx: ExtensionContext): MinimalSessionProjection | undefined {
   try {
-    const sessionManager = ctx.sessionManager as unknown as {
-      buildSessionProjection?: () => unknown;
-    };
+    const sessionManager = ctx.sessionManager;
     const buildProjection = sessionManager.buildSessionProjection;
     if (typeof buildProjection !== "function") return undefined;
     // A broken canonical view must not resurrect omitted raw messages.
@@ -2344,9 +2326,7 @@ export function buildArgsDigest(args: unknown, maxLength = 80): string {
 
 export type PrunableItemStatus = "active" | "pending" | "pruned" | "restored";
 
-export interface PrunableItem {
-  toolCallId: string;
-  toolName: string;
+export interface PrunableItem extends Pick<ToolCallOccurrence, "toolCallId" | "toolName"> {
   argsDigest: string;
   /** Estimated tokens of the ORIGINAL (unpruned) tool result content, i.e. what pruning would save / restoring would bring back. */
   estimatedTokens: number;
@@ -2594,7 +2574,7 @@ export function applyContextPruningConfigMutation(
 
 export interface StatusReportInput {
   config: DynamicContextPruningConfig;
-  contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null };
+  contextUsage?: ContextUsage;
   lastSnapshot?: ContextSizeSnapshot;
 }
 
@@ -2653,7 +2633,7 @@ export function formatStatsReport(stats: CumulativePruneStats): string[] {
 function notify(
   ctx: ExtensionContext,
   message: string,
-  level: "info" | "warning" | "error" = "info",
+  level: NonNullable<Parameters<ExtensionContext["ui"]["notify"]>[1]> = "info",
 ): void {
   if (ctx.hasUI) {
     ctx.ui.notify(message, level);

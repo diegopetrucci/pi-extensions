@@ -90,11 +90,7 @@ export type ToolUsage = {
   observedLatency?: ToolLatency;
 };
 
-export type ToolSourceUsage = {
-  source: ToolSourceEstimate;
-  callCount: number;
-  /** Estimated tokens consumed by all tools in this source group. */
-  approxTokens: number;
+export type ToolSourceUsage = Pick<ToolUsage, "source" | "callCount" | "approxTokens"> & {
   tools: string[];
 };
 
@@ -164,30 +160,17 @@ export type CacheMissEvent = {
    * most recent provider request, which may be an assistant message or cache_warm refresh.
    */
   modelChanged: boolean;
+  /** Tokens that could have been served from cache. */
   missedTokens: number;
+  /** Estimated cost of the cache miss in USD. */
   missedCost: number;
 };
 
-type CacheMisses = {
-  /** Total tokens that could have been served from cache but were not. */
-  missedTokens: number;
-  /** Estimated USD cost of the cache misses. */
-  missedCost: number;
+type CacheMisses = Pick<CacheMissEvent, "missedTokens" | "missedCost"> & {
   /** Number of individual miss events above the noise floor. */
   missCount: number;
   /** Top-10 individual miss events, sorted by missedTokens descending. */
   worst: CacheMissEvent[];
-};
-
-type CacheMissPrev = {
-  promptTokens: number;
-  timestamp: number;
-  modelKey: string;
-  /**
-   * True when the most-recent provider-request baseline (assistant message or Pi-native
-   * cache_warm refresh) has established cache support; carried forward for later comparisons.
-   */
-  reportedCache: boolean;
 };
 
 type CacheMissMessage = {
@@ -196,24 +179,21 @@ type CacheMissMessage = {
   model?: unknown;
 };
 
-type CacheMissAnalysisState = {
-  previous?: CacheMissPrev;
-  assistantTurnIndex: number;
-  events: CacheMissEvent[];
-};
-
 type CacheMissAnalyzer = {
   reset(): void;
   record(message: CacheMissMessage, timestamp: string, usage: UsageTotals): void;
-  recordCacheWarm(message: CacheMissMessage, timestamp: string, usage: UsageTotals): void;
+  recordCacheWarm: CacheMissAnalyzer["record"];
   summarize(): CacheMisses;
 };
 
-type SessionUsageAnalysisOptions = {
+type SessionMetadata = {
   sessionId?: string;
   sessionName?: string;
   startedAt?: string;
   activeLeafId?: string | null;
+};
+
+type SessionUsageAnalysisOptions = SessionMetadata & {
   toolCatalog?: readonly ToolCatalogEntry[];
   /** Optional pricing source used to look up the cache-read token rate when a message has no cacheRead tokens. */
   priceSource?: ModelPriceSource;
@@ -221,16 +201,12 @@ type SessionUsageAnalysisOptions = {
 
 export type SessionUsageAnalysis = {
   cacheMisses: CacheMisses;
-  session: {
-    sessionId?: string;
-    sessionName?: string;
-    startedAt?: string;
+  session: SessionMetadata & {
     /** Whole-session entry count across all branches. */
     entryCount: number;
     /** Entries in the analyzed scope. */
     branchEntryCount: number;
     leafCount: number;
-    activeLeafId?: string | null;
     /**
      * Which entries were analyzed: the active branch, nothing because the leaf is null (root),
      * nothing because the leaf id was not found (fail closed), or every entry when no leaf was given.
@@ -661,7 +637,15 @@ export function analyzeSessionEntries(
 }
 
 function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnalyzer {
-  const state: CacheMissAnalysisState = {
+  type RequestSnapshot = ReturnType<typeof requestSnapshot>;
+  const state: {
+    previous?: RequestSnapshot & {
+      /** The previous assistant request or cache_warm refresh established cache support. */
+      reportedCache: boolean;
+    };
+    assistantTurnIndex: number;
+    events: CacheMissEvent[];
+  } = {
     assistantTurnIndex: 0,
     events: [],
   };
@@ -680,7 +664,7 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
     };
   }
 
-  function remember(request: ReturnType<typeof requestSnapshot>, reportedCache: boolean) {
+  function remember(request: RequestSnapshot, reportedCache: boolean) {
     if (request.promptTokens > 0) state.previous = { ...request, reportedCache };
   }
 
@@ -793,7 +777,7 @@ function assistantModelId(message: unknown): string | undefined {
 function addUsage(
   target: UsageTotals,
   usage: UsageTotals,
-  counts: { turns?: number; assistantMessages?: number } = {},
+  counts: Partial<Pick<UsageTotals, "turns" | "assistantMessages">> = {},
 ): void {
   target.inputTokens += usage.inputTokens;
   target.outputTokens += usage.outputTokens;
@@ -928,11 +912,7 @@ function estimateToolSource(toolName: string, catalogEntry?: ToolCatalogEntry): 
 
 function addModelUsage(
   store: Map<string, ModelUsage>,
-  input: {
-    provider?: string;
-    modelId: string;
-    source: "primary";
-    usage: UsageTotals;
+  input: Omit<ModelUsage, "key"> & {
     countAsTurn: number;
     countAsAssistantMessage: number;
   },

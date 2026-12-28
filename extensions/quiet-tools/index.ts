@@ -6,6 +6,7 @@ import { lastReadLine } from "./read-range.ts";
 import {
   keyHint,
   type ExtensionAPI,
+  type KeybindingHints,
   type ToolRendererResolver,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
@@ -20,10 +21,6 @@ type ToolRenderCallParams = Parameters<ToolRenderCall>;
 type ToolRenderResultParams = Parameters<ToolRenderResult>;
 type RenderTheme = ToolRenderCallParams[1];
 type ToolRenderContext = ToolRenderCallParams[2];
-type QuietToolRenderContext = ToolRenderContext & {
-  durationMs?: number;
-  outputPad?: number;
-};
 type BashRenderState = {
   startedAt?: number;
   endedAt?: number;
@@ -58,24 +55,21 @@ class QuietCallRenderComponent extends QuietLinesRenderComponent {
     invalidate: () => {},
   };
 
-  setNativeFrame(theme: RenderTheme, context: QuietToolRenderContext): void {
+  setNativeFrame(theme: RenderTheme, context: ToolRenderContext): void {
     const outputPad = getOutputPad(context);
     if (!this.frame || this.framePaddingX !== outputPad) {
       this.frame = new Box(outputPad, 1);
       this.framePaddingX = outputPad;
     }
 
-    const themeWithBackground = theme as RenderTheme & {
-      bg?: (kind: string, text: string) => string;
-    };
     const backgroundKind = context.isPartial
       ? "toolPendingBg"
       : context.isError
         ? "toolErrorBg"
         : "toolSuccessBg";
-    const background = themeWithBackground.bg;
+    const background = theme.bg;
     this.frame.setBgFn(
-      background ? (text) => background.call(themeWithBackground, backgroundKind, text) : undefined,
+      background ? (text) => background.call(theme, backgroundKind, text) : undefined,
     );
   }
 
@@ -248,7 +242,7 @@ function formatQuietLsCall(args: unknown, theme: RenderTheme): string {
 }
 
 function formatQuietPathOnlyCall(
-  toolName: "edit" | "write",
+  toolName: Extract<BuiltinToolName, "edit" | "write">,
   args: unknown,
   theme: RenderTheme,
 ): string {
@@ -290,7 +284,7 @@ function formatMcpCallLine(toolName: string, args: unknown, theme: RenderTheme):
 
 function formatExpandHint(
   theme: RenderTheme,
-  context?: { keyHint?: (keybinding: any, description: string) => string },
+  context?: Partial<Pick<KeybindingHints, "keyHint">>,
 ): string {
   const hint =
     typeof context?.keyHint === "function"
@@ -310,16 +304,13 @@ function truncateQuietCallLine(line: string, status: string, width: number): str
   return `${truncateToWidth(line, width - statusWidth, "...")}${status}`;
 }
 
-function getOutputPad(context: QuietToolRenderContext): number {
+function getOutputPad(context: ToolRenderContext): number {
   const outputPad = context.outputPad;
   if (typeof outputPad !== "number" || !Number.isFinite(outputPad)) return 1;
   return Math.max(0, Math.floor(outputPad));
 }
 
-function finishBashTiming(
-  options: ToolRenderResultParams[1],
-  context: QuietToolRenderContext,
-): void {
+function finishBashTiming(options: ToolRenderResultParams[1], context: ToolRenderContext): void {
   const state = context.state as BashRenderState;
 
   if (!options.isPartial || context.isError) {
@@ -336,7 +327,7 @@ function renderQuietCollapsedResult(
   _result: ToolRenderResultParams[0],
   options: ToolRenderResultParams[1],
   _theme: RenderTheme,
-  context: QuietToolRenderContext,
+  context: ToolRenderContext,
 ): QuietResultRenderComponent {
   if (toolName === "bash") finishBashTiming(options, context);
   const component =
@@ -391,10 +382,9 @@ export function createQuietResolver(): ToolRendererResolver {
       renderCall(args, theme, context) {
         if (context.expanded) return delegateCall(nextRenderers, args, theme, context);
 
-        const quietContext = context as QuietToolRenderContext;
         if (toolName === "bash") {
-          const state = quietContext.state as BashRenderState;
-          if (quietContext.executionStarted && state.startedAt === undefined) {
+          const state = context.state as BashRenderState;
+          if (context.executionStarted && state.startedAt === undefined) {
             state.startedAt = Date.now();
             state.endedAt = undefined;
           }
@@ -404,13 +394,13 @@ export function createQuietResolver(): ToolRendererResolver {
           context.lastComponent instanceof QuietCallRenderComponent
             ? context.lastComponent
             : new QuietCallRenderComponent();
-        if (usesNativeShell) component.setNativeFrame(theme, quietContext);
+        if (usesNativeShell) component.setNativeFrame(theme, context);
         else component.clearNativeFrame();
 
         const line = isBuiltin
           ? formatQuietCallLine(toolName, args, theme)
           : formatMcpCallLine(toolName, args, theme);
-        const status = quietContext.isError ? formatFailedMarker(theme) : "";
+        const status = context.isError ? formatFailedMarker(theme) : "";
         const hint = formatExpandHint(theme, context);
         component.setLinesRenderer((width) => [
           truncateQuietCallLine(line, status, width),
@@ -420,13 +410,7 @@ export function createQuietResolver(): ToolRendererResolver {
       },
       renderResult(result, options, theme, context) {
         if (options.expanded) return delegateResult(nextRenderers, result, options, theme, context);
-        return renderQuietCollapsedResult(
-          toolName,
-          result,
-          options,
-          theme,
-          context as QuietToolRenderContext,
-        );
+        return renderQuietCollapsedResult(toolName, result, options, theme, context);
       },
     };
   };

@@ -4,13 +4,15 @@ import { tmpdir } from "node:os";
 import { scriptJson } from "./inline-script.ts";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { reportOpenCommands } from "./windows-report-open.ts";
+import { reportOpenCommands, type OpenCommand } from "./windows-report-open.ts";
 import {
   CONFIG_DIR_NAME,
+  type ContextUsage,
+  type SessionEntryBase,
   type ExtensionAPI,
   type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
-import { normalizeSessionProjection } from "./session-projection.ts";
+import { normalizeSessionProjection, type SessionProjection } from "./session-projection.ts";
 import { isVirtualModel, isKnownContextWindow as isKnownPositiveNumber } from "./model-window.ts";
 
 import {
@@ -162,11 +164,7 @@ type MinimalMessage = {
   excludeFromContext?: boolean;
 };
 
-type MinimalEntry = {
-  type?: string;
-  id?: string;
-  parentId?: string | null;
-  timestamp?: string;
+type MinimalEntry = Partial<SessionEntryBase> & {
   message?: MinimalMessage;
   customType?: string;
   content?: unknown;
@@ -177,14 +175,7 @@ type MinimalEntry = {
   firstKeptEntryId?: string;
 };
 
-type MinimalProjectionEntry = {
-  sourceEntry: MinimalEntry;
-  messages: MinimalMessage[];
-};
-
-type MinimalSessionProjection = {
-  entries: MinimalProjectionEntry[];
-};
+type MinimalSessionProjection = Pick<SessionProjection<MinimalEntry, MinimalMessage>, "entries">;
 
 type AnalysisResult = {
   segments: Segment[];
@@ -213,23 +204,23 @@ type Segment = {
   note?: string;
 };
 
-type CategoryStat = {
-  id: CategoryId;
-  label: string;
-  color: string;
-  description: string;
-  tokens: number;
-  displayTokens: number;
-  percent: number;
-  segments: number;
+type SegmentMetadata = Omit<Segment, "id" | "sequence" | "preview" | "detail">;
+type SegmentBase = Omit<SegmentMetadata, "category" | "label" | "tokens" | "turn"> & {
+  turn?: number;
 };
 
-type AggregateStat = {
+type SegmentCounts = { tokens: number; segments: number };
+type SegmentStat = SegmentCounts & { percent: number };
+
+type CategoryStat = SegmentStat &
+  Pick<(typeof CATEGORY_META)[CategoryId], "label" | "color" | "description"> & {
+    id: CategoryId;
+    displayTokens: number;
+  };
+
+type AggregateStat = SegmentStat & {
   key: string;
   label: string;
-  tokens: number;
-  segments: number;
-  percent: number;
 };
 
 type DatasetStats = {
@@ -271,14 +262,8 @@ type ReportData = {
     virtual?: boolean;
     routed?: RoutedModel;
   };
-  contextUsage: {
-    tokens: number | null;
-    contextWindow: number | null;
-    percent: number | null;
-  };
-  options: {
-    defaultDataset: DatasetId;
-  };
+  contextUsage: Pick<ContextUsage, "tokens" | "percent"> & { contextWindow: number | null };
+  options: Pick<CommandOptions, "defaultDataset">;
   categoryMeta: typeof CATEGORY_META;
   datasets: Record<DatasetId, Dataset>;
   notes: string[];
@@ -291,7 +276,7 @@ type AnalyzerState = {
   redact: boolean;
 };
 
-function parseArgs(args: string): CommandOptions & { unknownFlags: string[] } {
+function parseArgs(args: string) {
   const options: CommandOptions & { unknownFlags: string[] } = {
     open: true,
     keep: false,
@@ -431,10 +416,7 @@ function extractLikelyCommand(args: Record<string, unknown> | undefined): string
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
-function addSegment(
-  state: AnalyzerState,
-  segment: Omit<Segment, "id" | "sequence" | "preview" | "detail"> & { text: string },
-): void {
+function addSegment(state: AnalyzerState, segment: SegmentMetadata & { text: string }): void {
   const sequence = state.sequence++;
   const detail = makeDetail(segment.text, state.redact);
   const preview = makePreview(segment.text, state.redact);
@@ -449,9 +431,7 @@ function addSegment(
   });
 }
 
-function redactSegmentMetadata<T extends Omit<Segment, "id" | "sequence" | "preview" | "detail">>(
-  segment: T,
-): T {
+function redactSegmentMetadata<T extends SegmentMetadata>(segment: T): T {
   return {
     ...segment,
     entryId: segment.entryId ? "[redacted entry]" : undefined,
@@ -468,20 +448,7 @@ function addTextSegment(
   category: CategoryId,
   label: string,
   text: string,
-  base: {
-    source: string;
-    role: string;
-    entryId?: string;
-    timestamp?: string;
-    toolName?: string;
-    toolCallId?: string;
-    path?: string;
-    command?: string;
-    excluded?: boolean;
-    displayOnly?: boolean;
-    note?: string;
-    turn?: number;
-  },
+  base: SegmentBase,
 ): void {
   const chars = text.length;
   const tokens = estimateTextTokens(text);
@@ -509,19 +476,7 @@ function addTextSegment(
 function addImageSegment(
   state: AnalyzerState,
   label: string,
-  base: {
-    source: string;
-    role: string;
-    entryId?: string;
-    timestamp?: string;
-    toolName?: string;
-    toolCallId?: string;
-    excluded?: boolean;
-    displayOnly?: boolean;
-    turn?: number;
-    note?: string;
-    mimeType?: string;
-  },
+  base: Omit<SegmentBase, "path" | "command"> & { mimeType?: string },
 ): void {
   addSegment(state, {
     category: "images",
@@ -872,9 +827,7 @@ function collectCurrentContextEntries(branchEntries: MinimalEntry[]): MinimalEnt
 function resolveSessionProjection(
   ctx: ExtensionCommandContext,
 ): MinimalSessionProjection | undefined {
-  const sessionManager = ctx.sessionManager as unknown as {
-    buildSessionProjection?: () => unknown;
-  };
+  const sessionManager = ctx.sessionManager;
   const buildProjection = sessionManager.buildSessionProjection;
   if (typeof buildProjection !== "function") return undefined;
 
@@ -886,7 +839,7 @@ function resolveCurrentContextEntries(
   ctx: ExtensionCommandContext,
   branchEntries: MinimalEntry[],
 ): MinimalEntry[] {
-  const sessionManager = ctx.sessionManager as unknown as { buildContextEntries?: () => unknown };
+  const sessionManager = ctx.sessionManager;
   const buildEntries = sessionManager.buildContextEntries;
   const currentEntries =
     typeof buildEntries === "function"
@@ -980,7 +933,7 @@ function aggregateBy(
   keyFn: (segment: Segment) => string | undefined,
   labelFn: (key: string) => string = (key) => key,
 ): AggregateStat[] {
-  const map = new Map<string, { tokens: number; segments: number }>();
+  const map = new Map<string, SegmentCounts>();
   for (const segment of segments) {
     if (segment.excluded) continue;
     const key = keyFn(segment);
@@ -1028,7 +981,7 @@ function finalizeDataset(
       : 1;
   const displayTotal = Math.round(authoritativeTokens ?? visibleRawTokens);
 
-  const byCategory = new Map<CategoryId, { tokens: number; segments: number }>();
+  const byCategory = new Map<CategoryId, SegmentCounts>();
   for (const segment of visibleSegments) {
     const current = byCategory.get(segment.category) ?? { tokens: 0, segments: 0 };
     current.tokens += segment.tokens;
@@ -1267,7 +1220,7 @@ function buildOpenReportCommand(
   platform: NodeJS.Platform,
   url: string,
   env: NodeJS.ProcessEnv = process.env,
-): { command: string; args: string[]; cwd?: string } {
+): OpenCommand {
   return reportOpenCommands(url, platform, env, "none")[0];
 }
 
@@ -1280,12 +1233,7 @@ async function openReport(
   const url = pathToFileURL(filePath).href;
   try {
     const { command, args, cwd } = buildOpenReportCommand(platform, url, env);
-    const result: {
-      code?: number | null;
-      stderr?: string;
-      killed?: boolean;
-      truncated?: boolean;
-    } = await pi.exec(command, args, cwd ? { timeout: 5000, cwd } : { timeout: 5000 });
+    const result = await pi.exec(command, args, cwd ? { timeout: 5000, cwd } : { timeout: 5000 });
     // Pi sets killed for both timeout and output-limit termination; truncated disambiguates.
     if (result.truncated) return { ok: false, error: "open command exceeded its output limit" };
     if (result.killed) return { ok: false, error: "open command timed out after 5000 ms" };
@@ -1299,7 +1247,7 @@ async function openReport(
 function notify(
   ctx: ExtensionCommandContext,
   message: string,
-  type: "info" | "warning" | "error" = "info",
+  type: NonNullable<Parameters<ExtensionCommandContext["ui"]["notify"]>[1]> = "info",
 ): void {
   if (ctx.hasUI) ctx.ui.notify(message, type);
   else console.log(message);

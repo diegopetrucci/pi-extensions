@@ -406,7 +406,7 @@ export function createReadOnlyBash(roleLabel: string) {
 
   function getUnsafeGitArgumentReason(
     tokens: string[],
-    parsed: { subcommand?: string; index: number },
+    parsed: Pick<ReturnType<typeof getGitSubcommand>, "subcommand" | "index">,
   ): string | undefined {
     for (let index = 1; index < tokens.length; index += 1) {
       const token = tokens[index];

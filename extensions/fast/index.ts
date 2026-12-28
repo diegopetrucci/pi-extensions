@@ -81,10 +81,6 @@ type SessionState = {
   lastInjectedModel?: string;
 };
 
-type RecursivePartial<T> = {
-  [P in keyof T]?: T[P] extends object ? RecursivePartial<T[P]> : T[P];
-};
-
 type PayloadRecord = Record<string, unknown>;
 
 type Eligibility = {
@@ -95,12 +91,12 @@ type Eligibility = {
   reason?: string;
 };
 
-function readConfigFile(path: string): RecursivePartial<FastConfig> {
+function readConfigFile(path: string): Partial<FastConfig> {
   if (!existsSync(path)) return {};
 
   try {
     const parsed = JSON.parse(readFileSync(path, "utf-8"));
-    return isPayloadRecord(parsed) ? (parsed as RecursivePartial<FastConfig>) : {};
+    return isPayloadRecord(parsed) ? (parsed as Partial<FastConfig>) : {};
   } catch (error) {
     console.error(`Warning: Could not parse ${path}: ${error}`);
     return {};
@@ -111,7 +107,7 @@ function normalizeBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
 }
 
-function mergeConfig(base: FastConfig, overrides: RecursivePartial<FastConfig>): FastConfig {
+function mergeConfig(base: FastConfig, overrides: Partial<FastConfig>): FastConfig {
   return {
     enabled: normalizeBoolean(overrides.enabled, base.enabled),
     showStatus: normalizeBoolean(overrides.showStatus, base.showStatus),
