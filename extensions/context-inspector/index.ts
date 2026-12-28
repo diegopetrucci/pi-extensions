@@ -1078,9 +1078,10 @@ function buildReportData(
   const branchEntries = ctx.sessionManager.getBranch() as MinimalEntry[];
   const projection = resolveSessionProjection(ctx);
   const overhead = buildOverheadSegments(pi, ctx, options.redact);
+  const currentEntries = projection ? [] : resolveCurrentContextEntries(ctx, branchEntries);
   const currentAnalysis = projection
     ? analyzeProjection(projection, options.redact)
-    : analyzeEntries(resolveCurrentContextEntries(ctx, branchEntries), options.redact);
+    : analyzeEntries(currentEntries, options.redact);
   const fullAnalysis = analyzeEntries(branchEntries, options.redact);
   const usage = ctx.getContextUsage();
   const contextTokens = isKnownNonNegativeNumber(usage?.tokens) ? usage.tokens : null;
@@ -1099,7 +1100,7 @@ function buildReportData(
     (contextTokens != null && contextWindow ? (contextTokens / contextWindow) * 100 : null);
   const projectedMessages = projection
     ? projection.entries.flatMap((entry) => entry.messages)
-    : branchEntries.flatMap((entry) => {
+    : currentEntries.flatMap((entry) => {
         const message = contextEntryToMessage(entry);
         return message ? [message] : [];
       });
