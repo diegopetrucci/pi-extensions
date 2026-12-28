@@ -646,7 +646,6 @@ export function identifySimulatedRanges(
   });
 
   const ranges = [];
-  const knownRangeKeys = new Set();
   let consumedEnd = 0;
 
   for (const assistantIndex of assistantIndices) {
@@ -671,23 +670,17 @@ export function identifySimulatedRanges(
         estimateTailTokens(messages, runStart) - estimateTailTokens(messages, runEnd);
 
       if (rangeTokens >= minRangeTokens) {
-        const key = `${runStart}:${runEnd}`;
-        if (!knownRangeKeys.has(key)) {
-          knownRangeKeys.add(key);
-          const tailTokensAfterEarliestChange = estimateTailTokens(prefix, runStart);
-          const actualRemainingCalls = assistantIndices.filter(
-            (idx) => idx >= assistantIndex,
-          ).length;
-          ranges.push({
-            sessionFile,
-            rangeStart: runStart,
-            rangeEnd: runEnd,
-            rangeTokens,
-            boundaryMessageIndex: assistantIndex,
-            tailTokensAfterEarliestChange,
-            actualRemainingCalls,
-          });
-        }
+        const tailTokensAfterEarliestChange = estimateTailTokens(prefix, runStart);
+        const actualRemainingCalls = assistantIndices.filter((idx) => idx >= assistantIndex).length;
+        ranges.push({
+          sessionFile,
+          rangeStart: runStart,
+          rangeEnd: runEnd,
+          rangeTokens,
+          boundaryMessageIndex: assistantIndex,
+          tailTokensAfterEarliestChange,
+          actualRemainingCalls,
+        });
         consumedEnd = runEnd;
         continue; // keep scanning: further runs may already be visible within this boundary's old region.
       }
