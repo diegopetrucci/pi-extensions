@@ -1,3 +1,4 @@
+import { resolveToCwd } from "./pi-tool-paths.ts";
 import { isObjectLike } from "./object-guards.ts";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -7,7 +8,7 @@ import {
   type ProjectedEntry,
   type SessionProjection,
 } from "./session-projection.ts";
-import { lastReadLine } from "./read-range.ts";
+import { filePathArgument, lastReadLine } from "./read-range.ts";
 
 import {
   getAgentDir,
@@ -1740,7 +1741,7 @@ export function extractFileOpPathArg(
   args: Record<string, unknown> | undefined,
 ): string | undefined {
   if (!args || typeof args !== "object") return undefined;
-  const raw = (args.path ?? args.file_path ?? args.filePath) as unknown;
+  const raw = filePathArgument(args);
   return typeof raw === "string" && raw.trim().length > 0 ? raw : undefined;
 }
 
@@ -1753,11 +1754,13 @@ export function extractFileOpPathArg(
  * spellings of the same file will NOT be unified in that case.
  */
 export function normalizeFileOpsPath(rawPath: string, cwd: string | undefined): string {
-  const trimmed = rawPath.trim();
-  if (!trimmed) return trimmed;
-  const absoluteOrRelative =
-    cwd && !path.isAbsolute(trimmed) ? path.resolve(cwd, trimmed) : trimmed;
-  return path.normalize(absoluteOrRelative);
+  if (!rawPath) return "";
+  try {
+    return cwd ? resolveToCwd(rawPath, cwd) : path.normalize(rawPath);
+  } catch {
+    // Invalid file URLs in historical tool arguments cannot establish identity.
+    return "";
+  }
 }
 
 /** A read's line range. `end === undefined` means the read continues through end-of-file. */
@@ -1767,20 +1770,17 @@ export interface FileReadRange {
 }
 
 /** Compute a read's line range from its `offset`/`limit` args (see pi's `read` tool: 1-indexed offset, line-count limit). */
-export function computeFileReadRange(args: Record<string, unknown> | undefined): FileReadRange {
-  const offsetRaw = args?.offset;
-  const limitRaw = args?.limit;
-  const offset =
-    typeof offsetRaw === "number" && Number.isFinite(offsetRaw) && offsetRaw > 0
-      ? offsetRaw
-      : undefined;
-  const limit =
-    typeof limitRaw === "number" && Number.isFinite(limitRaw) && limitRaw > 0
-      ? limitRaw
-      : undefined;
-  const start = offset ?? 1;
-  const end = limit !== undefined ? lastReadLine(start, limit) : undefined;
-  return { start, end };
+export function computeFileReadRange(
+  args: Record<string, unknown> | undefined,
+): FileReadRange | undefined {
+  const start = args?.offset === undefined ? 1 : args.offset;
+  const limit = args?.limit;
+  // A supplied but unusable count gives no proof of coverage, even on a successful read.
+  if (typeof start !== "number" || !Number.isSafeInteger(start) || start < 1) return undefined;
+  if (limit === undefined) return { start, end: undefined };
+  if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1) return undefined;
+  const end = lastReadLine(start, limit);
+  return Number.isSafeInteger(end) ? { start, end } : undefined;
 }
 
 /**
@@ -1805,6 +1805,7 @@ function computeDeliveredFileReadRange(
   resultMessage: MinimalToolResultMessage,
 ): FileReadRange | undefined {
   const requestedRange = computeFileReadRange(args);
+  if (!requestedRange) return undefined;
   const details = resultMessage.details;
   if (!isRecord(details) || !("truncation" in details)) return requestedRange;
 
@@ -1816,7 +1817,7 @@ function computeDeliveredFileReadRange(
   const outputLines = truncation.outputLines;
   if (typeof outputLines !== "number" || !Number.isSafeInteger(outputLines) || outputLines <= 0)
     return undefined;
-  const deliveredEnd = requestedRange.start + outputLines - 1;
+  const deliveredEnd = lastReadLine(requestedRange.start, outputLines);
   if (!Number.isSafeInteger(deliveredEnd)) return undefined;
   return {
     start: requestedRange.start,

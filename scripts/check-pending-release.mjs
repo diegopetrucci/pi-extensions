@@ -1,3 +1,4 @@
+import { describeReleaseTag } from "./release-workspace.mjs";
 import { execFileSync } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { defaultCreateTagSnapshot, parseEvidence } from "./publish-release.mjs";
@@ -30,15 +31,7 @@ function packageIntegrities(cwd) {
 
 async function checkPendingRelease(base) {
   if (!/^[0-9a-f]{40}$/.test(base)) throw new Error("Expected the PR base commit SHA");
-  const tag = git(
-    "describe",
-    "--first-parent",
-    "--tags",
-    "--abbrev=0",
-    "--match",
-    "v[0-9]*.[0-9]*.[0-9]*",
-    base,
-  );
+  const tag = await describeReleaseTag((args) => git(...args), { ref: base, firstParent: true });
   const body = `docs/github-release-${tag}.md`;
   const selected = parseEvidence(git("show", `refs/tags/${tag}:${body}`), body);
   const checklist = git("show", `${base}:docs/publish-checklist-${tag}.md`);
