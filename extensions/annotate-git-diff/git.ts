@@ -3,23 +3,20 @@ import { readFile } from "node:fs/promises";
 import { extname, relative, resolve, sep } from "node:path";
 import type { ExecResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type {
-  ChangeStatus,
+  FileClassification,
   ReviewCommitInfo,
   ReviewFile,
   ReviewFileComparison,
   ReviewFileContents,
-  ReviewFileKind,
   ReviewWindowData,
   ReviewScope,
 } from "./types.js";
 import { commandInterruption } from "./command-interruption.ts";
 import { currentBranchName, originHead } from "./git-references.ts";
 
-interface ChangedPath {
-  status: ChangeStatus;
-  oldPath: string | null;
-  newPath: string | null;
-}
+type ChangedPath = Pick<ReviewFileComparison, "status" | "oldPath" | "newPath">;
+type ReviewCommand = "git" | "bash";
+type BinarySide = { exists: boolean; previewUrl: string | null };
 
 interface ReviewBaseInfo {
   mergeBase: string;
@@ -51,7 +48,7 @@ export function isWorkingTreeCommitSha(sha: string): boolean {
 async function runReviewCommand(
   pi: ExtensionAPI,
   cwd: string,
-  command: "git" | "bash",
+  command: ReviewCommand,
   args: string[],
   label = `${command} ${args.join(" ")}`,
 ): Promise<ExecResult> {
@@ -68,7 +65,7 @@ async function runReviewCommand(
 async function runRequiredCommand(
   pi: ExtensionAPI,
   repoRoot: string,
-  command: "git" | "bash",
+  command: ReviewCommand,
   args: string[],
   label = `${command} ${args[0]}`,
 ): Promise<string> {
@@ -409,7 +406,7 @@ const binaryExtensions = new Set([
   ".zip",
 ]);
 
-function classifyFilePath(path: string): { kind: ReviewFileKind; mimeType: string | null } {
+function classifyFilePath(path: string): FileClassification {
   const extension = extname(path.toLowerCase());
   const mimeType = imageMimeTypes.get(extension) ?? null;
   if (mimeType != null) return { kind: "image", mimeType };
@@ -448,7 +445,7 @@ async function loadBinarySideFromWorkingTree(
   repoRoot: string,
   path: string | null,
   mimeType: string | null,
-): Promise<{ exists: boolean; previewUrl: string | null }> {
+): Promise<BinarySide> {
   if (path == null) return { exists: false, previewUrl: null };
   const entry = inspectWorkingTreePath(repoRoot, path);
   if (entry.kind === "symlink") return { exists: true, previewUrl: null };
@@ -464,7 +461,7 @@ async function loadBinarySideFromRevision(
   revision: string,
   path: string | null,
   mimeType: string | null,
-): Promise<{ exists: boolean; previewUrl: string | null }> {
+): Promise<BinarySide> {
   if (path == null) return { exists: false, previewUrl: null };
   if (!mimeType) {
     const result = await runReviewCommand(pi, repoRoot, "git", [

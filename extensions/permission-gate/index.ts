@@ -11,9 +11,13 @@
 import * as path from "node:path";
 import { MAX_NODE_TIMER_DELAY_SECONDS as MAX_SHELL_TIMEOUT_SECONDS } from "./timer-limits.ts";
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  BashToolInput,
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 
-import { resolveToCwd, toolPathCandidates } from "./pi-tool-paths.ts";
+import { resolveToCwd, toolPathCandidates, type PiPathToolName } from "./pi-tool-paths.ts";
 
 // Kept for compatibility with consumers that imported it from this module.
 export { resolveToCwd };
@@ -24,16 +28,8 @@ const shellCommandSeparators = new Set([";", "&", "&&", "||", "|", "\n", "(", ")
 const safeEnvSuffixes = new Set(["example", "examples", "template", "templates"]);
 
 type GuardDecision = { block: true; reason: string } | undefined;
-type ConfirmationContext = {
-  hasUI?: boolean;
-  signal?: AbortSignal;
-  ui?: {
-    select(
-      prompt: string,
-      choices: string[],
-      dialogOptions?: { signal?: AbortSignal; blockedKind?: "permission" },
-    ): Promise<string | undefined>;
-  };
+type ConfirmationContext = Partial<Pick<ExtensionContext, "hasUI" | "signal">> & {
+  ui?: Pick<ExtensionContext["ui"], "select">;
 };
 type NormalizedPath = {
   original: string;
@@ -45,7 +41,7 @@ type ShellToken = {
   quote?: '"' | "'";
 };
 
-type ShellInput = { command: string; timeout?: number };
+type ProtectedPathTool = Extract<PiPathToolName, "write" | "edit">;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -65,7 +61,7 @@ type PiCheckResult =
  * legacy forms) might act on, and checks each one lexically. No filesystem access.
  */
 function checkPiResolvedPath(
-  toolName: "write" | "edit",
+  toolName: ProtectedPathTool,
   rawPath: string,
   cwd: string,
 ): PiCheckResult {
@@ -139,7 +135,7 @@ function isProtectedPath(normalizedPath: NormalizedPath): boolean {
 }
 
 function findClosingDelimiter(command: string, start: number, delimiter: ")" | "`"): number {
-  let quote: '"' | "'" | undefined;
+  let quote: ShellToken["quote"];
   let escaping = false;
   let depth = delimiter === ")" ? 1 : 0;
 
@@ -198,7 +194,7 @@ function tokenizeShellWords(command: string): ShellToken[] {
   // not attempt full shell grammar such as heredocs, arrays, or parameter expansion.
   const tokens: ShellToken[] = [];
   let current = "";
-  let currentQuote: '"' | "'" | undefined;
+  let currentQuote: ShellToken["quote"];
   let escaping = false;
 
   const flushCurrent = () => {
@@ -309,7 +305,7 @@ function isShellAssignmentToken(token: string): boolean {
 }
 
 function hasDangerousSubstitution(command: string): boolean {
-  let quote: '"' | "'" | undefined;
+  let quote: ShellToken["quote"];
   let escaping = false;
 
   for (let index = 0; index < command.length; index += 1) {
@@ -619,7 +615,7 @@ function hasDangerousRecursiveRm(command: string): boolean {
   return evaluateTokens(currentCommand);
 }
 
-function validateShellInput(input: unknown): ShellInput | undefined {
+function validateShellInput(input: unknown): BashToolInput | undefined {
   if (!isRecord(input) || typeof input.command !== "string" || input.command.trim() === "")
     return undefined;
   if (
@@ -696,7 +692,7 @@ function displayToolPath(value: string): string {
 }
 
 async function confirmLexicalOrResolvedPath(
-  toolName: "write" | "edit",
+  toolName: ProtectedPathTool,
   normalizedPath: NormalizedPath,
   ctx: ConfirmationContext & { cwd?: string },
 ): Promise<GuardDecision> {

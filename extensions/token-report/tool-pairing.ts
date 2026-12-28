@@ -33,11 +33,13 @@ export interface ToolPair {
   isError: boolean;
 }
 
+type PendingCall = { entry: unknown; toolName?: string; timestamp: string | null };
+
 /** Result returned by {@link pairToolCalls}. */
 interface PairingResult {
   toolPairs: ToolPair[];
   /** Attribution is independent of timestamp availability. */
-  owners: Map<unknown, { entry: unknown; toolName: string }>;
+  owners: Map<unknown, Required<Pick<PendingCall, "entry" | "toolName">>>;
   /** Tool calls with no matching tool result (session may still be active). */
   unmatchedToolCallCount: number;
   /** Tool results with no matching tool call (e.g. call was in a prior file). */
@@ -133,8 +135,7 @@ export function pairToolCalls(entries: unknown[]): PairingResult {
   const owners: PairingResult["owners"] = new Map();
   const toolPairs: ToolPair[] = [];
   const seen = new Set<string>();
-  type Call = { entry: unknown; toolName?: string; timestamp: string | null };
-  const pending = new Map<string, Call | null>();
+  const pending = new Map<string, PendingCall | null>();
   let unmatchedToolCallCount = 0;
   let unmatchedToolResultCount = 0;
   for (const entry of entries) {

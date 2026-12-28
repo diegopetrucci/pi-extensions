@@ -6,16 +6,14 @@
  * different directory, or if realpath resolution fails. That keeps an untrusted
  * project's `.pi/mcp.json` from being loaded by the MCP extension.
  */
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { realpathSync } from "node:fs";
 
 export function resolveSubagentProjectTrusted(
-  ctx: { cwd: string; isProjectTrusted(): boolean },
+  ctx: Pick<ExtensionContext, "cwd"> & Partial<Pick<ExtensionContext, "isProjectTrusted">>,
   subagentCwd: string,
 ): boolean {
-  const hostTrusted =
-    typeof (ctx as { isProjectTrusted?: unknown }).isProjectTrusted === "function"
-      ? ctx.isProjectTrusted()
-      : false;
+  const hostTrusted = typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : false;
   if (!hostTrusted) return false;
   try {
     return realpathSync(subagentCwd) === realpathSync(ctx.cwd);

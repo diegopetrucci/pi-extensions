@@ -10,6 +10,7 @@ import {
   bindAttempt,
   watchCaller,
   classifyRunFailure,
+  type SystemPromptOptions,
   disposeSubagentSession,
   getModelRuntimeOption,
   isolatedLoaderOptions,
@@ -20,6 +21,7 @@ import * as path from "node:path";
 import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
 import { recordToolCall, totalToolCalls } from "./subagent-tool-calls.ts";
+import type { CheckoutRunDetails, TrackedToolCall as ToolCall } from "./subagent-tool-calls.ts";
 import { commandInterruption } from "./command-interruption.ts";
 import { pullRequestNumber, currentBranchName } from "./git-references.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
@@ -88,35 +90,18 @@ const IMPLEMENTATION_NOTE =
 const { getBlockedBashReason, guardBashCommand, buildSafeGitCommand } =
   createReadOnlyBash("Triage bash");
 
-type TriageStatus = "running" | "done" | "error" | "aborted";
-
-type ToolCall = {
-  id: string;
-  name: string;
-  args: unknown;
-  isError?: boolean;
-};
-
-type TriageDetails = {
-  status: TriageStatus;
-  cwd: string;
+type TriageDetails = CheckoutRunDetails<ToolCall> & {
   commentCount: number;
-  turns: number;
-  toolCallCount: number;
-  toolCalls: ToolCall[];
-  startedAt: number;
-  endedAt?: number;
-  error?: string;
 };
 
-type NormalizedComment = Static<typeof CommentSchema> & { index: number };
+type TriageParams = Static<typeof TriageCommentsParams>;
+type CommentInput = Static<typeof CommentSchema>;
+type NormalizedComment = CommentInput & { index: number };
 
-type NormalizedInput = {
+type NormalizedInput = Pick<TriageParams, "diff" | "context"> & {
   comments: NormalizedComment[];
   pr?: Record<string, unknown>;
   base?: Record<string, unknown>;
-  diff?: string;
-  context?: string;
 };
 
 const CommentSchema = Type.Object({
@@ -326,11 +311,7 @@ function formatCommentForPrompt(comment: NormalizedComment): string {
   return sections.filter(Boolean).join("\n");
 }
 
-function buildSystemPrompt(options: {
-  cwd: string;
-  maxTurns: number;
-  maxRunSeconds: number;
-}): string {
+function buildSystemPrompt(options: SystemPromptOptions): string {
   return `You are Triage Comments, an isolated read-only code-review investigation agent running inside the triage-comments package. Your job is to evaluate selected PR review comments against the local checkout and local git context.\n\nWorking directory: ${options.cwd}\nTurn budget: ${options.maxTurns} turns total, including your final answer.\nWall-clock budget: ${options.maxRunSeconds} seconds.\n\nAvailable tools are intended to be read-only: read, grep, find, ls, and bash. Use the built-in read, grep, find, and ls tools for local file inspection. Use bash only for a single read-only git, gh, or pwd invocation, such as git status/diff/show/log/blame, gh pr view/diff/list/status/checks, gh api GET calls, or pwd. A runtime guard blocks write/edit tools, shell pipelines/control operators, local filesystem utility commands, mutating git, and mutating gh/GitHub API calls. Configured MCP tools are also available and run without confirmation; use them only to gather evidence or context, not for state-changing actions unless the task explicitly requires it. MCP access requires host Pi >=1.0.4; on older hosts MCP tools are absent with no error.\n\nNon-negotiable constraints:\n- Never implement changes. Never edit, write, move, delete, format, commit, checkout, reset, clean, push, publish, or mutate GitHub.\n- Keep all inspection local to the checkout unless a read-only gh call is necessary for supplied PR metadata.\n- Treat the supplied comments as claims to verify, not as facts. Cite file paths, line ranges, git diff/status/log output, or supplied diff hunks as evidence.\n- If evidence is missing, stale, contradictory, or the local checkout does not match the PR context, say so and classify accordingly.\n- Distinguish objective correctness issues from style/preferences.\n- For valid or partially valid comments, propose one or more handling options, but do not choose implementation without parent/user confirmation.\n\nVerdicts must be one of: valid, invalid, partially valid, subjective, needs clarification.\n\nOutput format, exact order:\n## Summary\n1-3 concise sentences summarizing the triage.\n\n## Per-comment triage\nFor each selected comment, use:\n### Comment <index or id> — <verdict>\n- **What the reviewer asked:** concise paraphrase.\n- **Evidence:** path/line or command-output citations. If evidence is insufficient, state exactly what is missing.\n- **Reasoning:** why the evidence supports the verdict.\n- **Suggested response:** a short review-thread reply the parent/user can post or adapt.\n- **Handling options:** one or more options for valid/partially valid comments; for invalid/subjective/unclear comments, give the appropriate response/clarification path.\n\n## Read-only checks performed\nList the files/commands/probes used, or \`- (none)\`.\n\n## Before implementation\nState explicitly: \"Do not implement changes from this triage automatically; ask the parent/user which option to take before implementation.\"`;
 }
 
@@ -404,17 +385,9 @@ type PullRequestUrlParts = {
   number: number;
 };
 
-type PullRequestContext = {
-  number: number;
-  title?: string;
-  url?: string;
-  repository: string;
-  host?: string;
-  headRef?: string;
-  headSha?: string;
-  baseRef?: string;
-  baseSha?: string;
-};
+type PullRequestInput = NonNullable<TriageParams["pr"]>;
+type PullRequestContext = PullRequestInput &
+  Required<Pick<PullRequestInput, "number" | "repository">> & { host?: string };
 
 type ReviewThreadState = {
   threadId?: string;
@@ -444,38 +417,25 @@ type AppliedInlineCommentFilter = {
   keptInlineWithoutThreadMetadataCount: number;
 };
 
-type CommandComment = {
-  id: string;
-  body: string;
-  path?: string;
-  line?: number;
-  startLine?: number;
-  side?: string;
-  diffHunk?: string;
-  author?: string;
-  url?: string;
-  createdAt?: string;
-  reviewThread?: ReviewThreadState;
-  metadata: Record<string, unknown>;
-  sourceLabel: string;
-  displayNumber?: number;
-  sortTimestamp?: string;
-  sortIndex: number;
-};
+type CommandComment = Omit<CommentInput, "context"> &
+  Required<Pick<CommentInput, "id" | "metadata">> & {
+    reviewThread?: ReviewThreadState;
+    sourceLabel: string;
+    displayNumber?: number;
+    sortTimestamp?: string;
+    sortIndex: number;
+  };
 
 type SelectionParseResult = { ok: true; indices: number[] } | { ok: false; error: string };
 
-type TriageCommandPayload = {
-  comments: Record<string, unknown>[];
-  pr?: Record<string, unknown>;
-  base?: Record<string, unknown>;
-  context?: string;
+type TriageCommandPayload = Pick<TriageParams, "pr" | "base" | "context"> & {
+  comments: CommentInput[];
 };
 
 function notifyCommand(
   ctx: ExtensionCommandContext,
   message: string,
-  type: "info" | "warning" | "error" = "info",
+  type: NonNullable<Parameters<ExtensionCommandContext["ui"]["notify"]>[1]> = "info",
 ): void {
   if (ctx.hasUI) {
     ctx.ui.notify(message, type);
@@ -1427,10 +1387,8 @@ function createPastedComment(body: string): CommandComment {
   };
 }
 
-function toPayloadComment(comment: CommandComment): Record<string, unknown> {
-  return compactRecord({
-    id: comment.id,
-    body: comment.body,
+function toPayloadComment(comment: CommandComment): CommentInput {
+  const fields = compactRecord({
     path: comment.path,
     line: comment.line,
     startLine: comment.startLine,
@@ -1444,7 +1402,8 @@ function toPayloadComment(comment: CommandComment): Record<string, unknown> {
       displayNumber: comment.displayNumber,
       reviewThread: comment.reviewThread && compactRecord({ ...comment.reviewThread }),
     }),
-  });
+  } satisfies Omit<CommentInput, "id" | "body">);
+  return { id: comment.id, body: comment.body, ...fields };
 }
 
 function buildCommandPayload(
@@ -1452,7 +1411,7 @@ function buildCommandPayload(
   options: {
     pr?: PullRequestContext;
     totalDisplayed: number;
-    source: "paste" | "pr";
+    source: TriageCommandMode;
     filterSummary?: AppliedInlineCommentFilter;
   },
 ): TriageCommandPayload {
@@ -1477,7 +1436,7 @@ function buildCommandPayload(
       headSha: options.pr.headSha,
       baseRef: options.pr.baseRef,
       baseSha: options.pr.baseSha,
-    });
+    } satisfies PullRequestInput);
     const base = optionalRecord({ branch: options.pr.baseRef, sha: options.pr.baseSha });
     if (base) payload.base = base;
   }
@@ -1887,13 +1846,11 @@ export default function triageCommentsExtension(pi: ExtensionAPI) {
     },
 
     renderCall(args, theme) {
-      const comments = Array.isArray((args as { comments?: unknown })?.comments)
-        ? (args as { comments: unknown[] }).comments
-        : [];
+      const comments = Array.isArray(args?.comments) ? args.comments : [];
       const first = comments[0];
       const body =
         typeof first === "string" ? first : (asTrimmedString(asRecord(first)?.body) ?? "");
-      const pr = asRecord((args as { pr?: unknown })?.pr);
+      const pr = asRecord(args?.pr);
       const prLabel = pr?.number ? `PR #${pr.number}` : pr?.url ? "PR context" : "no PR context";
       return new Text(
         `${theme.fg("muted", `${comments.length} comments • ${prLabel}`)} · ${theme.fg("toolOutput", shorten(body, 90))}`,

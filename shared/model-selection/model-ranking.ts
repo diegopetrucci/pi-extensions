@@ -1,8 +1,11 @@
 import type { ModelPattern, ProviderPreferences } from "./model-preferences.ts";
+import type { ModelIdentity } from "./model-scope.ts";
 
-type Candidate = {
-  provider: string;
-  id: string;
+export type SelectionResult<T> =
+  | { ok: true; selection: T; ordered: T[] }
+  | { ok: false; error: string };
+
+export type Candidate = ModelIdentity & {
   name?: string;
   reasoning?: boolean;
   maxTokens?: number;

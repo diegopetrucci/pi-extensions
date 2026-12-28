@@ -219,20 +219,36 @@ test("lifecycle: prompt failure still records incurred usage once", async () => 
   assert.equal(calls[0].usage.input, 10);
 });
 
-test("lifecycle: timeout waits for abort so the final message_end is recorded once", async () => {
+const abortDelayMs = 30;
+
+async function timeOutPrompt(t, session) {
+  const maxRunMs = 100;
+  const settleWaitMs = 500;
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  const pending = run(session, { maxRunMs, settleWaitMs });
+  await Promise.race([session.started, pending]);
+  for (const ms of [maxRunMs, abortDelayMs, settleWaitMs - abortDelayMs]) {
+    t.mock.timers.tick(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return pending;
+}
+
+test("lifecycle: timeout waits for abort so the final message_end is recorded once", async (t) => {
   let unsubscribedBeforeFinal = false;
   let settlePrompt;
   const session = fakeSession({
     onPrompt: () => new Promise((resolve) => (settlePrompt = resolve)),
     onAbort: async (s) => {
       s.emit({ type: "message_end", message: assistant("early") });
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, abortDelayMs));
       unsubscribedBeforeFinal = s.listenerCount() === 0;
       s.emit({ type: "message_end", message: assistant("aborted", { stopReason: "aborted" }) });
       settlePrompt();
     },
   });
-  const { calls, result } = await run(session, { maxRunMs: 20 });
+  const { calls, result } = await timeOutPrompt(t, session);
   assert.equal(unsubscribedBeforeFinal, false);
   assert.equal(result.details.status, "error");
   assert.match(result.report, /timed out/);
@@ -240,7 +256,7 @@ test("lifecycle: timeout waits for abort so the final message_end is recorded on
   assert.equal(calls[0].usage.input, 20);
 });
 
-test("lifecycle: a hung abort cannot hang the command and flush still happens", async () => {
+test("lifecycle: a hung abort cannot hang the command and flush still happens", async (t) => {
   const session = fakeSession({
     onPrompt: () => new Promise(() => {}),
     onAbort: (s) => {
@@ -248,22 +264,23 @@ test("lifecycle: a hung abort cannot hang the command and flush still happens", 
       return new Promise(() => {});
     },
   });
-  const { calls } = await run(session, { maxRunMs: 10 });
+  const { calls, result } = await timeOutPrompt(t, session);
+  assert.match(result.report, /timed out/);
   assert.equal(calls.length, 1);
 });
 
-test("lifecycle: late events after the timeout outcome are recorded but do not change the report", async () => {
+test("lifecycle: late events after the timeout outcome are recorded but do not change the report", async (t) => {
   let settlePrompt;
   const session = fakeSession({
     onPrompt: () => new Promise((resolve) => (settlePrompt = resolve)),
     onAbort: async (s) => {
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, abortDelayMs));
       s.emit({ type: "turn_end" });
       s.emit({ type: "message_end", message: assistant("late", { stopReason: "aborted" }) });
       settlePrompt();
     },
   });
-  const { calls, result } = await run(session, { maxRunMs: 20 });
+  const { calls, result } = await timeOutPrompt(t, session);
   assert.equal(result.details.turns, 0);
   assert.match(result.report, /timed out/);
   assert.equal(calls.length, 1);

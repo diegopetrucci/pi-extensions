@@ -31,7 +31,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type PiPathToolName = "read" | "write" | "edit" | "ls" | "grep" | "find";
+const READ_CANDIDATES = ["read", "edit", "ls", "grep", "find"] as const;
+export type PiPathToolName = (typeof READ_CANDIDATES)[number] | "write";
 
 function normalizeWindowsShellPath(filePath: string): string {
   if (!filePath.startsWith("/") || filePath.startsWith("//") || filePath.includes("\\"))
@@ -136,7 +137,7 @@ export function legacyReadVariants(absPath: string): string[] {
   return [...new Set(all.filter((v) => v !== absPath))];
 }
 
-const READ_CANDIDATE_TOOLS = new Set(["read", "edit", "ls", "grep", "find"]);
+const READ_CANDIDATE_TOOLS = new Set<string>(READ_CANDIDATES);
 
 export function toolPathCandidates(
   toolName: string,

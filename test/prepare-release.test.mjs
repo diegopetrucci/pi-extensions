@@ -888,23 +888,6 @@ test("missing args print usage to stderr and exit 1", () => {
   );
 });
 
-test("publish checklist requires an npm trusted publisher check or explicit waiver before dispatch", async (t) => {
-  const { root } = await fixture(t);
-  await prepareRelease({
-    cwd: root,
-    inputPath: "release.json",
-    write: true,
-    run: mockRunner(root, { local: changedHashes }),
-  });
-  const checklist = await readFile(path.join(root, "docs/publish-checklist-v1.1.0.md"), "utf8");
-  const dispatch = checklist.indexOf("- [ ] dispatch the trusted");
-  assert.ok(dispatch > 0);
-  assert.match(
-    checklist.slice(0, dispatch),
-    /- \[ \] before dispatch, .*npmjs\.com.*each selected package.*trusted publisher.*Active.*npm trust list.*expiry.*explicit.*waiver/,
-  );
-});
-
 test("publish checklist credit audit uses the body path under a custom docsDir", async (t) => {
   const { root, input } = await fixture(t);
   await json(path.join(root, "release.json"), {

@@ -7,6 +7,10 @@ import type { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import type { UsageOptions } from "./cli-usage.ts";
+
+export type CliDependencies = { spawnImpl?: typeof spawn };
+
 function getPiInvocation(args: string[]): { command: string; args: string[] } {
   const execName = path.basename(process.execPath).toLowerCase();
   if (/^pi(\.exe)?$/.test(execName) || process.argv[1]?.startsWith("/$bunfs/root/")) {
@@ -55,10 +59,7 @@ export async function runPiChild({
   signal?: AbortSignal;
   spawnImpl: typeof spawn;
   onProgress: (text: string, stderr: string) => void;
-  onUsage: (
-    usage: Usage | undefined,
-    options?: { countTurn?: boolean; updateContextTokens?: boolean },
-  ) => void;
+  onUsage: (usage: Usage | undefined, options?: UsageOptions) => void;
 }) {
   let currentText = "";
   let finalOutput = "";

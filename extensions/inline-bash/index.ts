@@ -113,7 +113,7 @@ export default function (pi: ExtensionAPI) {
         const output = bashResult.stdout || bashResult.stderr || "";
         const trimmed = trimAndLimit(output);
 
-        const truncated = (bashResult as { truncated?: boolean }).truncated === true;
+        const truncated = bashResult.truncated === true;
         let error: string | undefined;
         if (truncated) {
           error = `output exceeded limit; command terminated (exit code ${bashResult.code})`;

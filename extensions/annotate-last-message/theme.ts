@@ -86,7 +86,9 @@ const BASIC_ANSI_COLORS: Readonly<Record<number, string>> = {
 const CUBE_LEVELS = [0, 95, 135, 175, 215, 255] as const;
 const SENTINEL = "X";
 
-const FOREGROUND_THEME_VARS: ReadonlyArray<{ token: ThemeColor; cssVar: string }> = [
+type ThemeVariable<Token> = { token: Token; cssVar: string };
+
+const FOREGROUND_THEME_VARS: ReadonlyArray<ThemeVariable<ThemeColor>> = [
   { token: "text", cssVar: "--text" },
   { token: "muted", cssVar: "--muted" },
   { token: "dim", cssVar: "--dim" },
@@ -108,7 +110,7 @@ const FOREGROUND_THEME_VARS: ReadonlyArray<{ token: ThemeColor; cssVar: string }
   { token: "borderMuted", cssVar: "--border-muted" },
 ];
 
-const BACKGROUND_THEME_VARS: ReadonlyArray<{ token: ThemeBg; cssVar: string }> = [
+const BACKGROUND_THEME_VARS: ReadonlyArray<ThemeVariable<ThemeBg>> = [
   { token: "customMessageBg", cssVar: "--panel" },
   { token: "selectedBg", cssVar: "--panel-hover" },
   { token: "toolPendingBg", cssVar: "--inset" },
@@ -214,7 +216,7 @@ function readThemeColor(
   }
 }
 
-function readAppearance(theme: AnnotateTheme | null | undefined): "dark" | "light" {
+function readAppearance(theme: AnnotateTheme | null | undefined): AnnotateTheme["appearance"] {
   try {
     return theme?.appearance === "light" ? "light" : "dark";
   } catch {

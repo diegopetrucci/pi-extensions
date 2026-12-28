@@ -13,7 +13,12 @@ export interface ReviewFileComparison {
   displayPath: string;
 }
 
-export interface ReviewFile {
+export interface FileClassification {
+  kind: ReviewFileKind;
+  mimeType: string | null;
+}
+
+export interface ReviewFile extends FileClassification {
   id: string;
   path: string;
   worktreeStatus: ChangeStatus | null;
@@ -22,8 +27,6 @@ export interface ReviewFile {
    *  - branch scope: merge-base/base ref vs HEAD
    *  - commits scope: commit vs commit^ (populated when loaded via request-commit) */
   gitDiff: ReviewFileComparison | null;
-  kind: ReviewFileKind;
-  mimeType: string | null;
 }
 
 export interface ReviewCommitInfo {
@@ -35,11 +38,9 @@ export interface ReviewCommitInfo {
   kind: ReviewCommitKind;
 }
 
-export interface ReviewFileContents {
+export interface ReviewFileContents extends FileClassification {
   originalContent: string;
   modifiedContent: string;
-  kind: ReviewFileKind;
-  mimeType: string | null;
   originalExists: boolean;
   modifiedExists: boolean;
   originalPreviewUrl: string | null;
@@ -48,12 +49,15 @@ export interface ReviewFileContents {
 
 export type CommentSide = "original" | "modified" | "file";
 
-export interface DiffReviewComment {
-  id: string;
+interface FileReference {
   fileId: string;
   scope: ReviewScope;
   /** Commit SHA when scope === "commits". */
   commitSha?: string | null;
+}
+
+export interface DiffReviewComment extends FileReference {
+  id: string;
   /** Short commit identifier to render in the prompt (e.g. first 7 chars of SHA). */
   commitShort?: string | null;
   commitKind?: ReviewCommitKind | null;
@@ -80,34 +84,33 @@ export interface ReviewCancelPayload {
   type: "cancel";
 }
 
-export interface ReviewRequestFilePayload {
-  type: "request-file";
+interface RequestId {
   requestId: string;
-  fileId: string;
-  scope: ReviewScope;
-  commitSha?: string | null;
 }
-
-export interface ReviewRequestCommitPayload {
-  type: "request-commit";
-  requestId: string;
+type FileRequest = RequestId & FileReference;
+interface CommitRequest extends RequestId {
   sha: string;
 }
 
-export interface ReviewRequestReviewDataPayload {
+export interface ReviewRequestFilePayload extends FileRequest {
+  type: "request-file";
+}
+
+export interface ReviewRequestCommitPayload extends CommitRequest {
+  type: "request-commit";
+}
+
+export interface ReviewRequestReviewDataPayload extends RequestId {
   type: "request-review-data";
-  requestId: string;
 }
 
-export interface ReviewClipboardReadPayload {
+export interface ReviewClipboardReadPayload extends RequestId {
   type: "clipboard-read";
-  requestId: string;
 }
 
-export interface ReviewClipboardWritePayload {
+export interface ReviewClipboardWritePayload extends Partial<RequestId> {
   type: "clipboard-write";
   text: string;
-  requestId?: string;
 }
 
 export type ReviewWindowMessage =
@@ -119,71 +122,42 @@ export type ReviewWindowMessage =
   | ReviewClipboardReadPayload
   | ReviewClipboardWritePayload;
 
-export interface ReviewFileDataMessage {
+export interface ReviewFileDataMessage extends FileRequest, ReviewFileContents {
   type: "file-data";
-  requestId: string;
-  fileId: string;
-  scope: ReviewScope;
-  commitSha?: string | null;
-  originalContent: string;
-  modifiedContent: string;
-  kind: ReviewFileKind;
-  mimeType: string | null;
-  originalExists: boolean;
-  modifiedExists: boolean;
-  originalPreviewUrl: string | null;
-  modifiedPreviewUrl: string | null;
 }
 
-export interface ReviewFileErrorMessage {
+export interface ReviewFileErrorMessage extends FileRequest {
   type: "file-error";
-  requestId: string;
-  fileId: string;
-  scope: ReviewScope;
-  commitSha?: string | null;
   message: string;
 }
 
-export interface ReviewCommitDataMessage {
+export interface ReviewCommitDataMessage extends CommitRequest {
   type: "commit-data";
-  requestId: string;
-  sha: string;
   files: ReviewFile[];
 }
 
-export interface ReviewCommitErrorMessage {
+export interface ReviewCommitErrorMessage extends CommitRequest {
   type: "commit-error";
-  requestId: string;
-  sha: string;
   message: string;
 }
 
-export interface ReviewReviewDataMessage {
+export interface ReviewReviewDataMessage extends RequestId, ReviewSnapshot {
   type: "review-data";
-  requestId: string;
-  files: ReviewFile[];
-  commits: ReviewCommitInfo[];
-  branchBaseRef: string | null;
-  branchMergeBaseSha: string | null;
-  repositoryHasHead: boolean;
 }
 
-export interface ReviewReviewDataErrorMessage {
+export interface ReviewReviewDataErrorMessage extends RequestId {
   type: "review-data-error";
-  requestId: string;
   message: string;
 }
 
-export interface ReviewClipboardDataMessage {
+export interface ReviewClipboardDataMessage extends RequestId {
   type: "clipboard-data";
-  requestId: string;
   text: string;
   message?: string;
 }
 
-export interface ReviewClipboardWriteResult {
+export interface ReviewClipboardWriteResult extends RequestId {
   type: "clipboard-write-result";
-  requestId: string;
   success: boolean;
 }
 
@@ -203,11 +177,14 @@ export type ReviewHostMessage =
   | ReviewClipboardWriteResult
   | ReviewWorkingTreeChangedMessage;
 
-export interface ReviewWindowData {
-  repoRoot: string;
+interface ReviewSnapshot {
   files: ReviewFile[];
   commits: ReviewCommitInfo[];
   branchBaseRef: string | null;
   branchMergeBaseSha: string | null;
   repositoryHasHead: boolean;
+}
+
+export interface ReviewWindowData extends ReviewSnapshot {
+  repoRoot: string;
 }

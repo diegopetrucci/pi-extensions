@@ -5,8 +5,15 @@
 // interprets message content according to its own host types.
 type ProjectedMessage = { role: string };
 type SourceEntry = { id: string; type: string };
-type ProjectedEntry = { sourceEntry: SourceEntry; messages: ProjectedMessage[] };
-type SessionProjection = { entries: ProjectedEntry[]; messages: ProjectedMessage[] };
+export type ProjectedEntry<Entry = SourceEntry, Message = ProjectedMessage> = {
+  sourceEntry: Entry;
+  messages: Message[];
+};
+export type SessionProjection<Entry = SourceEntry, Message = ProjectedMessage> = {
+  entries: ProjectedEntry<Entry, Message>[];
+  messages: Message[];
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
