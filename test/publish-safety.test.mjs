@@ -2,7 +2,16 @@ import { SYNC_PAIRS } from "../scripts/sync-shared.mjs";
 import { discoverPackages } from "../scripts/release-workspace.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import ts from "typescript";
@@ -135,6 +144,12 @@ function collectStaticModuleSpecifiers(sourceText, filePath) {
       ts.isStringLiteralLike(node.moduleSpecifier)
     ) {
       specifiers.push(node.moduleSpecifier.text);
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteralLike(node.argument.literal)
+    ) {
+      specifiers.push(node.argument.literal.text);
     }
 
     ts.forEachChild(node, visit);
@@ -166,7 +181,8 @@ function collectRuntimeModuleSpecifiers(sourceText, filePath) {
     } else if (
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments.length === 1 &&
+      node.arguments.length >= 1 &&
+      node.arguments.length <= 2 &&
       ts.isStringLiteralLike(node.arguments[0])
     ) {
       specifiers.push(node.arguments[0].text);
@@ -235,7 +251,7 @@ function resolveStandaloneLocalModule(
   const targetBase = path.resolve(path.dirname(importerPath), specifier);
   assert.ok(
     isInside(packageDef.packageRoot, targetBase),
-    `${packageDef.label} standalone publishable sources must not import outside the package root: ${importerLabel} -> ${specifier}`,
+    `${packageDef.label} standalone publishable sources must not import outside the package root: ${importerLabel} -> ${specifier}. Keep the dependency inside the standalone package.`,
   );
 
   const resolvedFile = resolveLocalModule(importerPath, specifier);
@@ -331,6 +347,59 @@ test("publishable manifests do not use workspace protocol dependencies", () => {
       }
     }
   }
+});
+
+function createStandaloneFixture(t, sourceText) {
+  const packageRoot = mkdtempSync(path.join(tmpdir(), "publish-safety-"));
+  t.after(() => rmSync(packageRoot, { recursive: true, force: true }));
+  writeFileSync(path.join(packageRoot, "index.ts"), sourceText);
+  return {
+    packageDef: { label: "fixture", packageRoot },
+    manifest: { pi: { extensions: ["./index.ts"] } },
+  };
+}
+
+test("standalone import types enforce the static boundary without adding runtime files", (t) => {
+  const { packageDef, manifest } = createStandaloneFixture(
+    t,
+    'export type TodoModule = typeof import("../todo/index.ts");',
+  );
+  assert.throws(
+    () => assertStandaloneStaticImportsStayWithinPackageRoot(packageDef, manifest),
+    /outside the package root: index\.ts -> \.\.\/todo\/index\.ts/,
+  );
+  assert.deepEqual(collectStandaloneRuntimeFiles(packageDef, manifest), new Set(["index.ts"]));
+});
+
+test("standalone dynamic imports with options enforce the runtime boundary", (t) => {
+  const { packageDef, manifest } = createStandaloneFixture(
+    t,
+    'export const loadTodo = () => import("../todo/index.ts", {});',
+  );
+  assert.throws(
+    () => collectStandaloneRuntimeFiles(packageDef, manifest),
+    /outside the package root: index\.ts -> \.\.\/todo\/index\.ts/,
+  );
+});
+
+test("standalone collectors distinguish local and SDK types from runtime imports", () => {
+  const source = `
+    import "./setup.ts";
+    type Local = import(\`./types.ts\`).Local;
+    type API = import("@earendil-works/pi-coding-agent").ExtensionAPI;
+    const load = () => import("./lazy.ts");
+    const loadData = () => import(\`./data.json\`, { with: { type: "json" } });
+  `;
+  assert.deepEqual(collectStaticModuleSpecifiers(source, "index.ts"), [
+    "./setup.ts",
+    "./types.ts",
+    "@earendil-works/pi-coding-agent",
+  ]);
+  assert.deepEqual(collectRuntimeModuleSpecifiers(source, "index.ts"), [
+    "./setup.ts",
+    "./lazy.ts",
+    "./data.json",
+  ]);
 });
 
 test("standalone publishable extensions do not import files outside their package roots", () => {
