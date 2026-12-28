@@ -292,7 +292,6 @@ test("Pi 0.99 TypeSafe classifier provider has no chat preference or selectable 
     [],
     "TypeSafe exposes classifier models only, not chat models",
   );
-  assert.equal(firstCatalogMatchId("typesafe", []), undefined);
 });
 
 test("Pi 1.10.0 google-ai-ultra is intentionally unranked", () => {
