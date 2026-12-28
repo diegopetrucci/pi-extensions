@@ -17,7 +17,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -154,20 +154,33 @@ const STDIO_MCP_JSON = JSON.stringify({
 // Tests: basic trust gate
 // ---------------------------------------------------------------------------
 
-test("untrusted project: does not read or register any server", async (t) => {
-  const { agentDir, projectDir } = setupTempDirs(t);
-  setAgentDirEnv(t, agentDir);
+function watchProjectConfig(t, projectDir) {
+  const target = path.join(projectDir, ".mcp.json");
+  const read = t.mock.method(fs, "readFileSync");
+  return () => read.mock.calls.some(({ arguments: [file] }) => file === target);
+}
 
-  writeFileSync(path.join(projectDir, ".mcp.json"), STDIO_MCP_JSON);
+for (const trusted of [false, true]) {
+  test(`Pi resources present: project trust ${trusted ? "allows" : "prevents"} reading and registering .mcp.json`, async (t) => {
+    const { agentDir, projectDir } = setupTempDirs(t);
+    setAgentDirEnv(t, agentDir);
+    createPiResources(projectDir);
+    writeFileSync(path.join(projectDir, ".mcp.json"), STDIO_MCP_JSON);
+    const wasRead = watchProjectConfig(t, projectDir);
 
-  const { pi, handlers, registered } = makePi();
-  extension(pi);
+    const { pi, handlers, registered } = makePi();
+    extension(pi);
+    const { ctx, notifications } = makeCtx({ cwd: projectDir, isProjectTrusted: () => trusted });
+    await fireSessionStart(handlers, ctx);
 
-  const { ctx } = makeCtx({ cwd: projectDir, isProjectTrusted: () => false });
-  await fireSessionStart(handlers, ctx);
-
-  assert.equal(registered.length, 0, "should not register any server for untrusted project");
-});
+    assert.equal(wasRead(), trusted);
+    assert.deepEqual(
+      registered.map((server) => server.name),
+      trusted ? ["myserver"] : [],
+    );
+    assert.deepEqual(notifications, []);
+  });
+}
 
 test("trusted project + no .mcp.json: does nothing", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
@@ -186,27 +199,8 @@ test("trusted project + no .mcp.json: does nothing", async (t) => {
 });
 
 // ---------------------------------------------------------------------------
-// Tests: Pi resource branch (step 2a)
+// Tests: configuration validation before registration
 // ---------------------------------------------------------------------------
-
-test("hasTrustRequiringProjectResources=true: loads .mcp.json without checking trust store", async (t) => {
-  const { agentDir, projectDir } = setupTempDirs(t);
-  setAgentDirEnv(t, agentDir);
-
-  // Create Pi resource so hasTrustRequiringProjectResources returns true
-  createPiResources(projectDir);
-  writeFileSync(path.join(projectDir, ".mcp.json"), STDIO_MCP_JSON);
-  // No trust.json, no settings.json — should still load
-
-  const { pi, handlers, registered } = makePi();
-  extension(pi);
-
-  const { ctx } = makeCtx({ cwd: projectDir });
-  await fireSessionStart(handlers, ctx);
-
-  assert.equal(registered.length, 1, "should register server when Pi resources exist");
-  assert.equal(registered[0].name, "myserver");
-});
 
 test("empty defaults skip only servers with an empty expanded command or url", async (t) => {
   const saved = process.env.PI_TEST_MCP_UNSET;
