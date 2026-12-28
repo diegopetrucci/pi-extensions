@@ -863,13 +863,7 @@ function clearCommitScopedState(sha) {
 }
 
 function clearRefreshableFileState() {
-  const prefixes = [cachePrefix("branch"), cachePrefix("all")];
-  for (const commit of reviewData.commits) {
-    if (commit.kind === "working-tree") {
-      prefixes.push(cachePrefix("commits", commit.sha));
-    }
-  }
-  clearFileRequestStateByPrefixes(prefixes);
+  clearFileRequestStateByPrefixes([cachePrefix("branch"), cachePrefix("all")]);
 }
 
 // A working-tree ID only identifies paths. The same lines may now hold unrelated text.
