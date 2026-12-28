@@ -131,7 +131,6 @@ async function prepareIsolatedEnvironment(tempRoot, profileDir) {
   };
   for (const key of Object.keys(process.env)) delete process.env[key];
   Object.assign(process.env, isolatedEnvironment);
-  return { home, cacheDir, tmpDir };
 }
 
 export function stripTerminalFormatting(text) {
@@ -335,11 +334,9 @@ async function packCandidate(tempRoot) {
   );
 
   return {
-    candidateRoot,
     candidateEntry,
     candidateManifest,
     filename,
-    pack: packResult[0],
   };
 }
 
@@ -445,7 +442,6 @@ async function loadPackagedExtension({ piPackageDir, candidateEntry, cwd, profil
     host,
     hostRenderers,
     hostTui,
-    extension,
     resolver: extension.toolRenderers[0],
   };
 }
@@ -1000,7 +996,6 @@ async function writeSeededSmokeFixtures(root, piPackageDir, candidateEntry, cand
     PI_CODING_AGENT_DIR: profileDir,
     PI_PACKAGE_DIR: piPackageDir,
     PI_PROGRAM_STATUS: "0",
-    ...INHERITED_TERMINAL_ENV,
   };
   const prefix = [
     `cd ${shellQuote(cwd)}`,
