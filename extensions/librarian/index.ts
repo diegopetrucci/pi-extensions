@@ -9,6 +9,7 @@ import {
   createTurnGuard,
   disposeSubagentSession,
   createSubagentRun,
+  registerSubagentErrors,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
 import {
@@ -1374,12 +1375,7 @@ export default function librarianExtension(pi: ExtensionAPI) {
     },
   });
 
-  pi.on("tool_result", async (event) => {
-    if (event.toolName !== "librarian") return undefined;
-    const details = event.details as LibrarianDetails | undefined;
-    if (details?.status !== "error") return undefined;
-    return { isError: true };
-  });
+  registerSubagentErrors(pi, "librarian");
 
   pi.registerTool({
     name: "librarian",

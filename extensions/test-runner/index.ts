@@ -9,6 +9,7 @@ import {
   createTurnGuard,
   disposeSubagentSession,
   createSubagentRun,
+  registerSubagentErrors,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
 import {
@@ -183,12 +184,7 @@ export const __test__ = {
 };
 
 export default function testRunnerExtension(pi: ExtensionAPI) {
-  pi.on("tool_result", async (event) => {
-    if (event.toolName !== "test_runner") return undefined;
-    const details = event.details as RunDetails | undefined;
-    if (details?.status !== "error") return undefined;
-    return { isError: true };
-  });
+  registerSubagentErrors(pi, "test_runner");
 
   pi.registerTool({
     name: "test_runner",

@@ -1,8 +1,7 @@
+import { runSingleModel } from "./single-model.ts";
 import { isolatedSession } from "./isolated-session.ts";
 import { isNonArrayRecord as isRecord } from "./object-guards.ts";
 import {
-  bindAttempt,
-  watchCaller,
   classifyRunFailure,
   type CheckoutGuardOptions,
   type SystemPromptOptions,
@@ -10,6 +9,7 @@ import {
   createTurnGuard,
   disposeSubagentSession,
   createSubagentRun,
+  registerSubagentErrors,
   createSubagentTurnBudget,
 } from "./subagent-runtime.ts";
 import {
@@ -21,7 +21,7 @@ import {
 import { resolveRunCwd } from "./pi-tool-paths.ts";
 import { assertToolPathInsideCwd, checkInspectionPath } from "./checkout-path-guard.ts";
 import { createFinalAssistantInspector, type AssistantLikeMessage } from "./subagent-answer.ts";
-import { describeToolCall, formatRunSummary, recordToolCall } from "./subagent-tool-calls.ts";
+import { describeToolCall, formatRunSummary } from "./subagent-tool-calls.ts";
 import type { CheckoutRunDetails, ToolCall } from "./subagent-tool-calls.ts";
 import { resolveSubagentProjectTrusted } from "./subagent-project-trust.ts";
 import {
@@ -33,7 +33,6 @@ import {
 import { createEmptyUsage, addSessionEventUsage, addAssistantMessageUsage } from "./child-usage.ts";
 
 import type {
-  AgentSession,
   ExtensionAPI,
   ExtensionFactory,
   ToolDefinition,
@@ -506,12 +505,7 @@ export const __test__ = {
 };
 
 export default function webScoutExtension(pi: ExtensionAPI) {
-  pi.on("tool_result", async (event) => {
-    if (event.toolName !== "web_scout") return undefined;
-    const details = event.details as RunDetails | undefined;
-    if (details?.status !== "error") return undefined;
-    return { isError: true };
-  });
+  registerSubagentErrors(pi, "web_scout");
 
   pi.registerTool({
     name: "web_scout",
@@ -544,28 +538,7 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         startedAt: guard.startedAt,
       };
 
-      let lastContent = "";
-      let session: AgentSession | undefined;
-      let unsubscribe: (() => void) | undefined;
-      const usage = createEmptyUsage();
-
-      const emit = () => {
-        onUpdate?.({
-          content: [{ type: "text", text: lastContent || "(researching...)" }],
-          details,
-        });
-      };
-
-      const caller = watchCaller(signal, details, () => {
-        lastContent = "Aborted";
-        emit();
-        guard.stop(session);
-      });
-
-      try {
-        emit();
-        signal?.throwIfAborted();
-
+      const prepare = async () => {
         const model = ctx.model;
         if (!model)
           throw new Error(
@@ -597,8 +570,9 @@ export default function webScoutExtension(pi: ExtensionAPI) {
         const thinking = resolveThinkingLevel(model, DEFAULT_THINKING_LEVEL);
         applyModelAttemptDetails(details, model, thinking);
 
-        const created = await guard.step(
-          () =>
+        return {
+          turns,
+          create: () =>
             createAgentSession({
               ...sessionOptions(),
               model,
@@ -606,70 +580,22 @@ export default function webScoutExtension(pi: ExtensionAPI) {
               customTools: createWebScoutCustomTools(),
               tools: [...READ_ONLY_TOOL_NAMES, ...SUBAGENT_MCP_TOOLS],
             }),
-          (late) => disposeSubagentSession(late.session),
-        );
-        session = created.session;
-        signal?.throwIfAborted();
-        unsubscribe = await bindAttempt({
-          session: created.session,
-          signal,
-          guard,
-          turns,
-          details,
-          emit,
-          usage: (event) => addSessionEventUsage(usage, event),
-          tool: (name, args) => recordToolCall(details, { name, args }),
-          preview: (text) => {
-            lastContent = text;
-          },
-        });
-
-        if (!caller.aborted) {
-          await guard.prompt(created.session, () =>
-            created.session.prompt(buildUserPrompt(input, cwd), {
-              expandPromptTemplates: false,
-            }),
-          );
-        }
-
-        const outcome = inspectFinalAssistant(session.state.messages);
-        if (caller.aborted) {
-          lastContent = "Aborted";
-          details.status = "aborted";
-        } else if (outcome.ok) {
-          lastContent = outcome.answer;
-          details.status = "done";
-        } else {
-          throw new Error(turns.failure(outcome.reason));
-        }
-        details.endedAt = Date.now();
-        const report = appendRunDetails(lastContent, details);
-        lastContent = report;
-        emit();
-        return { content: [{ type: "text", text: report }], details, usage };
-      } catch (error) {
-        if (caller.aborted) return { content: [{ type: "text", text: "Aborted" }], details, usage };
-        const failure = classifyRunFailure(error, caller.aborted);
-        details.status = failure.status;
-        details.error = failure.error;
-        details.endedAt = Date.now();
-        lastContent = appendRunDetails(
-          `# Web scout report\n\n## Limitations\n- web_scout execution failed. Evidence: ${failure.message}.`,
-          details,
-        );
-        emit();
-        return {
-          content: [{ type: "text", text: lastContent }],
-          details,
-          usage,
         };
-      } finally {
-        caller.dispose();
-        await guard.cleanup(async () => {
-          unsubscribe?.();
-          await disposeSubagentSession(session);
-        });
-      }
+      };
+
+      return runSingleModel({
+        guard,
+        signal,
+        details,
+        onUpdate,
+        progress: "(researching...)",
+        prepare,
+        prompt: () => buildUserPrompt(input, cwd),
+        inspectFinalAssistant,
+        appendRunDetails,
+        failureReport: (message) =>
+          `# Web scout report\n\n## Limitations\n- web_scout execution failed. Evidence: ${message}.`,
+      });
     },
   });
 }

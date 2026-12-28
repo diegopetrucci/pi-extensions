@@ -1,2 +1,6 @@
 // Typecheck shim for the sibling module in each standalone package.
-export type { RunDetails } from "../subagent-tool-calls/subagent-tool-calls.ts";
+export {
+  recordToolCall,
+  type CheckoutRunDetails,
+  type RunDetails,
+} from "../subagent-tool-calls/subagent-tool-calls.ts";

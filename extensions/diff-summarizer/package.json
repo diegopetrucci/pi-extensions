@@ -18,6 +18,7 @@
   "files": [
     "duration.ts",
     "isolated-session.ts",
+    "single-model.ts",
     "version.ts",
     "mcp-names.ts",
     "index.ts",

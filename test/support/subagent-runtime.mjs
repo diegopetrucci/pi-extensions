@@ -90,6 +90,7 @@ export async function createRuntimeFixture(
       ctx,
       params,
       tool: tools.get(toolNames[role]),
+      toolResult: handlers.get("tool_result"),
       utils: __test__,
       shutdown: () =>
         handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, ctx),

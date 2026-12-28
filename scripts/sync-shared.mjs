@@ -33,6 +33,12 @@ export const SYNC_PAIRS = Object.freeze([
       destination: `extensions/${role}/duration.ts`,
     }),
   ),
+  ...["diff-summarizer", "repo-scout", "web-scout"].map((role) =>
+    Object.freeze({
+      source: "shared/subagent-runtime/single-model.ts",
+      destination: `extensions/${role}/single-model.ts`,
+    }),
+  ),
   ...SDK_ROLES.map((role) =>
     Object.freeze({
       source: "shared/subagent-runtime/isolated-session.ts",
