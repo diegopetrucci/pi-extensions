@@ -2094,7 +2094,6 @@ window.__reviewReceive = (message) => {
     reviewData.files = nextFiles;
     reviewData.commits = nextCommits;
     reviewData.branchBaseRef = message.branchBaseRef ?? null;
-    reviewData.branchMergeBaseSha = message.branchMergeBaseSha ?? null;
     reviewData.repositoryHasHead = message.repositoryHasHead === true;
     const requestStartedAt = state.reviewDataRequestStartedAt;
     state.reviewDataRequestId = null;
