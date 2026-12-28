@@ -311,6 +311,14 @@ for (const [name, markdown, expected] of [
   ],
   ["comments over several lines", "a <!-- x\nhidden\n```\n--> b\n<!--\ny --!>c", "a b c"],
   ["a comment mark in code", "Write `<!--` first.\nThen text.", "Write <!-- first. Then text."],
+  [
+    "marks inside a comment",
+    "<!-- `-->`\nVisible <!-- \\-->\nand <!--> shown",
+    "` Visible and shown",
+  ],
+  ["comments beside code", "a `` ` <!-- `` b <!-- ` --> c `d`", "a ` <!-- b c d"],
+  ["an escaped comment mark", "a \\<!-- b\nc", "a <!-- b c"],
+  ["a comment mark in a code block", "```html\n<!--\n```\nText.", "Text."],
   ["an unclosed comment", "a\n<!-- x\nhidden", "a"],
   ["nothing", "\n---\n<!-- x -->", ""],
 ]) {
@@ -338,10 +346,14 @@ test("plainExcerpt keeps characters whole at its limit for one line", () => {
     for (let length = 3_988; length <= 4_000; length++) {
       assert.equal(plainExcerpt(" ".repeat(length) + character), character);
       const comment = `<!--${"x".repeat(length - 7)}-->`;
-      assert.ok(["", character].includes(plainExcerpt(comment + character)), String(length));
+      assert.equal(plainExcerpt(comment + character), character);
     }
   }
-  assert.equal(plainExcerpt(`<!--${"x".repeat(5_000)}-->\nvisible`), "visible");
+  assert.equal(plainExcerpt(`${"<b>".repeat(1_333)}😀`), "");
+  for (let length = 3_990; length <= 4_000; length++) {
+    assert.equal(plainExcerpt(`<!--${"x".repeat(length)}-->\nvisible`), "visible");
+  }
+  assert.equal(plainExcerpt(`<!--${"x".repeat(5_000)}--> <!--\nhidden\n--> visible`), "visible");
 });
 
 test("plainExcerpt stays quick on long hostile text", () => {
@@ -356,6 +368,9 @@ test("plainExcerpt stays quick on long hostile text", () => {
     "<a ",
     "<!--",
     "<!--\n",
+    "<!-- ` -->",
+    "<!-- --> `` ",
+    "<!-- --> `a` ``` ",
     "<!-- `a`\n-->",
     `<!--${"x".repeat(5_000)}\n`,
     "\\",
