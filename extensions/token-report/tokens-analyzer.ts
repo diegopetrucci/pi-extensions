@@ -524,10 +524,10 @@ export function analyzeSessionEntries(
     },
   }));
 
-  const primaryTotals = cloneUsageTotals(primaryAssistantUsage);
+  const primaryTotals = { ...primaryAssistantUsage };
   for (const bucket of [primaryCacheWarmUsage, primarySummaryUsage, primaryOtherUsage])
     addUsage(primaryTotals, bucket);
-  const combinedTotals = cloneUsageTotals(primaryTotals);
+  const combinedTotals = { ...primaryTotals };
   // Native Pi records are the source of truth.
   addUsage(combinedTotals, toolResultTotals);
 
@@ -749,10 +749,6 @@ function createUsageTotals(): UsageTotals {
     turns: 0,
     assistantMessages: 0,
   };
-}
-
-function cloneUsageTotals(usage: UsageTotals): UsageTotals {
-  return { ...usage };
 }
 
 /** Pi groups assistant spend by `responseModel ?? model`. */
