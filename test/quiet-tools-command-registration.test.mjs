@@ -212,13 +212,11 @@ test("quiet-tools fallback: no registerToolRenderer → registers no resolver, n
     },
   };
 
-  // First session_start: notifies
   await sessionStart({}, ctx);
   assert.equal(notifications.length, 1, "notified once on first session_start");
   assert.match(notifications[0].message, /Pi >=1.0.1/, "message mentions Pi >=1.0.1 requirement");
   assert.equal(notifications[0].level, "warning", "warning level");
 
-  // Second session_start: does NOT notify again
   await sessionStart({}, ctx);
   assert.equal(notifications.length, 1, "not notified again on subsequent session_start");
 });
