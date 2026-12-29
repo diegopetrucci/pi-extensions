@@ -337,7 +337,7 @@ test("notify skips none backends and swallows desktop and sound delivery failure
   assert.deepEqual(
     execCalls.map(({ command, args }) => ({ command, args })),
     [
-      { command: "notify-send", args: ["Ready", "Waiting"] },
+      { command: "notify-send", args: ["--", "Ready", "Waiting"] },
       { command: "/bin/test-shell", args: ["-lc", "printf fail"] },
     ],
   );
@@ -606,8 +606,9 @@ test("notify selects the expected desktop backend commands for auto detection", 
   assert.equal(windowsCall?.command, "powershell.exe");
   assert.deepEqual(windowsCall?.args.slice(0, 2), ["-NoProfile", "-Command"]);
   assert.match(windowsCall?.args[2] ?? "", /ToastNotificationManager/);
-  assert.match(windowsCall?.args[2] ?? "", /CreateTextNode\('Ready''s body'\)/);
-  assert.match(windowsCall?.args[2] ?? "", /CreateToastNotifier\('Pi''s App'\)/);
+  assert.match(windowsCall?.args[2] ?? "", /\$text\[0\]\.\S*CreateTextNode\('Pi''s App'\)/);
+  assert.match(windowsCall?.args[2] ?? "", /\$text\[1\]\.\S*CreateTextNode\('Ready''s body'\)/);
+  assert.match(windowsCall?.args[2] ?? "", /CreateToastNotifier\('Pi'\)/);
   assert.deepEqual(windowsCall?.options, { timeout: 10_000 });
 
   setEnvVar(t, "WT_SESSION", undefined);
@@ -639,7 +640,7 @@ test("notify selects the expected desktop backend commands for auto detection", 
 
   assert.deepEqual(execCalls.shift(), {
     command: "notify-send",
-    args: ["Pi's App", "Ready's body"],
+    args: ["--", "Pi's App", "Ready's body"],
     options: { timeout: 10_000 },
   });
   assert.equal(execCalls.length, 0);
@@ -779,6 +780,11 @@ test("notify falls back to valid config and warns when project config JSON is in
 for (const [name, config, warning] of [
   ["numeric title", { title: 42 }, "wrong type for title"],
   ["null body", { body: null }, "wrong type for body"],
+  [
+    "string answer flag",
+    { includeLastAssistantMessage: "false" },
+    "wrong type for includeLastAssistantMessage",
+  ],
   ["string enabled", { enabled: "false" }, "wrong type for enabled"],
   [
     "string interactive flag",
@@ -853,10 +859,10 @@ for (const [name, config, warning] of [
       ),
     );
 
-    assert.deepEqual(writes, ["\x1b]777;notify;Pi;Ready for input\x07"]);
+    assert.deepEqual(writes, ["\x1b]777;notify;project;Ready for input\x07"]);
     assert.equal(calls.length, 2);
     assert.equal(calls[0].command, "powershell.exe");
-    assert.match(calls[0].args[2], /CreateToastNotifier\('Pi'\)/);
+    assert.match(calls[0].args[2], /CreateTextNode\('project'\)/);
     assert.match(calls[0].args[2], /CreateTextNode\('Ready for input'\)/);
     assert.deepEqual(calls[1], {
       command: "powershell.exe",

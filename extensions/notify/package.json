@@ -16,6 +16,8 @@
   },
   "files": [
     "index.ts",
+    "notification-text.ts",
+    "assistant-message.ts",
     "project-trust.ts",
     "config-layers.ts",
     "notification-eligibility.ts",

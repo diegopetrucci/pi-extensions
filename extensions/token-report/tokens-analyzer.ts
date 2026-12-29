@@ -154,9 +154,10 @@ export type CacheMissEvent = {
   turnIndex: number;
   /**
    * Milliseconds elapsed since the comparison baseline's provider-request timestamp.
+   * Undefined when either request lacks a usable timestamp.
    * The baseline may be a previous assistant message or a Pi-native cache_warm refresh.
    */
-  idleMs: number;
+  idleMs: number | undefined;
   /**
    * True when the provider/model key changed relative to the comparison baseline's
    * most recent provider request, which may be an assistant message or cache_warm refresh.
@@ -649,7 +650,7 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
       provider,
       model: requestedModel,
       modelKey: JSON.stringify([provider, assistantModelId(message) ?? requestedModel]),
-      timestamp: ms ?? 0,
+      timestamp: ms,
       promptTokens: usage.inputTokens + cacheTokenCount(usage),
     };
   }
@@ -702,7 +703,10 @@ function createCacheMissAnalyzer(priceSource?: ModelPriceSource): CacheMissAnaly
               ? cmCostCacheRead / cmCacheRead
               : (priceSource?.find(cmProvider, cmModel)?.cost.cacheRead ?? 0) / 1_000_000;
           const missedCost = missedTokens * Math.max(0, paidPerToken - readPerToken);
-          const idleMs = Math.max(0, cmTimestamp - previous.timestamp);
+          const idleMs =
+            cmTimestamp === undefined || previous.timestamp === undefined
+              ? undefined
+              : Math.max(0, cmTimestamp - previous.timestamp);
           const modelChanged = cmModelKey !== previous.modelKey;
           state.events.push({
             turnIndex: state.assistantTurnIndex,

@@ -1,0 +1,241 @@
+import { basename } from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { joinAssistantText } from "./assistant-message.ts";
+
+// UTF-16 units take at most 3 bytes in UTF-8, so a title and a body together stay well under the
+// 2048 bytes that Ghostty buffers for one OSC sequence and that Kitty allows in one OSC 99 payload.
+const MAX_TITLE_LENGTH = 80;
+const MAX_BODY_LENGTH = 240;
+// Bounds the work that the inline patterns below do on one hostile line.
+const MAX_LINE_LENGTH = 4_000;
+
+const READY = "Ready for input";
+const ABORTED = "Stopped before finishing";
+const FAILED = "Stopped by an error";
+
+// OSC and other string sequences with their content, then CSI sequences, then two-character ones.
+// Node's stripVTControlCharacters takes minutes on a long run of unfinished sequences.
+const TERMINAL_SEQUENCE =
+  /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?|\x1b[ -/]*[0-~]?/g;
+
+// Zero-width characters except the joiners that emoji and some scripts need, and the bidirectional
+// controls that can make text read differently from what it is.
+const INVISIBLE =
+  /[\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|\p{Cs}|\p{Noncharacter_Code_Point}/gu;
+
+/** Removes terminal sequences, control characters and invisible characters, but keeps line breaks. */
+function stripControls(text: string): string {
+  return text
+    .replace(TERMINAL_SEQUENCE, "")
+    .replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, "\n")
+    .replace(/[^\P{Cc}\n]/gu, " ")
+    .replace(INVISIBLE, "");
+}
+
+/** At most `maxLength` units, never ending inside a character that takes several. */
+function cutAtCharacter(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  return text.slice(0, graphemes.segment(text).containing(maxLength)!.index);
+}
+
+function truncate(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  let cut = cutAtCharacter(text, maxLength - 1);
+  if (text[cut.length] !== " ") {
+    const lastSpace = cut.lastIndexOf(" ");
+    // A last word that takes more than half of the space, such as a long path or Chinese text, is
+    // cut between two characters: dropping it would leave too little to read.
+    if (lastSpace > maxLength / 2) cut = cut.slice(0, lastSpace);
+  }
+  cut = cut.replace(/[\s.,;:•–—-]+$/u, "");
+  return cut && `${cut}…`;
+}
+
+/**
+ * Leaves out HTML comments, also when one started on an earlier line or goes on after this one.
+ * Outside a comment, "<!--" in inline code or after a backslash is text; inside one, only its end
+ * counts. Reads the line once, however long it is.
+ */
+function removeComments(line: string, startsInComment: boolean) {
+  let inComment = startsInComment;
+  if (!inComment && !line.includes("<!--")) return { text: line, inComment };
+
+  const lastTicks = new Map<number, number>();
+  for (const { 0: ticks, index } of line.matchAll(/`+/g)) lastTicks.set(ticks.length, index);
+
+  const commentEnd = /--!?>/g;
+  const mark = /<!--|\\[!-~]|`+/g;
+  let text = "";
+  let position = 0;
+  while (true) {
+    if (inComment) {
+      const end = commentEnd.exec(line);
+      if (!end) return { text, inComment };
+      inComment = false;
+      position = mark.lastIndex = commentEnd.lastIndex;
+    }
+    const found = mark.exec(line);
+    if (!found) return { text: text + line.slice(position), inComment };
+    if (found[0] === "<!--") {
+      text += line.slice(position, found.index);
+      inComment = true;
+      // "<!-->" is a whole comment, so its end may share the dashes.
+      commentEnd.lastIndex = found.index + 2;
+    } else if (found[0].startsWith("`")) {
+      const ticks = found[0].length;
+      if ((lastTicks.get(ticks) ?? -1) <= found.index) continue;
+      // Code goes on to the next run of as many backticks, which exists.
+      while (true) {
+        const next = /`+/g;
+        next.lastIndex = mark.lastIndex;
+        const run = next.exec(line)!;
+        mark.lastIndex = next.lastIndex;
+        if (run[0].length === ticks) break;
+      }
+    }
+  }
+}
+
+function plainInline(markdown: string): string {
+  // Controls are gone by now, so NUL can mark text that later patterns must leave alone.
+  const literals: string[] = [];
+  const keep = (text: string) => `\0${literals.push(text) - 1}\0`;
+
+  return markdown
+    .replace(
+      /\\([!-/:-@[-`{-~])|(?<!`)(`+)(?!`)(.+?)(?<!`)\2(?!`)/g,
+      (_, character: string | undefined, _ticks, code: string) => keep(character ?? code.trim()),
+    )
+    .replace(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/g, (_, address: string) => keep(address))
+    .replace(
+      /<\/?(?:a|b|br|code|details|div|em|hr|i|img|kbd|li|ol|p|pre|span|strong|sub|summary|sup|u|ul)(?:\s[^<>]*)?\/?>/gi,
+      " ",
+    )
+    .replace(/\[\^[^[\]]*\]/g, "")
+    .replace(/!?\[([^[\]]*)\](?:\((?:[^()]|\([^()]*\))*(?:\)|$)|\[[^[\]]*\])/g, "$1")
+    .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
+    .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
+    .replace(/(?<![\p{L}\p{N}_])__(?=\S)(.+?)(?<=\S)__(?![\p{L}\p{N}_])/gu, "$1")
+    .replace(/(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])/g, "$1")
+    .replace(/(?<![\p{L}\p{N}_])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\p{L}\p{N}_])/gu, "$1")
+    .replace(/\0(\d+)\0/g, (_, index: string) => literals[Number(index)]);
+}
+
+const THEMATIC_BREAK = /^([-*_])(?:\s*\1){2,}$/;
+
+function plainLine(line: string): string {
+  if (THEMATIC_BREAK.test(line) || /^(?:=+|--)$/.test(line)) return "";
+  if (/^\[[^\]]+\]:\s/.test(line)) return "";
+  if (line.startsWith("|")) {
+    if (/^[\s|:-]+$/.test(line)) return "";
+    const cells = line.split("|").map((cell) => cell.trim());
+    return plainInline(cells.filter(Boolean).join(", "));
+  }
+
+  const heading = /^#{1,6}\s+(.*?)(?:\s+#+)?$/.exec(line)?.[1] ?? /^\*\*[^*]+\*\*$/.exec(line)?.[0];
+  if (heading !== undefined) {
+    const text = plainInline(heading).trim();
+    return /[\p{L}\p{N}`)\]"']$/u.test(text) ? `${text}:` : text;
+  }
+
+  const item = /^[-*+]\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(line);
+  return item ? `• ${plainInline(item[1])}` : plainInline(line);
+}
+
+/** The start of a Markdown text as one plain line. Code blocks only count when there is nothing else. */
+export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): string {
+  const source = stripControls(markdown).replace(
+    /\[[^[\]\n]*\]\( *(?:\n *)?(?:[^\s()]|\([^()\n]*\))+(?:(?: +| *\n *)"[^"\n]*")? *(?:\n *)?\)/g,
+    (link) => (/\n *(?:~~~|```)/.test(link) ? link : link.replaceAll("\n", " ")),
+  );
+  let prose = "";
+  let code = "";
+  let fence: string | undefined;
+  let inComment = false;
+  let canStartIndentedCode = true;
+  const listIndents: number[] = [];
+
+  for (const rawLine of source.split("\n")) {
+    const line = rawLine.replace(/^[\s>]+/, "").trimEnd();
+    if (!line) {
+      canStartIndentedCode = true;
+      continue;
+    }
+    if (!fence && !inComment) {
+      const indent = rawLine.length - rawLine.trimStart().length;
+      while (indent < (listIndents.at(-1) ?? 0)) listIndents.pop();
+      if (canStartIndentedCode && indent >= (listIndents.at(-1) ?? 0) + 4) {
+        if (code.length <= maxLength) code += ` ${rawLine.trim()}`;
+        continue;
+      }
+      if (THEMATIC_BREAK.test(line)) {
+        canStartIndentedCode = true;
+        continue;
+      }
+      const item = /^ *(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/.exec(rawLine);
+      if (item) listIndents.push(item[0].length);
+    }
+    canStartIndentedCode = false;
+    const marker = inComment ? undefined : /^(?:`{3,}|~{3,})/.exec(line)?.[0];
+    if (fence) {
+      if (marker?.startsWith(fence) && marker === line) {
+        fence = undefined;
+        canStartIndentedCode = true;
+      } else if (code.length <= maxLength) code += ` ${line}`;
+      continue;
+    }
+    if (marker && (marker.startsWith("~") || !line.slice(marker.length).includes("`"))) {
+      fence = marker;
+      continue;
+    }
+
+    const visible = removeComments(line, inComment);
+    inComment = visible.inComment;
+    const text = plainLine(cutAtCharacter(visible.text.trim(), MAX_LINE_LENGTH))
+      .replace(/\s+/g, " ")
+      .trim();
+    if (text) prose += `${prose && " "}${text}`;
+    if (prose.length > maxLength) break;
+  }
+
+  return truncate(prose || code.replace(/\s+/g, " ").trim(), maxLength);
+}
+
+type SessionSource = Pick<ExtensionContext["sessionManager"], "getBranch" | "getSessionName">;
+
+/** The last assistant message of the run that just ended, never one of an earlier run. */
+function lastAssistantMessage(session: SessionSource | undefined) {
+  const branch = session?.getBranch() ?? [];
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i];
+    if (entry.type !== "message") continue;
+    if (entry.message.role === "assistant") return entry.message;
+    if (entry.message.role === "user") return undefined;
+  }
+  return undefined;
+}
+
+export function automaticTitle(cwd: string, session: SessionSource | undefined): string {
+  for (const name of [session?.getSessionName(), basename(cwd)]) {
+    const title = truncate(
+      stripControls(name ?? "")
+        .replace(/\s+/g, " ")
+        .trim(),
+      MAX_TITLE_LENGTH,
+    );
+    if (title) return title;
+  }
+  return "Pi";
+}
+
+export function automaticBody(
+  session: SessionSource | undefined,
+  { aborted, includeAnswer }: { aborted: boolean; includeAnswer: boolean },
+): string {
+  const message = lastAssistantMessage(session);
+  if (aborted || message?.stopReason === "aborted") return ABORTED;
+  if (message?.stopReason === "error") return FAILED;
+  if (!includeAnswer) return READY;
+  return plainExcerpt(joinAssistantText(message?.content, "\n\n")) || READY;
+}
