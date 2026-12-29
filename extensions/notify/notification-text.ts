@@ -143,12 +143,16 @@ function plainLine(line: string): string {
 
 /** The start of a Markdown text as one plain line. Code blocks only count when there is nothing else. */
 export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): string {
+  const source = stripControls(markdown).replace(
+    /\[[^[\]\n]*\]\( *(?:\n *)?(?:[^\s()]|\([^()\n]*\))+(?:(?: +| *\n *)"[^"\n]*")? *(?:\n *)?\)/g,
+    (link) => (/\n *(?:~~~|```)/.test(link) ? link : link.replaceAll("\n", " ")),
+  );
   let prose = "";
   let code = "";
   let fence: string | undefined;
   let inComment = false;
 
-  for (const rawLine of stripControls(markdown).split("\n")) {
+  for (const rawLine of source.split("\n")) {
     const line = rawLine.replace(/^[\s>]+/, "").trimEnd();
     if (!line) continue;
     const marker = inComment ? undefined : /^(?:`{3,}|~{3,})/.exec(line)?.[0];
