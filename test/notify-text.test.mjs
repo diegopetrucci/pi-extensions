@@ -109,6 +109,20 @@ test("notify shows the session's name and the start of the last answer", async (
   ]);
 });
 
+for (const [kind, answer, expected] of [
+  ["indented code", "Ready.\n\n    one()\n    two()\n\nNext.", "Ready. Next."],
+  ["code alone", "    **literal**\n    two()", "**literal** two()"],
+  ["adjacent blocks", "~~~js\none()\n~~~\n    two()\n\nNext.", "Next."],
+  ["a paragraph continuation", "One\n    two", "One two"],
+  ["tilde fences with backticks", "Ready.\n~~~lang`x`\none()\n~~~\nNext.", "Ready. Next."],
+]) {
+  test(`notify handles ${kind} in the answer`, async (t) => {
+    const { terminal, command } = await settle(t, { branch: [assistant(answer)] });
+    assert.deepEqual(terminal, osc777("pi-extensions", expected));
+    assert.equal(command.at(-1), expected);
+  });
+}
+
 test("notify titles fall back to the project folder and then to Pi", async (t) => {
   const branch = [user("q"), assistant("Answer.")];
   assert.deepEqual((await settle(t, { branch })).terminal, osc777("pi-extensions", "Answer."));
