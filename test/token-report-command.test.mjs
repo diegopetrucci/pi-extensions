@@ -622,6 +622,31 @@ test("buildTokensReportHtml renders Cache misses section with cards and worst ta
   assert.ok(cacheMissesIdx < timelineIdx, "Cache misses before Timeline");
 });
 
+for (const [previous, current, idleMs, rendered] of [
+  ["invalid", "2026-07-01T11:01:00Z", undefined, "—"],
+  ["2026-07-01T11:00:00Z", "invalid", undefined, "—"],
+  ["1970-01-01T00:00:00Z", "1970-01-01T00:00:01Z", 1000, "1s"],
+  ["2026-07-01T11:00:00Z", "2026-07-01T11:00:00Z", 0, "0s"],
+]) {
+  test(`cache miss idle gap from ${previous} to ${current} renders as ${rendered}`, () => {
+    const analysis = analyzeSessionEntries([
+      assistantEntry("a1", null, previous, {
+        usage: usage({ input: 6000, cacheRead: 2000, output: 100, cost: 0.01 }),
+      }),
+      assistantEntry("a2", "a1", current, {
+        usage: usage({ input: 8000, output: 100, cost: 0.016 }),
+      }),
+    ]);
+    assert.equal(analysis.cacheMisses.missedTokens, 8000);
+    assert.equal(analysis.cacheMisses.missedCost, 0.008);
+
+    const html = buildTokensReportHtml(analysis, { generatedAt: "2026-07-12T00:00:00Z" });
+    const gap = html.match(/<tr><td>2<\/td><td>([^<]*)<\/td><td>no<\/td>/)?.[1];
+    assert.equal(gap, rendered);
+    assert.equal(analysis.cacheMisses.worst[0].idleMs, idleMs);
+  });
+}
+
 test("buildTokensReportHtml renders Cache misses empty state when missCount is 0", () => {
   // makeMinimalAnalysis already defaults cacheMisses to missCount=0
   const analysis = makeMinimalAnalysis();
