@@ -51,13 +51,12 @@ function createReviewStateContext({
   };
 }
 
-function createGitPi(execImpl) {
-  return {
-    async exec(command, args, options) {
-      assert.ok(options?.timeout > 0);
-      return execImpl(command, args);
-    },
-  };
+function assertGitTimeouts(execCalls) {
+  assert.ok(execCalls.length > 0);
+  for (const [command, args, options] of execCalls) {
+    assert.equal(command, "git");
+    assert.ok(Number.isFinite(options?.timeout) && options.timeout > 0, args.join(" "));
+  }
 }
 
 function createResponseQueue(values, fallback = undefined) {
@@ -74,14 +73,10 @@ function createResponseQueue(values, fallback = undefined) {
 function createReviewHarness({ execImpl, branchEntries } = {}) {
   const harness = createExtensionHarness({ execImpl });
   const appendEntries = [];
-  const sentUserMessages = [];
 
   harness.pi.appendEntry = (customType, data) => {
     appendEntries.push({ customType, data });
     branchEntries?.push({ type: "custom", customType, data });
-  };
-  harness.pi.sendUserMessage = (message, options) => {
-    sentUserMessages.push({ message, options });
   };
 
   reviewExtension(harness.pi);
@@ -89,7 +84,6 @@ function createReviewHarness({ execImpl, branchEntries } = {}) {
   return {
     ...harness,
     appendEntries,
-    sentUserMessages,
     reviewHandler: harness.commands.get("review").handler,
     endReviewHandler: harness.commands.get("end-review").handler,
   };
@@ -228,48 +222,63 @@ function createCleanGitExec({
   };
 }
 
-test("review loads trusted project guidelines from next to the runtime config directory", async (t) => {
+test("review includes ancestor project guidelines only when the host confirms trust", async (t) => {
   const rootDir = mkdtempSync(path.join(os.tmpdir(), "review-guidelines-test-"));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  t.after(() => reviewTestApi.resetReviewRuntimeState());
   const projectDir = path.join(rootDir, "workspace", "sample-project");
   const nestedDir = path.join(projectDir, "packages", "app");
+  const guideline = "Focus on trusted project rules.";
 
   mkdirSync(path.join(projectDir, CONFIG_DIR_NAME), { recursive: true });
-  mkdirSync(path.join(projectDir, "docs"), { recursive: true });
   mkdirSync(nestedDir, { recursive: true });
-  writeFileSync(
-    path.join(projectDir, "REVIEW_GUIDELINES.md"),
-    "  Focus on trusted project rules.\n",
-  );
-  writeFileSync(path.join(projectDir, "docs", "REVIEW_GUIDELINES.md"), "Ignore me.\n");
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  writeFileSync(path.join(projectDir, "REVIEW_GUIDELINES.md"), `  ${guideline}\n`);
 
-  await assert.doesNotReject(async () => {
-    assert.equal(
-      await reviewTestApi.loadProjectReviewGuidelines(nestedDir),
-      "Focus on trusted project rules.",
-    );
-    assert.equal(
-      await reviewTestApi.loadProjectReviewGuidelines(path.join(rootDir, "workspace")),
-      null,
-    );
-  });
+  assert.equal(await reviewTestApi.loadProjectReviewGuidelines(nestedDir), guideline);
+  assert.equal(
+    await reviewTestApi.loadProjectReviewGuidelines(path.join(rootDir, "workspace")),
+    null,
+  );
+
+  for (const trusted of [true, false, undefined]) {
+    reviewTestApi.resetReviewRuntimeState();
+    const harness = createReviewHarness({ execImpl: createCleanGitExec() });
+    const { ctx } = createReviewCommandContext({
+      entries: ORIGIN_BRANCH,
+      selectResponses: ["Current session"],
+    });
+    ctx.cwd = nestedDir;
+    if (trusted !== undefined) ctx.isProjectTrusted = () => trusted;
+
+    await harness.reviewHandler("uncommitted", ctx);
+
+    assert.equal(harness.sentUserMessages.length, 1);
+    const [{ message }] = harness.sentUserMessages;
+    assert.match(message, /staged, unstaged, and untracked files/);
+    assert.equal(message.includes(guideline), trusted === true, `project trust: ${trusted}`);
+  }
 });
 
 test(
   "review parses blocking findings from findings sections and verdict fallbacks",
   { concurrency: false },
   () => {
-    const messageWithTaggedFinding = [
-      "## Findings",
-      "```md",
-      "- [P0] docs/example.md:1 Example only",
-      "```",
+    const findingsWithFencedExample = (...findings) =>
+      [
+        "## Findings",
+        "```md",
+        "- [P0] docs/example.md:1 Example only",
+        "```",
+        ...findings,
+        "",
+        "## Verdict",
+        "correct",
+      ].join("\n");
+
+    const messageWithTaggedFinding = findingsWithFencedExample(
       "### [P2] src/review.ts:42 Drops review state on tree switch",
       "This breaks active reviews after navigation.",
-      "",
-      "## Verdict",
-      "correct",
-    ].join("\n");
+    );
 
     const messageWithOnlyLowPriority = [
       "## Findings",
@@ -286,6 +295,7 @@ test(
       "- (none)",
     ].join("\n");
 
+    assert.equal(reviewTestApi.hasBlockingReviewFindings(findingsWithFencedExample()), false);
     assert.equal(reviewTestApi.hasBlockingReviewFindings(messageWithTaggedFinding), true);
     assert.equal(reviewTestApi.hasBlockingReviewFindings(messageWithOnlyLowPriority), false);
     assert.equal(reviewTestApi.hasBlockingReviewFindings(messageUsingVerdictFallback), true);
@@ -562,18 +572,20 @@ test(
   "review prompt helpers build merge-base prompts, fallback prompts, and final prompt sections",
   { concurrency: false },
   async () => {
-    const mergeBasePi = createGitPi(async (_command, args) => {
-      if (args[0] === "rev-parse") {
-        return { stdout: "origin/main\n", stderr: "", code: 0 };
-      }
-      if (args[0] === "merge-base") {
-        return { stdout: "abc123def\n", stderr: "", code: 0 };
-      }
-      throw new Error(`Unexpected git call: ${args.join(" ")}`);
+    const mergeBase = createExtensionHarness({
+      execImpl: async (_command, args) => {
+        if (args[0] === "rev-parse") {
+          return { stdout: "origin/main\n", stderr: "", code: 0 };
+        }
+        if (args[0] === "merge-base") {
+          return { stdout: "abc123def\n", stderr: "", code: 0 };
+        }
+        throw new Error(`Unexpected git call: ${args.join(" ")}`);
+      },
     });
 
     const basePrompt = await reviewTestApi.buildReviewPrompt(
-      mergeBasePi,
+      mergeBase.pi,
       { type: "baseBranch", branch: "main" },
       { includeLocalChanges: true },
     );
@@ -581,7 +593,7 @@ test(
     assert.match(basePrompt, /Also include local working-tree changes/);
 
     const mergeBasePullRequestPrompt = await reviewTestApi.buildReviewPrompt(
-      mergeBasePi,
+      mergeBase.pi,
       { type: "pullRequest", prNumber: 12, baseBranch: "main", title: "Fix parser" },
       { includeLocalChanges: true },
     );
@@ -595,12 +607,16 @@ test(
     );
     assert.match(mergeBasePullRequestPrompt, /Also include local working-tree changes/);
 
-    const fallbackPi = createGitPi(async () => ({
-      stdout: "",
-      stderr: "missing upstream",
-      code: 1,
-    }));
-    const branchFallbackPrompt = await reviewTestApi.buildReviewPrompt(fallbackPi, {
+    assertGitTimeouts(mergeBase.execCalls);
+
+    const fallback = createExtensionHarness({
+      execImpl: async () => ({
+        stdout: "",
+        stderr: "missing upstream",
+        code: 1,
+      }),
+    });
+    const branchFallbackPrompt = await reviewTestApi.buildReviewPrompt(fallback.pi, {
       type: "baseBranch",
       branch: "release",
     });
@@ -609,7 +625,7 @@ test(
       /Start by finding the merge diff between the current branch and release's upstream/i,
     );
 
-    const pullRequestPrompt = await reviewTestApi.buildReviewPrompt(fallbackPi, {
+    const pullRequestPrompt = await reviewTestApi.buildReviewPrompt(fallback.pi, {
       type: "pullRequest",
       prNumber: 12,
       baseBranch: "main",
@@ -618,6 +634,15 @@ test(
     assert.match(
       pullRequestPrompt,
       /Start by finding the merge base between the current branch and main/i,
+    );
+
+    assertGitTimeouts(fallback.execCalls);
+    assert.deepEqual(
+      fallback.execCalls.map(([, args]) => args).filter(([command]) => command === "merge-base"),
+      [
+        ["merge-base", "HEAD", "release"],
+        ["merge-base", "HEAD", "main"],
+      ],
     );
 
     assert.equal(
@@ -666,20 +691,20 @@ test("review prompts preserve literal replacement tokens and placeholder-like in
   const title = "Keep {baseBranch} {mergeBaseSha} $& $$";
   const sha = "$&{title}";
   const branch = "release/$&-{mergeBaseSha}";
-  const fallback = createGitPi(async () => ({ code: 1, stdout: "" }));
-  const merged = createGitPi(async () => ({ code: 0, stdout: "abc123" }));
+  const fallback = createExtensionHarness({ execImpl: async () => ({ code: 1, stdout: "" }) });
+  const merged = createExtensionHarness({ execImpl: async () => ({ code: 0, stdout: "abc123" }) });
 
-  const folder = await buildReviewPrompt(fallback, { type: "folder", paths: [path] });
+  const folder = await buildReviewPrompt(fallback.pi, { type: "folder", paths: [path] });
   assert.ok(folder.includes(path));
-  const commit = await buildReviewPrompt(fallback, { type: "commit", sha, title });
+  const commit = await buildReviewPrompt(fallback.pi, { type: "commit", sha, title });
   assert.ok(commit.includes(`commit ${sha} ("${title}")`));
-  const untitled = await buildReviewPrompt(fallback, { type: "commit", sha });
+  const untitled = await buildReviewPrompt(fallback.pi, { type: "commit", sha });
   assert.ok(untitled.includes(`commit ${sha}.`));
 
-  for (const pi of [merged, fallback]) {
+  for (const { pi, execCalls } of [merged, fallback]) {
     const base = await buildReviewPrompt(pi, { type: "baseBranch", branch });
     assert.ok(base.includes(`base branch '${branch}'`));
-    if (pi === fallback) assert.ok(base.includes(`${branch}@{upstream}`));
+    if (pi === fallback.pi) assert.ok(base.includes(`${branch}@{upstream}`));
     const pr = await buildReviewPrompt(pi, {
       type: "pullRequest",
       prNumber: 12,
@@ -687,6 +712,7 @@ test("review prompts preserve literal replacement tokens and placeholder-like in
       title,
     });
     assert.ok(pr.includes(`#12 ("${title}") against the base branch '${branch}'`));
+    assertGitTimeouts(execCalls);
   }
 });
 
@@ -1277,10 +1303,8 @@ test(
   },
 );
 
-test(
-  "end-review late success after escape clears review state, warns, and suppresses follow-up actions",
-  { concurrency: false },
-  async () => {
+for (const action of ["Return and summarize", "Return and fix findings"]) {
+  test(`end-review late success after escape suppresses ${action}`, async () => {
     reviewTestApi.resetReviewRuntimeState();
 
     const branchEntries = [
@@ -1304,7 +1328,7 @@ test(
       hasUI: true,
       mode: "tui",
       branchEntries,
-      selectResponses: ["Return and summarize"],
+      selectResponses: [action],
       customResponses: [
         (renderer) =>
           new Promise((resolve) => {
@@ -1335,6 +1359,7 @@ test(
     });
 
     await Promise.resolve();
+    assert.ok(context.selectCalls[0].items.includes(action));
     assert.ok(loader);
 
     loader.loader.onAbort();
@@ -1374,8 +1399,8 @@ test(
     ]);
     assert.deepEqual(harness.sentUserMessages, []);
     assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, undefined);
-  },
-);
+  });
+}
 
 test(
   "review summary prompt preserves the required handoff sections and reviewer callout guidance",
@@ -1617,7 +1642,6 @@ function createLoopSession({ initialBranch, replies, mode = "tui", lateSuccess =
   let counter = 0;
   let preflight = false;
   let streaming = false;
-  const sent = [];
   const navigations = [];
   const addEntry = (entry) => {
     const id = entry.id ?? `e${++counter}`;
@@ -1668,8 +1692,9 @@ function createLoopSession({ initialBranch, replies, mode = "tui", lateSuccess =
       if (data?.originId) reviewOrigin = data.originId;
       addEntry({ type: "custom", customType, data });
     };
-    harness.pi.sendUserMessage = (message) => {
-      sent.push(message);
+    const sendUserMessage = harness.pi.sendUserMessage;
+    harness.pi.sendUserMessage = (message, options) => {
+      sendUserMessage(message, options);
       const reply = replies.shift();
       if (!reply) return;
       preflight = true;
@@ -1691,7 +1716,7 @@ function createLoopSession({ initialBranch, replies, mode = "tui", lateSuccess =
     };
   };
 
-  return { ...context, attach, sent, navigations };
+  return { ...context, attach, navigations };
 }
 
 async function runLoopScenario(options) {
@@ -1712,7 +1737,12 @@ async function runLoopScenario(options) {
   const session = createLoopSession(options);
   session.attach(harness);
   await harness.reviewHandler("uncommitted", session.ctx);
-  return session;
+  return { ...session, sent: harness.sentUserMessages };
+}
+
+function assertFixFollowUp({ message, options }) {
+  assert.match(message, /implement the review findings/i);
+  assert.equal(options?.deliverAs, "followUp");
 }
 
 const ORIGIN_BRANCH = [
@@ -1761,7 +1791,7 @@ for (const [name, text, shouldFix] of [
     });
 
     assert.equal(session.sent.length, shouldFix ? 3 : 1);
-    if (shouldFix) assert.match(session.sent[1], /implement the review findings/i);
+    if (shouldFix) assertFixFollowUp(session.sent[1]);
     assert.match(session.notifications.at(-1).message, /Loop fixing complete/);
   });
 }
@@ -1777,7 +1807,7 @@ for (const [name, initialBranch] of [
     });
 
     assert.equal(session.sent.length, 3); // review, fix, review
-    assert.match(session.sent[1], /fix/i);
+    assertFixFollowUp(session.sent[1]);
     assert.ok(session.notifications.some((n) => n.message.startsWith("Loop fixing complete")));
     assert.ok(session.notifications.every((n) => n.level !== "error"));
   });
