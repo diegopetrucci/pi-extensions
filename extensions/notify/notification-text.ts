@@ -122,8 +122,10 @@ function plainInline(markdown: string): string {
     .replace(/\0(\d+)\0/g, (_, index: string) => literals[Number(index)]);
 }
 
+const THEMATIC_BREAK = /^([-*_])(?:\s*\1){2,}$/;
+
 function plainLine(line: string): string {
-  if (/^([-*_])(?:\s*\1){2,}$/.test(line) || /^(?:=+|--)$/.test(line)) return "";
+  if (THEMATIC_BREAK.test(line) || /^(?:=+|--)$/.test(line)) return "";
   if (/^\[[^\]]+\]:\s/.test(line)) return "";
   if (line.startsWith("|")) {
     if (/^[\s|:-]+$/.test(line)) return "";
@@ -165,6 +167,10 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
       while (indent < (listIndents.at(-1) ?? 0)) listIndents.pop();
       if (canStartIndentedCode && indent >= (listIndents.at(-1) ?? 0) + 4) {
         if (code.length <= maxLength) code += ` ${rawLine.trim()}`;
+        continue;
+      }
+      if (THEMATIC_BREAK.test(line)) {
+        canStartIndentedCode = true;
         continue;
       }
       const item = /^ *(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/.exec(rawLine);

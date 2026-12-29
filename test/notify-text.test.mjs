@@ -123,6 +123,8 @@ for (const [kind, answer, expected] of [
     "• Build • Compile details Packaged.",
   ],
   ["code after a list", "- Build\n\nDone.\n\n    code()", "• Build Done."],
+  ["code after a star rule", "Done.\n\n* * *\n\n    sample()\n\nNext.", "Done. Next."],
+  ["code after a dash rule", "Done.\n\n- - -\n    sample()\n\nNext.", "Done. Next."],
   ["indented code", "Ready.\n\n    one()\n    two()\n\nNext.", "Ready. Next."],
   ["code alone", "    **literal**\n    two()", "**literal** two()"],
   ["adjacent blocks", "~~~js\none()\n~~~\n    two()\n\nNext.", "Next."],
