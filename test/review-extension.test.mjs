@@ -51,13 +51,12 @@ function createReviewStateContext({
   };
 }
 
-function createGitPi(execImpl) {
-  return {
-    async exec(command, args, options) {
-      assert.ok(options?.timeout > 0);
-      return execImpl(command, args);
-    },
-  };
+function assertGitTimeouts(execCalls) {
+  assert.ok(execCalls.length > 0);
+  for (const [command, args, options] of execCalls) {
+    assert.equal(command, "git");
+    assert.ok(Number.isFinite(options?.timeout) && options.timeout > 0, args.join(" "));
+  }
 }
 
 function createResponseQueue(values, fallback = undefined) {
@@ -573,18 +572,20 @@ test(
   "review prompt helpers build merge-base prompts, fallback prompts, and final prompt sections",
   { concurrency: false },
   async () => {
-    const mergeBasePi = createGitPi(async (_command, args) => {
-      if (args[0] === "rev-parse") {
-        return { stdout: "origin/main\n", stderr: "", code: 0 };
-      }
-      if (args[0] === "merge-base") {
-        return { stdout: "abc123def\n", stderr: "", code: 0 };
-      }
-      throw new Error(`Unexpected git call: ${args.join(" ")}`);
+    const mergeBase = createExtensionHarness({
+      execImpl: async (_command, args) => {
+        if (args[0] === "rev-parse") {
+          return { stdout: "origin/main\n", stderr: "", code: 0 };
+        }
+        if (args[0] === "merge-base") {
+          return { stdout: "abc123def\n", stderr: "", code: 0 };
+        }
+        throw new Error(`Unexpected git call: ${args.join(" ")}`);
+      },
     });
 
     const basePrompt = await reviewTestApi.buildReviewPrompt(
-      mergeBasePi,
+      mergeBase.pi,
       { type: "baseBranch", branch: "main" },
       { includeLocalChanges: true },
     );
@@ -592,7 +593,7 @@ test(
     assert.match(basePrompt, /Also include local working-tree changes/);
 
     const mergeBasePullRequestPrompt = await reviewTestApi.buildReviewPrompt(
-      mergeBasePi,
+      mergeBase.pi,
       { type: "pullRequest", prNumber: 12, baseBranch: "main", title: "Fix parser" },
       { includeLocalChanges: true },
     );
@@ -606,12 +607,16 @@ test(
     );
     assert.match(mergeBasePullRequestPrompt, /Also include local working-tree changes/);
 
-    const fallbackPi = createGitPi(async () => ({
-      stdout: "",
-      stderr: "missing upstream",
-      code: 1,
-    }));
-    const branchFallbackPrompt = await reviewTestApi.buildReviewPrompt(fallbackPi, {
+    assertGitTimeouts(mergeBase.execCalls);
+
+    const fallback = createExtensionHarness({
+      execImpl: async () => ({
+        stdout: "",
+        stderr: "missing upstream",
+        code: 1,
+      }),
+    });
+    const branchFallbackPrompt = await reviewTestApi.buildReviewPrompt(fallback.pi, {
       type: "baseBranch",
       branch: "release",
     });
@@ -620,7 +625,7 @@ test(
       /Start by finding the merge diff between the current branch and release's upstream/i,
     );
 
-    const pullRequestPrompt = await reviewTestApi.buildReviewPrompt(fallbackPi, {
+    const pullRequestPrompt = await reviewTestApi.buildReviewPrompt(fallback.pi, {
       type: "pullRequest",
       prNumber: 12,
       baseBranch: "main",
@@ -629,6 +634,15 @@ test(
     assert.match(
       pullRequestPrompt,
       /Start by finding the merge base between the current branch and main/i,
+    );
+
+    assertGitTimeouts(fallback.execCalls);
+    assert.deepEqual(
+      fallback.execCalls.map(([, args]) => args).filter(([command]) => command === "merge-base"),
+      [
+        ["merge-base", "HEAD", "release"],
+        ["merge-base", "HEAD", "main"],
+      ],
     );
 
     assert.equal(
@@ -677,20 +691,20 @@ test("review prompts preserve literal replacement tokens and placeholder-like in
   const title = "Keep {baseBranch} {mergeBaseSha} $& $$";
   const sha = "$&{title}";
   const branch = "release/$&-{mergeBaseSha}";
-  const fallback = createGitPi(async () => ({ code: 1, stdout: "" }));
-  const merged = createGitPi(async () => ({ code: 0, stdout: "abc123" }));
+  const fallback = createExtensionHarness({ execImpl: async () => ({ code: 1, stdout: "" }) });
+  const merged = createExtensionHarness({ execImpl: async () => ({ code: 0, stdout: "abc123" }) });
 
-  const folder = await buildReviewPrompt(fallback, { type: "folder", paths: [path] });
+  const folder = await buildReviewPrompt(fallback.pi, { type: "folder", paths: [path] });
   assert.ok(folder.includes(path));
-  const commit = await buildReviewPrompt(fallback, { type: "commit", sha, title });
+  const commit = await buildReviewPrompt(fallback.pi, { type: "commit", sha, title });
   assert.ok(commit.includes(`commit ${sha} ("${title}")`));
-  const untitled = await buildReviewPrompt(fallback, { type: "commit", sha });
+  const untitled = await buildReviewPrompt(fallback.pi, { type: "commit", sha });
   assert.ok(untitled.includes(`commit ${sha}.`));
 
-  for (const pi of [merged, fallback]) {
+  for (const { pi, execCalls } of [merged, fallback]) {
     const base = await buildReviewPrompt(pi, { type: "baseBranch", branch });
     assert.ok(base.includes(`base branch '${branch}'`));
-    if (pi === fallback) assert.ok(base.includes(`${branch}@{upstream}`));
+    if (pi === fallback.pi) assert.ok(base.includes(`${branch}@{upstream}`));
     const pr = await buildReviewPrompt(pi, {
       type: "pullRequest",
       prNumber: 12,
@@ -698,6 +712,7 @@ test("review prompts preserve literal replacement tokens and placeholder-like in
       title,
     });
     assert.ok(pr.includes(`#12 ("${title}") against the base branch '${branch}'`));
+    assertGitTimeouts(execCalls);
   }
 });
 
