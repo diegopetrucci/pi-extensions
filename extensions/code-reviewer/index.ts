@@ -21,6 +21,7 @@ import {
   type ModelSelectionContext as SelectionContext,
   hasModelScope,
   getAutoSelectableModels,
+  modelKey,
 } from "./model-scope.ts";
 import {
   PROVIDER_MODEL_PREFERENCES,
@@ -377,7 +378,7 @@ async function selectCodeReviewerModel(
       "provider" in group ? group.provider : undefined,
     );
     for (const model of orderedModels) {
-      const key = `${model.provider}::${model.id}`;
+      const key = modelKey(model);
       if (seen.has(key)) continue;
       seen.add(key);
       ordered.push(model);
