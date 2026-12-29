@@ -74,14 +74,10 @@ function createResponseQueue(values, fallback = undefined) {
 function createReviewHarness({ execImpl, branchEntries } = {}) {
   const harness = createExtensionHarness({ execImpl });
   const appendEntries = [];
-  const sentUserMessages = [];
 
   harness.pi.appendEntry = (customType, data) => {
     appendEntries.push({ customType, data });
     branchEntries?.push({ type: "custom", customType, data });
-  };
-  harness.pi.sendUserMessage = (message, options) => {
-    sentUserMessages.push({ message, options });
   };
 
   reviewExtension(harness.pi);
@@ -89,7 +85,6 @@ function createReviewHarness({ execImpl, branchEntries } = {}) {
   return {
     ...harness,
     appendEntries,
-    sentUserMessages,
     reviewHandler: harness.commands.get("review").handler,
     endReviewHandler: harness.commands.get("end-review").handler,
   };
@@ -1633,7 +1628,6 @@ function createLoopSession({ initialBranch, replies, mode = "tui", lateSuccess =
   let counter = 0;
   let preflight = false;
   let streaming = false;
-  const sent = [];
   const navigations = [];
   const addEntry = (entry) => {
     const id = entry.id ?? `e${++counter}`;
@@ -1684,8 +1678,9 @@ function createLoopSession({ initialBranch, replies, mode = "tui", lateSuccess =
       if (data?.originId) reviewOrigin = data.originId;
       addEntry({ type: "custom", customType, data });
     };
-    harness.pi.sendUserMessage = (message) => {
-      sent.push(message);
+    const sendUserMessage = harness.pi.sendUserMessage;
+    harness.pi.sendUserMessage = (message, options) => {
+      sendUserMessage(message, options);
       const reply = replies.shift();
       if (!reply) return;
       preflight = true;
@@ -1707,7 +1702,7 @@ function createLoopSession({ initialBranch, replies, mode = "tui", lateSuccess =
     };
   };
 
-  return { ...context, attach, sent, navigations };
+  return { ...context, attach, navigations };
 }
 
 async function runLoopScenario(options) {
@@ -1728,7 +1723,12 @@ async function runLoopScenario(options) {
   const session = createLoopSession(options);
   session.attach(harness);
   await harness.reviewHandler("uncommitted", session.ctx);
-  return session;
+  return { ...session, sent: harness.sentUserMessages };
+}
+
+function assertFixFollowUp({ message, options }) {
+  assert.match(message, /implement the review findings/i);
+  assert.equal(options?.deliverAs, "followUp");
 }
 
 const ORIGIN_BRANCH = [
@@ -1777,7 +1777,7 @@ for (const [name, text, shouldFix] of [
     });
 
     assert.equal(session.sent.length, shouldFix ? 3 : 1);
-    if (shouldFix) assert.match(session.sent[1], /implement the review findings/i);
+    if (shouldFix) assertFixFollowUp(session.sent[1]);
     assert.match(session.notifications.at(-1).message, /Loop fixing complete/);
   });
 }
@@ -1793,7 +1793,7 @@ for (const [name, initialBranch] of [
     });
 
     assert.equal(session.sent.length, 3); // review, fix, review
-    assert.match(session.sent[1], /fix/i);
+    assertFixFollowUp(session.sent[1]);
     assert.ok(session.notifications.some((n) => n.message.startsWith("Loop fixing complete")));
     assert.ok(session.notifications.every((n) => n.level !== "error"));
   });
