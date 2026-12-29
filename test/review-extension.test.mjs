@@ -1303,10 +1303,8 @@ test(
   },
 );
 
-test(
-  "end-review late success after escape clears review state, warns, and suppresses follow-up actions",
-  { concurrency: false },
-  async () => {
+for (const action of ["Return and summarize", "Return and fix findings"]) {
+  test(`end-review late success after escape suppresses ${action}`, async () => {
     reviewTestApi.resetReviewRuntimeState();
 
     const branchEntries = [
@@ -1330,7 +1328,7 @@ test(
       hasUI: true,
       mode: "tui",
       branchEntries,
-      selectResponses: ["Return and summarize"],
+      selectResponses: [action],
       customResponses: [
         (renderer) =>
           new Promise((resolve) => {
@@ -1361,6 +1359,7 @@ test(
     });
 
     await Promise.resolve();
+    assert.ok(context.selectCalls[0].items.includes(action));
     assert.ok(loader);
 
     loader.loader.onAbort();
@@ -1400,8 +1399,8 @@ test(
     ]);
     assert.deepEqual(harness.sentUserMessages, []);
     assert.equal(reviewTestApi.getReviewRuntimeState().reviewOriginId, undefined);
-  },
-);
+  });
+}
 
 test(
   "review summary prompt preserves the required handoff sections and reviewer callout guidance",
