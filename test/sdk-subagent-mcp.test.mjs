@@ -36,6 +36,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { sharedConsumers } from "./support/shared-consumers.mjs";
 import { setAgentDirEnv } from "./support/environment.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -141,6 +142,15 @@ const EXTENSIONS = [
     baseTools: ["read", "grep", "find", "ls", "web_search", "fetch_url"],
   },
 ];
+
+test("SDK session fixtures cover every isolated session consumer", () => {
+  assert.deepEqual(
+    EXTENSIONS.map(({ label }) => label).sort(),
+    sharedConsumers("shared/subagent-runtime/isolated-session.ts")
+      .map(({ name }) => name)
+      .sort(),
+  );
+});
 
 // ---------------------------------------------------------------------------
 // Shared helpers

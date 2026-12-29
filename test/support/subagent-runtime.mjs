@@ -5,22 +5,16 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createExtensionHarness } from "../extension-test-helpers.mjs";
 import { setAgentDirEnv } from "./environment.mjs";
+import { sharedConsumers } from "./shared-consumers.mjs";
 
-const sdkToolRoles = [
-  "developer",
-  "code-reviewer",
-  "librarian",
-  "triage-comments",
-  "diff-summarizer",
-  "repo-scout",
-  "test-runner",
-  "web-scout",
-];
-
+export const tools = sharedConsumers("shared/subagent-runtime/subagent-runtime.ts")
+  .map(({ name }) => name)
+  .filter((role) => role !== "agent-workflow-audit");
+const cliRoles = sharedConsumers("shared/subagent-cli/cli-role.ts").map(({ name }) => name);
 export const toolNames = Object.fromEntries(
-  [...sdkToolRoles, "oracle", "contrarian"].map((role) => [role, role.replaceAll("-", "_")]),
+  [...tools, ...cliRoles].map((role) => [role, role.replaceAll("-", "_")]),
 );
-export const tools = sdkToolRoles;
+
 export async function createRuntimeFixture(
   t,
   { fallback = false, tokenSize, tokensPerSecond } = {},
