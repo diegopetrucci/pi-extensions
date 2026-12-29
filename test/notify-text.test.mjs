@@ -109,6 +109,35 @@ test("notify shows the session's name and the start of the last answer", async (
   ]);
 });
 
+for (const [kind, answer, expected] of [
+  [
+    "nested bullets",
+    "- Build\n\n    - Compile\n    - Package\n\n- Ship",
+    "• Build • Compile • Package • Ship",
+  ],
+  ["ordered list prose", "1. Build\n\n    Compiled.\n\n2. Ship", "1. Build Compiled. 2. Ship"],
+  ["code within a list", "- Build\n\n      compile()\n\n- Ship", "• Build • Ship"],
+  [
+    "a return to the parent item",
+    "- Build\n\n    - Compile\n\n      details\n\n    Packaged.",
+    "• Build • Compile details Packaged.",
+  ],
+  ["code after a list", "- Build\n\nDone.\n\n    code()", "• Build Done."],
+  ["code after a star rule", "Done.\n\n* * *\n\n    sample()\n\nNext.", "Done. Next."],
+  ["code after a dash rule", "Done.\n\n- - -\n    sample()\n\nNext.", "Done. Next."],
+  ["indented code", "Ready.\n\n    one()\n    two()\n\nNext.", "Ready. Next."],
+  ["code alone", "    **literal**\n    two()", "**literal** two()"],
+  ["adjacent blocks", "~~~js\none()\n~~~\n    two()\n\nNext.", "Next."],
+  ["a paragraph continuation", "One\n    two", "One two"],
+  ["tilde fences with backticks", "Ready.\n~~~lang`x`\none()\n~~~\nNext.", "Ready. Next."],
+]) {
+  test(`notify handles ${kind} in the answer`, async (t) => {
+    const { terminal, command } = await settle(t, { branch: [assistant(answer)] });
+    assert.deepEqual(terminal, osc777("pi-extensions", expected));
+    assert.equal(command.at(-1), expected);
+  });
+}
+
 test("notify titles fall back to the project folder and then to Pi", async (t) => {
   const branch = [user("q"), assistant("Answer.")];
   assert.deepEqual((await settle(t, { branch })).terminal, osc777("pi-extensions", "Answer."));
@@ -161,6 +190,16 @@ test("notify keeps a configured title and body exactly, however the run ended", 
   assert.deepEqual(blank.terminal, osc777("pi-extensions", ""));
   const titled = await settle(t, { branch, name: "Named", config: { title: "Mine" } });
   assert.deepEqual(titled.terminal, osc777("Mine", "Answer."));
+});
+
+test("notify keeps wrapped link destinations out of both previews", async (t) => {
+  const { terminal, command } = await settle(t, {
+    branch: [
+      assistant("Read [the notes](\n  https://example.test/a_(b)\n). Then [reply](\n/ticket)."),
+    ],
+  });
+  assert.deepEqual(terminal, osc777("pi-extensions", "Read the notes. Then reply."));
+  assert.equal(command.at(-1), "Read the notes. Then reply.");
 });
 
 test("includeLastAssistantMessage false keeps the answer out", async (t) => {
@@ -290,6 +329,11 @@ for (const [name, markdown, expected] of [
     '[docs](https://a.test/b_(c) "T"), ![chart](data:x), [ref][1], <https://b.test/x_y_z>[^1]\n\n[1]: https://c.test',
     "docs, chart, ref, https://b.test/x_y_z",
   ],
+  ["a fence after an unfinished link", "Intro [x](\n~~~\n)\ncode\n~~~\nNext.", "Intro x Next."],
+  ["an unfinished link before a new paragraph", 'See [one](x\n\n  "two")', 'See one "two")'],
+  ["wrapped image", "![chart](\nimage.png\n) is ready.", "chart is ready."],
+  ["wrapped title", '[notes](https://a.test\n  "title") here', "notes here"],
+  ["a link beside a new paragraph", "See [one](x).\n\n(two)", "See one. (two)"],
   ["code that looks like a link", "`list[i](x)` works", "list[i](x) works"],
   ["lists", "Fixed:\n- one\n* [x] two\n  1. three", "Fixed: • one • two 1. three"],
   ["quote and rules", "> quoted\n\n---\n* * *\nTitle\n===\ntext", "quoted Title text"],
@@ -365,6 +409,8 @@ test("plainExcerpt stays quick on long hostile text", () => {
     "`",
     "``a`",
     "[a](( ",
+    "[a](\npath_(x)\n",
+    "[a](path                 ",
     "[",
     "<a ",
     "<!--",
