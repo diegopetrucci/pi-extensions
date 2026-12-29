@@ -242,6 +242,45 @@ test("code_reviewer auto-selection prefers an opposite provider and model family
   );
 });
 
+test("code_reviewer keeps the first ranked fallback for each model identity", async (t) => {
+  const { selectCodeReviewerModel } = await loadCodeReviewerTestUtils();
+  const current = { provider: "openai", id: "gpt-5.5" };
+  const preferred = { provider: "CUSTOM", id: "A", reasoning: true };
+  const opposite = { provider: "anthropic", id: "claude-opus-4.8", reasoning: true };
+  const cases = [
+    ...["::", "/"].map((delimiter) => {
+      const left = { provider: `a${delimiter}b`, id: "c" };
+      const right = { provider: "a", id: `b${delimiter}c` };
+      return {
+        name: `keeps distinct pairs containing ${delimiter}`,
+        available: [left, right],
+        expected: [left, right],
+      };
+    }),
+    {
+      name: "keeps the higher-ranked case variant even when listed last",
+      available: [{ provider: "custom", id: "a" }, preferred],
+      expected: [preferred],
+    },
+    {
+      name: "skips repeats across groups without changing fallback order",
+      available: [current, preferred, opposite],
+      expected: [opposite, preferred, current],
+    },
+  ];
+
+  for (const { name, available, expected } of cases) {
+    await t.test(name, async () => {
+      const result = await selectCodeReviewerModel(
+        createModelSelectionContext({ model: current, available }),
+      );
+      assert.equal(result.ok, true);
+      assert.equal(result.selection, expected[0]);
+      assert.deepEqual(result.ordered, expected);
+    });
+  }
+});
+
 test("code_reviewer Bedrock selection keeps Sonnet 5 ahead of GPT-6.1 Sol", async () => {
   const { selectCodeReviewerModel } = await loadCodeReviewerTestUtils();
   const result = await selectCodeReviewerModel(
