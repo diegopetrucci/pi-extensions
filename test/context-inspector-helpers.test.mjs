@@ -227,11 +227,18 @@ test("context-inspector excludes bounded nested-call metadata from attribution",
       },
     },
   ];
+  const parentOnly = structuredClone(entries);
+  delete parentOnly[1].message.nestedCalls;
+  const attribution = (segments) => segments.map(({ category, tokens }) => ({ category, tokens }));
   const result = analyzeEntries(entries, false);
+  assert.deepEqual(
+    attribution(result.segments),
+    attribution(analyzeEntries(parentOnly, false).segments),
+  );
+  assert.doesNotMatch(JSON.stringify(result.segments), /\/secret/);
   const toolResults = result.segments.filter((segment) => segment.category === "toolResults");
   assert.equal(toolResults.length, 1);
   assert.match(toolResults[0].detail, /parent result only/);
-  assert.doesNotMatch(toolResults[0].detail, /\/secret/);
   assert.match(toolResults[0].note, /bounded nested tool call.*incompletely/);
 });
 
