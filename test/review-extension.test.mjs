@@ -259,17 +259,22 @@ test(
   "review parses blocking findings from findings sections and verdict fallbacks",
   { concurrency: false },
   () => {
-    const messageWithTaggedFinding = [
-      "## Findings",
-      "```md",
-      "- [P0] docs/example.md:1 Example only",
-      "```",
+    const findingsWithFencedExample = (...findings) =>
+      [
+        "## Findings",
+        "```md",
+        "- [P0] docs/example.md:1 Example only",
+        "```",
+        ...findings,
+        "",
+        "## Verdict",
+        "correct",
+      ].join("\n");
+
+    const messageWithTaggedFinding = findingsWithFencedExample(
       "### [P2] src/review.ts:42 Drops review state on tree switch",
       "This breaks active reviews after navigation.",
-      "",
-      "## Verdict",
-      "correct",
-    ].join("\n");
+    );
 
     const messageWithOnlyLowPriority = [
       "## Findings",
@@ -286,6 +291,7 @@ test(
       "- (none)",
     ].join("\n");
 
+    assert.equal(reviewTestApi.hasBlockingReviewFindings(findingsWithFencedExample()), false);
     assert.equal(reviewTestApi.hasBlockingReviewFindings(messageWithTaggedFinding), true);
     assert.equal(reviewTestApi.hasBlockingReviewFindings(messageWithOnlyLowPriority), false);
     assert.equal(reviewTestApi.hasBlockingReviewFindings(messageUsingVerdictFallback), true);
