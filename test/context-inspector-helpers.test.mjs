@@ -11,10 +11,14 @@ const contextInspectorModule = await import(
 );
 const { analyzeEntries, buildReportData } = contextInspectorModule.__testing;
 
-function createPi({ tools = [], thinkingLevel = "high" } = {}) {
+function createPi({
+  tools = [],
+  activeTools = tools.map((tool) => tool.name),
+  thinkingLevel = "high",
+} = {}) {
   return {
     getActiveTools() {
-      return tools.map((tool) => tool.name);
+      return activeTools;
     },
     getAllTools() {
       return tools;
@@ -355,6 +359,31 @@ test("context-inspector current context applies projection omissions and replace
     ).entryId,
     "replaced-user",
   );
+});
+
+test("context-inspector attributes schema overhead only to active tools", () => {
+  const active = {
+    name: "lookup",
+    parameters: { type: "object", properties: { queryMarker: { type: "string" } } },
+  };
+  const inactive = {
+    name: "archive",
+    parameters: { type: "object", properties: { archiveMarker: { type: "string" } } },
+  };
+  const current = (tools) =>
+    buildReportData(
+      createPi({ tools, activeTools: [active.name] }),
+      createContext({ branchEntries: [] }),
+      { defaultDataset: "current", redact: false },
+    ).datasets.current;
+  const { segments, stats } = current([inactive, active]);
+  const schemas = segments.filter((segment) => segment.category === "toolSchemas");
+  assert.equal(schemas.length, 1);
+  assert.match(schemas[0].detail, /queryMarker/);
+  assert.doesNotMatch(JSON.stringify(segments), /archiveMarker/);
+  const schemaTokens = (stats) => stats.categories.find(({ id }) => id === "toolSchemas")?.tokens;
+  assert.ok(schemaTokens(stats) > 0);
+  assert.equal(schemaTokens(stats), schemaTokens(current([active]).stats));
 });
 
 test("context-inspector projection uses Pi 0.87 compaction provenance without double-counting system overhead or stale summaries", () => {
