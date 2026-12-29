@@ -163,6 +163,16 @@ test("notify keeps a configured title and body exactly, however the run ended", 
   assert.deepEqual(titled.terminal, osc777("Mine", "Answer."));
 });
 
+test("notify keeps wrapped link destinations out of both previews", async (t) => {
+  const { terminal, command } = await settle(t, {
+    branch: [
+      assistant("Read [the notes](\n  https://example.test/a_(b)\n). Then [reply](\n/ticket)."),
+    ],
+  });
+  assert.deepEqual(terminal, osc777("pi-extensions", "Read the notes. Then reply."));
+  assert.equal(command.at(-1), "Read the notes. Then reply.");
+});
+
 test("includeLastAssistantMessage false keeps the answer out", async (t) => {
   const { terminal, command } = await settle(t, {
     branch: [user("q"), assistant("Private answer.")],
@@ -290,6 +300,11 @@ for (const [name, markdown, expected] of [
     '[docs](https://a.test/b_(c) "T"), ![chart](data:x), [ref][1], <https://b.test/x_y_z>[^1]\n\n[1]: https://c.test',
     "docs, chart, ref, https://b.test/x_y_z",
   ],
+  ["a fence after an unfinished link", "Intro [x](\n~~~\n)\ncode\n~~~\nNext.", "Intro x Next."],
+  ["an unfinished link before a new paragraph", 'See [one](x\n\n  "two")', 'See one "two")'],
+  ["wrapped image", "![chart](\nimage.png\n) is ready.", "chart is ready."],
+  ["wrapped title", '[notes](https://a.test\n  "title") here', "notes here"],
+  ["a link beside a new paragraph", "See [one](x).\n\n(two)", "See one. (two)"],
   ["code that looks like a link", "`list[i](x)` works", "list[i](x) works"],
   ["lists", "Fixed:\n- one\n* [x] two\n  1. three", "Fixed: • one • two 1. three"],
   ["quote and rules", "> quoted\n\n---\n* * *\nTitle\n===\ntext", "quoted Title text"],
@@ -365,6 +380,8 @@ test("plainExcerpt stays quick on long hostile text", () => {
     "`",
     "``a`",
     "[a](( ",
+    "[a](\npath_(x)\n",
+    "[a](path                 ",
     "[",
     "<a ",
     "<!--",
