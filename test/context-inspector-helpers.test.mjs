@@ -33,7 +33,6 @@ function createContext({
   usage,
   systemPrompt = "",
   cwd = "/repo",
-  redactSessionGetters = false,
   model,
 } = {}) {
   const sessionManager = {
@@ -44,15 +43,12 @@ function createContext({
       return currentEntries;
     },
     getSessionId() {
-      if (redactSessionGetters) throw new Error("should not read session id while redacted");
       return "session-123";
     },
     getSessionName() {
-      if (redactSessionGetters) throw new Error("should not read session name while redacted");
       return "main";
     },
     getSessionFile() {
-      if (redactSessionGetters) throw new Error("should not read session file while redacted");
       return "/repo/.pi/sessions/main.json";
     },
   };
@@ -788,7 +784,7 @@ test("context-inspector skips physical error and aborted responses after an earl
   }
 });
 
-test("context-inspector report data handles unknown usage, estimator overage, provider delta, and redacted session info", () => {
+test("context-inspector report data handles unknown usage, estimator overage, provider delta, and redacted session info", (t) => {
   const branchEntries = [
     {
       type: "message",
@@ -803,15 +799,18 @@ test("context-inspector report data handles unknown usage, estimator overage, pr
   ];
   const pi = createPi();
 
-  const unknownUsage = buildReportData(
-    pi,
-    createContext({
-      branchEntries,
-      usage: { tokens: null, contextWindow: null },
-      redactSessionGetters: true,
-    }),
-    { open: false, keep: false, redact: true, defaultDataset: "current", help: false },
+  const ctx = createContext({ branchEntries, usage: { tokens: null, contextWindow: null } });
+  const getters = ["getSessionId", "getSessionName", "getSessionFile"].map((name) =>
+    t.mock.method(ctx.sessionManager, name),
   );
+  const unknownUsage = buildReportData(pi, ctx, {
+    open: false,
+    keep: false,
+    redact: true,
+    defaultDataset: "current",
+    help: false,
+  });
+  for (const getter of getters) assert.equal(getter.mock.callCount(), 0, getter.name);
   assert.equal(unknownUsage.cwd, "[redacted cwd]");
   assert.deepEqual(unknownUsage.session, {
     id: "[redacted session]",
@@ -819,6 +818,14 @@ test("context-inspector report data handles unknown usage, estimator overage, pr
     file: "[redacted session file]",
   });
   assert.match(unknownUsage.notes.join("\n"), /Current context usage is unknown/);
+
+  const unredacted = buildReportData(pi, ctx, { redact: false });
+  for (const getter of getters) assert.ok(getter.mock.callCount() > 0, getter.name);
+  assert.deepEqual(unredacted.session, {
+    id: "session-123",
+    name: "main",
+    file: "/repo/.pi/sessions/main.json",
+  });
 
   const overage = buildReportData(
     pi,
