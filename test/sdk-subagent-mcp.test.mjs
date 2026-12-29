@@ -20,16 +20,14 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
 import { realpathSync } from "node:fs";
 import test from "node:test";
 
-import ts from "typescript";
-
-import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
+import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -43,48 +41,18 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const fixtureServerPath = path.join(repoRoot, "test/fixtures/mcp-fixture-server.mjs");
 
 // ---------------------------------------------------------------------------
-// Extension loader (ts.transpileModule → temp .mjs, dynamic import)
-// ---------------------------------------------------------------------------
-
-const moduleCache = new Map();
-const compiledDirs = [];
-
-async function loadExtension(relativeSource) {
-  if (moduleCache.has(relativeSource)) return moduleCache.get(relativeSource);
-  const sourcePath = path.resolve(repoRoot, relativeSource);
-  const source = await readFile(sourcePath, "utf8");
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const dir = await mkdtemp(path.join(repoRoot, "test/.tmp-sdk-mcp-"));
-  compiledDirs.push(dir);
-  const mjs = path.join(dir, "index.mjs");
-  await writeFile(mjs, compiled, "utf8");
-  await copyExtensionSiblingRuntimeFiles(sourcePath, dir);
-  const mod = await import(pathToFileURL(mjs).href);
-  moduleCache.set(relativeSource, mod);
-  return mod;
-}
-
-test.after(async () => {
-  for (const dir of compiledDirs) await rm(dir, { recursive: true, force: true });
-});
-
-// ---------------------------------------------------------------------------
 // Extension table
 // ---------------------------------------------------------------------------
 
 const EXTENSIONS = [
   {
     label: "code-reviewer",
-    source: "extensions/code-reviewer/index.ts",
     makeGuard: (mod, cwd) =>
       mod.__test__.createCodeReviewerRuntimeGuardExtension({ cwd, maxTurns: 5 }),
     baseTools: ["read", "grep", "find", "ls", "bash"],
   },
   {
     label: "librarian",
-    source: "extensions/librarian/index.ts",
     makeGuard: (mod, cwd) =>
       mod.__test__.createLibrarianRuntimeGuardExtension({
         maxTurns: 5,
@@ -96,52 +64,46 @@ const EXTENSIONS = [
   },
   {
     label: "triage-comments",
-    source: "extensions/triage-comments/index.ts",
     makeGuard: (mod, cwd) => mod.__test__.createTriageRuntimeGuardExtension({ cwd, maxTurns: 5 }),
     baseTools: ["read", "grep", "find", "ls", "bash"],
   },
   {
     label: "agent-workflow-audit",
-    source: "extensions/agent-workflow-audit/index.ts",
     makeGuard: (mod, cwd) =>
       mod.__test__.createAuditRuntimeGuardExtension({ cwd, maxTurns: 5, planOnly: false }),
     baseTools: ["read", "grep", "find", "ls", "bash"],
   },
   {
     label: "developer",
-    source: "extensions/developer/index.ts",
     makeGuard: (mod, cwd) =>
       mod.__test__.createDeveloperRuntimeGuardExtension({ cwd, maxTurns: 5 }),
     baseTools: ["read", "write", "edit", "grep", "find", "ls", "bash"],
   },
   {
     label: "diff-summarizer",
-    source: "extensions/diff-summarizer/index.ts",
     makeGuard: (mod, cwd) =>
       mod.__test__.createDiffSummarizerRuntimeGuardExtension({ cwd, maxTurns: 5 }),
     baseTools: ["read", "grep", "find", "ls", "bash"],
   },
   {
     label: "repo-scout",
-    source: "extensions/repo-scout/index.ts",
     makeGuard: (mod, cwd) =>
       mod.__test__.createRepoScoutRuntimeGuardExtension({ cwd, maxTurns: 5 }),
     baseTools: ["read", "grep", "find", "ls", "bash"],
   },
   {
     label: "test-runner",
-    source: "extensions/test-runner/index.ts",
     makeGuard: (mod, cwd) =>
       mod.__test__.createTestRunnerRuntimeGuardExtension({ cwd, maxTurns: 5 }),
     baseTools: ["bash"],
   },
   {
     label: "web-scout",
-    source: "extensions/web-scout/index.ts",
     makeGuard: (mod, cwd) => mod.__test__.createWebScoutRuntimeGuardExtension({ cwd, maxTurns: 5 }),
     baseTools: ["read", "grep", "find", "ls", "web_search", "fetch_url"],
   },
-];
+].map((ext) => ({ ...ext, load: extensionRuntimeLoader(ext.label) }));
+const codeReviewer = EXTENSIONS.find((ext) => ext.label === "code-reviewer");
 
 test("SDK session fixtures cover every isolated session consumer", () => {
   assert.deepEqual(
@@ -226,7 +188,7 @@ async function makeSession(t, mod, { cwd, agentDir, projectTrusted, guardFactory
 
 for (const ext of EXTENSIONS) {
   test(`${ext.label}: resolveSubagentProjectTrusted — fails closed when host untrusted`, async () => {
-    const mod = await loadExtension(ext.source);
+    const mod = await ext.load();
     const { resolveSubagentProjectTrusted } = mod.__test__;
     const cwd = os.tmpdir();
     const ctx = { cwd, isProjectTrusted: () => false };
@@ -234,7 +196,7 @@ for (const ext of EXTENSIONS) {
   });
 
   test(`${ext.label}: resolveSubagentProjectTrusted — true when trusted and same cwd`, async () => {
-    const mod = await loadExtension(ext.source);
+    const mod = await ext.load();
     const { resolveSubagentProjectTrusted } = mod.__test__;
     const cwd = realpathSync(os.tmpdir());
     const ctx = { cwd, isProjectTrusted: () => true };
@@ -242,7 +204,7 @@ for (const ext of EXTENSIONS) {
   });
 
   test(`${ext.label}: resolveSubagentProjectTrusted — false when trusted but different cwd`, async () => {
-    const mod = await loadExtension(ext.source);
+    const mod = await ext.load();
     const { resolveSubagentProjectTrusted } = mod.__test__;
     const hostCwd = realpathSync(os.tmpdir());
     const subagentCwd = repoRoot; // definitely different
@@ -255,7 +217,7 @@ for (const ext of EXTENSIONS) {
   });
 
   test(`${ext.label}: resolveSubagentProjectTrusted — fails closed on older host (no isProjectTrusted)`, async () => {
-    const mod = await loadExtension(ext.source);
+    const mod = await ext.load();
     const { resolveSubagentProjectTrusted } = mod.__test__;
     const cwd = realpathSync(os.tmpdir());
     const stubCtx = { cwd }; // no isProjectTrusted method
@@ -326,7 +288,7 @@ async function checkProjectTrust(t, { hostTrusted, differentCwd = false, expectP
   const { agentDir, projectDir, globalPidFile, projectPidFile } = await makeTrustFixture(root);
   setAgentDirEnv(t, agentDir);
 
-  const mod = await loadExtension("extensions/code-reviewer/index.ts");
+  const mod = await codeReviewer.load();
   const {
     SUBAGENT_MCP_TOOLS,
     createCodeReviewerRuntimeGuardExtension,
@@ -416,7 +378,7 @@ for (const ext of EXTENSIONS) {
 
     setAgentDirEnv(t, agentDir);
 
-    const mod = await loadExtension(ext.source);
+    const mod = await ext.load();
     const { SUBAGENT_MCP_TOOLS } = mod.__test__;
     const guardFactory = ext.makeGuard(mod, root);
     const { session, dispose } = await makeSession(t, mod, {
@@ -505,7 +467,7 @@ for (const ext of EXTENSIONS) {
 
     setAgentDirEnv(t, agentDir);
 
-    const mod = await loadExtension(ext.source);
+    const mod = await ext.load();
     const { SUBAGENT_MCP_TOOLS } = mod.__test__;
     const guardFactory = ext.makeGuard(mod, root);
     const { session, dispose } = await makeSession(t, mod, {
@@ -633,7 +595,7 @@ test("absent-factories fallback: session builds cleanly when namespace lacks MCP
   );
 
   // Verify createMcpSubagentFactories is a correct Array-returning function on Pi 1.0.4.
-  const mod = await loadExtension("extensions/code-reviewer/index.ts");
+  const mod = await codeReviewer.load();
   const factories = mod.__test__.createMcpSubagentFactories();
   assert.ok(Array.isArray(factories), "createMcpSubagentFactories must return an array");
   // On Pi 1.0.4 both createMcpExtension and createToolSearchExtension are present.
@@ -661,7 +623,7 @@ for (const ext of EXTENSIONS) {
   for (const { version, expected } of VERSION_CASES) {
     const label = version === undefined ? "undefined" : JSON.stringify(version);
     test(`${ext.label}: isMcpCompatibleVersion(${label}) === ${expected}`, async () => {
-      const mod = await loadExtension(ext.source);
+      const mod = await ext.load();
       const { isMcpCompatibleVersion } = mod.__test__;
       assert.equal(
         isMcpCompatibleVersion(version),
@@ -709,7 +671,7 @@ for (const ext of EXTENSIONS) {
 
     setAgentDirEnv(t, agentDir);
 
-    const mod = await loadExtension(ext.source);
+    const mod = await ext.load();
     const { createMcpSubagentFactories, disposeSubagentSession } = mod.__test__;
 
     // A factory whose session_start throws — simulates a partial bind failure

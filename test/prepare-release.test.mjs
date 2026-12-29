@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -6,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { execFileSync } from "./support/fixture-process.mjs";
 import { inspectInParallel, prepareRelease, PUBLIC_REGISTRY } from "../scripts/prepare-release.mjs";
 
 async function json(filePath, value) {

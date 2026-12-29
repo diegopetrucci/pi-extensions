@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -10,6 +9,7 @@ import {
   readJson,
   toPosix,
 } from "./workspace-package-helpers.mjs";
+import { spawnSync } from "./support/fixture-process.mjs";
 
 function readText(relativePath) {
   return readFileSync(path.join(repoRoot, relativePath), "utf8");
@@ -158,6 +158,7 @@ test("root package uses the tracked strict tsconfig and the shared Node minimum"
 
   assert.equal(manifest.scripts?.typecheck, "tsc -p tsconfig.json");
   assert.deepEqual(manifest.engines, { node: expectedNodeEngine });
+  assert.equal(readText(".nvmrc").trim(), minimumNode24);
   assert.equal(tsconfig.compilerOptions?.target, "ES2022");
   assert.equal(tsconfig.compilerOptions?.module, "NodeNext");
   assert.equal(tsconfig.compilerOptions?.moduleResolution, "NodeNext");
@@ -166,6 +167,14 @@ test("root package uses the tracked strict tsconfig and the shared Node minimum"
   assert.equal(tsconfig.compilerOptions?.noEmit, true);
   assert.deepEqual(tsconfig.include, ["**/*.ts"]);
   assert.ok(Array.isArray(tsconfig.exclude) && tsconfig.exclude.includes(".tickets"));
+});
+
+test("generated module fixtures stay outside Git, formatter and TypeScript inputs", () => {
+  assert.ok(readText(".gitignore").split(/\r?\n/).includes("/.test-tmp/"));
+  assert.ok(readJson(".oxfmtrc.json").ignorePatterns.includes(".test-tmp/**"));
+  const tsconfig = readJson("tsconfig.json");
+  assert.ok(tsconfig.exclude.includes(".test-tmp"));
+  assert.ok(tsconfig.watchOptions.excludeDirectories.includes(".test-tmp"));
 });
 
 test("the lockfile records the shared Node requirement for every local package", () => {

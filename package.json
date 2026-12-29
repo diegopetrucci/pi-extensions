@@ -15,6 +15,7 @@
   },
   "scripts": {
     "ci": "node scripts/run-ci.mjs",
+    "doctor": "npm run preflight:install-state && node scripts/check-environment.mjs",
     "format": "oxfmt extensions scripts shared test",
     "format:check": "oxfmt --check extensions scripts shared test",
     "preflight:install-state": "node scripts/check-install-state.mjs",
@@ -22,8 +23,11 @@
     "sync:collection": "node scripts/sync-collection.mjs",
     "sync:shared": "node scripts/sync-shared.mjs",
     "sync:shared:check": "node scripts/sync-shared.mjs --check",
-    "test": "node --test test/*.test.mjs",
+    "test": "node scripts/run-tests.mjs",
+    "test:affected": "node scripts/test-affected.mjs",
     "typecheck": "tsc -p tsconfig.json",
+    "typecheck:incremental": "tsc -p tsconfig.json --incremental --tsBuildInfoFile node_modules/.cache/tsc/typecheck.tsbuildinfo",
+    "typecheck:watch": "tsc -p tsconfig.json --watch --preserveWatchOutput --synchronousWatchDirectory --incremental --tsBuildInfoFile node_modules/.cache/tsc/watch.tsbuildinfo",
     "prepare-release": "node scripts/prepare-release.mjs",
     "release:contributors": "node scripts/check-release-contributors.mjs"
   },
@@ -91,6 +95,7 @@
     "@earendil-works/pi-tui": "^1.12.0",
     "@types/node": "^25.9.1",
     "oxfmt": "0.67.0",
+    "semver": "^7.8.6",
     "typebox": "^1.3.6",
     "typescript": "^6.0.3"
   },

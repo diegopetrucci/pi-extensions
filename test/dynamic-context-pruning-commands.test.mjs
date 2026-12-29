@@ -315,7 +315,7 @@ test("applyContextPruningConfigMutation is pure (does not mutate the input confi
 // ---------------------------------------------------------------------------
 
 test("a /context-pruning config mutation round-trips through writeConfig/readConfig", async (t) => {
-  setupAgentDir(t, "dynamic-context-pruning");
+  const { configPath } = setupAgentDir(t, "dynamic-context-pruning");
   const base = await dcp.__testing.readConfig();
   const { config: afterOff } = applyContextPruningConfigMutation(base, {
     kind: "enabled",
@@ -323,7 +323,7 @@ test("a /context-pruning config mutation round-trips through writeConfig/readCon
   });
   await dcp.__testing.writeConfig(afterOff);
 
-  const raw = JSON.parse(readFileSync(dcp.__testing.getConfigPath(), "utf8"));
+  const raw = JSON.parse(readFileSync(configPath, "utf8"));
   assert.equal(raw.enabled, false);
 
   const reloaded = await dcp.__testing.readConfig();

@@ -79,6 +79,6 @@ jobs:
         if: startsWith(matrix.node-version, '24.')
         run: npm run ci
 
-      - name: Check installation and run the runtime suite
+      - name: Check the development environment and run the runtime suite
         if: ${{ !startsWith(matrix.node-version, '24.') }}
-        run: npm run preflight:install-state && npm test
+        run: npm run doctor && npm test

@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CONFIG_DIR_NAME, initTheme } from "@earendil-works/pi-coding-agent";
 import { createExtensionHarness } from "./extension-test-helpers.mjs";
@@ -1633,6 +1634,7 @@ test("summary navigation loader is not marked blocked", { concurrency: false }, 
 
 const BLOCKING_REVIEW_TEXT = "## Findings\n- [P1] a.ts:1 Bug\n\nVerdict: needs attention";
 const CLEAN_REVIEW_TEXT = "## Findings\n- (none)\n\nVerdict: correct";
+const IDLE_POLL_MS = 10;
 
 // Simulates Pi's async prompt preflight: after sendUserMessage the session reports idle
 // (and no pending messages) while navigateTree throws, until the scripted reply lands.
@@ -1665,7 +1667,7 @@ function createLoopSession({ initialBranch, replies, mode = "tui", lateSuccess =
   context.ctx.isIdle = () => !streaming;
   context.ctx.hasPendingMessages = () => false;
   context.ctx.waitForIdle = async () => {
-    while (streaming) await new Promise((resolve) => setTimeout(resolve, 10));
+    while (streaming) await new Promise((resolve) => setTimeout(resolve, IDLE_POLL_MS));
   };
   let reviewOrigin;
   context.ctx.ui.custom = async () => {
@@ -1695,6 +1697,7 @@ function createLoopSession({ initialBranch, replies, mode = "tui", lateSuccess =
     const sendUserMessage = harness.pi.sendUserMessage;
     harness.pi.sendUserMessage = (message, options) => {
       sendUserMessage(message, options);
+      harness.sentUserMessages.at(-1).sentAt = Date.now();
       const reply = replies.shift();
       if (!reply) return;
       preflight = true;
@@ -1719,7 +1722,7 @@ function createLoopSession({ initialBranch, replies, mode = "tui", lateSuccess =
   return { ...context, attach, navigations };
 }
 
-async function runLoopScenario(options) {
+async function runLoopScenario(t, options) {
   reviewTestApi.resetReviewRuntimeState();
   const settings = createReviewStateContext({
     entries: [
@@ -1736,8 +1739,28 @@ async function runLoopScenario(options) {
   });
   const session = createLoopSession(options);
   session.attach(harness);
-  await harness.reviewHandler("uncommitted", session.ctx);
-  return { ...session, sent: harness.sentUserMessages };
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  try {
+    let settled = false;
+    const markSettled = () => {
+      settled = true;
+    };
+    const run = harness.reviewHandler("uncommitted", session.ctx);
+    run.then(markSettled, markSettled);
+
+    // Let each poll's promise chain finish before advancing the clock again.
+    // Allow a 15s startup timeout even after a completed review turn.
+    await setImmediate();
+    for (let ms = 0; !settled && ms < 16_000; ms += IDLE_POLL_MS) {
+      t.mock.timers.tick(IDLE_POLL_MS);
+      await setImmediate();
+    }
+    assert.ok(settled, "Review loop did not finish within 16 seconds of simulated time");
+    await run;
+    return { ...session, sent: harness.sentUserMessages, finishedAt: Date.now() };
+  } finally {
+    t.mock.timers.reset();
+  }
 }
 
 function assertFixFollowUp({ message, options }) {
@@ -1784,8 +1807,8 @@ for (const [name, text, shouldFix] of [
     true,
   ],
 ]) {
-  test(`loop fixing ${name}`, { concurrency: false }, async () => {
-    const session = await runLoopScenario({
+  test(`loop fixing ${name}`, { concurrency: false }, async (t) => {
+    const session = await runLoopScenario(t, {
       initialBranch: ORIGIN_BRANCH,
       replies: [{ text }, { text: "fixed" }, { text: CLEAN_REVIEW_TEXT }],
     });
@@ -1800,16 +1823,35 @@ for (const [name, initialBranch] of [
   ["a pending prompt preflight", ORIGIN_BRANCH],
   ["an origin branch with no assistant message", []],
 ]) {
-  test(`loop fixing waits for the real fix turn with ${name}`, { concurrency: false }, async () => {
-    const session = await runLoopScenario({
-      initialBranch,
-      replies: [{ text: BLOCKING_REVIEW_TEXT }, { text: "fixed" }, { text: CLEAN_REVIEW_TEXT }],
-    });
+  test(
+    `loop fixing waits for the real fix turn with ${name}`,
+    { concurrency: false },
+    async (t) => {
+      const session = await runLoopScenario(t, {
+        initialBranch,
+        replies: [{ text: BLOCKING_REVIEW_TEXT }, { text: "fixed" }, { text: CLEAN_REVIEW_TEXT }],
+      });
 
-    assert.equal(session.sent.length, 3); // review, fix, review
-    assertFixFollowUp(session.sent[1]);
-    assert.ok(session.notifications.some((n) => n.message.startsWith("Loop fixing complete")));
-    assert.ok(session.notifications.every((n) => n.level !== "error"));
+      assert.equal(session.sent.length, 3); // review, fix, review
+      assertFixFollowUp(session.sent[1]);
+      assert.ok(session.notifications.some((n) => n.message.startsWith("Loop fixing complete")));
+      assert.ok(session.notifications.every((n) => n.level !== "error"));
+    },
+  );
+}
+
+for (const [pass, replies] of [
+  ["review", []],
+  ["fix", [{ text: BLOCKING_REVIEW_TEXT }]],
+]) {
+  test(`loop fixing times out after 15 seconds when the ${pass} pass never starts`, async (t) => {
+    const session = await runLoopScenario(t, { initialBranch: ORIGIN_BRANCH, replies });
+    assert.equal(session.finishedAt - session.sent.at(-1).sentAt, 15_000);
+    assert.deepEqual(session.notifications.at(-1), {
+      message: `Loop fixing stopped: ${pass} pass did not start in time.`,
+      level: "error",
+    });
+    assert.equal(reviewTestApi.getReviewRuntimeState().reviewLoopInProgress, false);
   });
 }
 
@@ -1818,8 +1860,8 @@ for (const [name, content] of [
   ["whitespace-only", [{ type: "text", text: " \n\t " }]],
   ["thinking-only", [{ type: "thinking", thinking: "pending" }]],
 ]) {
-  test(`loop fixing leaves ${name} reviews open as inconclusive`, async () => {
-    const session = await runLoopScenario({
+  test(`loop fixing leaves ${name} reviews open as inconclusive`, async (t) => {
+    const session = await runLoopScenario(t, {
       initialBranch: ORIGIN_BRANCH,
       replies: [{ content, stopReason: "stop" }],
     });
@@ -1834,8 +1876,8 @@ for (const [name, content] of [
   });
 }
 
-test("loop fixing reports completed navigation once after late cancellation of a clean pass", async () => {
-  const session = await runLoopScenario({
+test("loop fixing reports completed navigation once after late cancellation of a clean pass", async (t) => {
+  const session = await runLoopScenario(t, {
     initialBranch: ORIGIN_BRANCH,
     lateSuccess: true,
     replies: [{ text: CLEAN_REVIEW_TEXT }],
@@ -1853,8 +1895,8 @@ test("loop fixing reports completed navigation once after late cancellation of a
 test(
   "loop fixing stops with a warning when end-review cancellation arrives too late",
   { concurrency: false },
-  async () => {
-    const session = await runLoopScenario({
+  async (t) => {
+    const session = await runLoopScenario(t, {
       initialBranch: ORIGIN_BRANCH,
       lateSuccess: true,
       replies: [{ text: BLOCKING_REVIEW_TEXT }],
@@ -1875,8 +1917,8 @@ for (const [stopReason, level, message] of [
   test(
     `loop fixing stops when the fix pass ends with ${stopReason}`,
     { concurrency: false },
-    async () => {
-      const session = await runLoopScenario({
+    async (t) => {
+      const session = await runLoopScenario(t, {
         initialBranch: ORIGIN_BRANCH,
         replies: [{ text: BLOCKING_REVIEW_TEXT }, { text: "partial", stopReason }],
       });
@@ -2288,9 +2330,9 @@ test(
   },
 );
 
-test("loop fixing never announces a verdict after a tool call", async () => {
+test("loop fixing never announces a verdict after a tool call", async (t) => {
   for (const prior of [[], [{ text: BLOCKING_REVIEW_TEXT }]]) {
-    const session = await runLoopScenario({
+    const session = await runLoopScenario(t, {
       initialBranch: ORIGIN_BRANCH,
       replies: [
         ...prior,

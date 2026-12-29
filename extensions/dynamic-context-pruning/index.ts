@@ -15,12 +15,11 @@ import {
   type FileReadRange,
 } from "./read-range.ts";
 
-import {
-  getAgentDir,
-  type ContextUsage,
-  type SessionEntryBase,
-  type ExtensionAPI,
-  type ExtensionContext,
+import type {
+  ContextUsage,
+  SessionEntryBase,
+  ExtensionAPI,
+  ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
 // Structural stand-ins so pure helpers stay testable without the full pi-ai type graph.
@@ -440,13 +439,16 @@ export function normalizeConfig(parsed: unknown): DynamicContextPruningConfig {
   };
 }
 
-function getConfigPath(): string {
+async function getConfigPath(): Promise<string> {
+  // Only config I/O needs the Pi runtime. Keep the pipeline and offline benchmark SDK-free.
+  const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
   return path.join(getAgentDir(), "extensions", CONFIG_FILE_NAME);
 }
 
 async function readConfig(): Promise<DynamicContextPruningConfig> {
+  const configPath = await getConfigPath();
   try {
-    const raw = await fs.readFile(getConfigPath(), "utf8");
+    const raw = await fs.readFile(configPath, "utf8");
     return normalizeConfig(JSON.parse(raw));
   } catch {
     return defaultConfig();
@@ -454,7 +456,7 @@ async function readConfig(): Promise<DynamicContextPruningConfig> {
 }
 
 async function writeConfig(config: DynamicContextPruningConfig): Promise<void> {
-  const configPath = getConfigPath();
+  const configPath = await getConfigPath();
   const payload = { ...config, updatedAt: new Date().toISOString() };
   await fs.mkdir(path.dirname(configPath), { recursive: true });
   await fs.writeFile(configPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");

@@ -336,9 +336,16 @@ win.
 A standalone, read-only offline benchmark replays real (or fixture) pi
 session `.jsonl` files through the extension's exported strategy/pipeline/cost
 model helpers — it never writes back to a session file or changes runtime
-behavior.
+behavior. From a source checkout, the benchmark needs only a supported Node.js
+version. Try it on a test fixture from the repository root.
 
 ```bash
+node extensions/dynamic-context-pruning/scripts/benchmark.mjs test/fixtures/dynamic-context-pruning/range-compression.jsonl --json
+```
+
+For your own sessions, pass one or more paths and any benchmark options.
+
+```text
 node extensions/dynamic-context-pruning/scripts/benchmark.mjs [paths...] [options]
 ```
 

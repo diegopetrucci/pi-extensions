@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { promisify } from "node:util";
 import { discoverAndLoadExtensions } from "@earendil-works/pi-coding-agent";
+import {
+  prepareDependencyTarballs,
+  verifyInstalledPackage,
+} from "./support/dependency-tarballs.mjs";
 import {
   getWorkspacePackageDefs,
   repoRoot,
@@ -14,8 +16,8 @@ import {
   readJson,
   toPosix,
 } from "./workspace-package-helpers.mjs";
+import { execFileAsync, execFileSync } from "./support/fixture-process.mjs";
 
-const execFileAsync = promisify(execFile);
 const FIXTURE_CONCURRENCY = 3;
 
 const piHostPeerPackages = new Set([
@@ -82,6 +84,7 @@ function packAllPackages(packDestination) {
     "npm",
     [
       "pack",
+      "--offline",
       "--ignore-scripts",
       "--json",
       "--workspaces",
@@ -120,58 +123,6 @@ async function mapWithConcurrency(items, limit, worker) {
 
 function sanitizePackageName(packageName) {
   return packageName.replace(/^@/, "").replaceAll("/", "__");
-}
-
-function getInstalledPackageDir(rootPath, packageName) {
-  return path.join(rootPath, "node_modules", ...packageName.split("/"));
-}
-
-function getInstalledDeclaredDependencyDir(packageName) {
-  const dependencyDir = getInstalledPackageDir(repoRoot, packageName);
-  assert.ok(
-    existsSync(dependencyDir) && statSync(dependencyDir).isDirectory(),
-    `declared runtime dependency ${packageName} is missing from ${toPosix(path.relative(repoRoot, dependencyDir))}; run npm ci before tarball smoke validation`,
-  );
-  return dependencyDir;
-}
-
-function packInstalledDependency(packageName, packDestination) {
-  const dependencyDir = getInstalledDeclaredDependencyDir(packageName);
-
-  // Prefer the npm cache copy of the exact installed version (much faster than
-  // repacking large installed directories); fall back to packing the directory.
-  try {
-    const { version } = readJson(path.join(dependencyDir, "package.json"));
-    const stdout = execFileSync(
-      "npm",
-      [
-        "pack",
-        `${packageName}@${version}`,
-        "--offline",
-        "--ignore-scripts",
-        "--json",
-        "--pack-destination",
-        packDestination,
-      ],
-      { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-    );
-    const parsed = JSON.parse(stdout);
-    if (parsed.length === 1) return path.join(packDestination, parsed[0].filename);
-  } catch {
-    // fall through to installed-directory pack
-  }
-
-  const stdout = execFileSync(
-    "npm",
-    ["pack", dependencyDir, "--ignore-scripts", "--json", "--pack-destination", packDestination],
-    {
-      cwd: repoRoot,
-      encoding: "utf8",
-    },
-  );
-  const parsed = JSON.parse(stdout);
-  assert.equal(parsed.length, 1, `expected one npm pack result for dependency ${packageName}`);
-  return path.join(packDestination, parsed[0].filename);
 }
 
 function findSkillDirectories(entryPath) {
@@ -247,13 +198,9 @@ test("publishable tarballs install offline and Pi loads their declared runtime e
       };
     });
 
-    const dependencyTarballs = new Map(
-      [
-        ...new Set(packedPackages.flatMap(({ runtimeDependencyNames }) => runtimeDependencyNames)),
-      ].map((packageName) => [
-        packageName,
-        packInstalledDependency(packageName, dependencyPackDestination),
-      ]),
+    const dependencyTarballs = prepareDependencyTarballs(
+      packedPackages.flatMap(({ runtimeDependencyNames }) => runtimeDependencyNames),
+      dependencyPackDestination,
     );
 
     await mapWithConcurrency(
@@ -266,12 +213,12 @@ test("publishable tarballs install offline and Pi loads their declared runtime e
         const fixtureDependencies = Object.fromEntries([
           [manifest.name, `file:${tarballPath}`],
           ...runtimeDependencyNames.map((packageName) => {
-            const dependencyTarballPath = dependencyTarballs.get(packageName);
+            const dependency = dependencyTarballs.get(packageName);
             assert.ok(
-              dependencyTarballPath,
+              dependency,
               `missing packed dependency tarball for ${manifest.name} runtime dependency ${packageName}`,
             );
-            return [packageName, `file:${dependencyTarballPath}`];
+            return [packageName, `file:${dependency.tarball}`];
           }),
         ]);
 
@@ -299,14 +246,14 @@ test("publishable tarballs install offline and Pi loads their declared runtime e
             { cwd: fixtureRoot, encoding: "utf8" },
           );
 
-          const packageDir = getInstalledPackageDir(fixtureRoot, manifest.name);
-          const installedManifestPath = path.join(packageDir, "package.json");
-          assert.ok(
-            existsSync(installedManifestPath),
-            `${manifest.name} should be installed from its tarball`,
+          for (const name of runtimeDependencyNames) {
+            verifyInstalledPackage(fixtureRoot, name, dependencyTarballs.get(name).version);
+          }
+          const { directory: packageDir, manifest: installedManifest } = verifyInstalledPackage(
+            fixtureRoot,
+            manifest.name,
+            manifest.version,
           );
-
-          const installedManifest = readJson(installedManifestPath);
           assertAnnotateLastMessageAssets(installedManifest, packageDir);
           const declarations = getRuntimeDeclarations(installedManifest);
           const extensionEntries = declarations
