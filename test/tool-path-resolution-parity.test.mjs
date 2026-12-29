@@ -106,6 +106,7 @@ for (const [label, mod] of Object.entries(modules)) {
       );
     }
     for (const [desc, raw, cwd] of throwingCorpus) {
+      assert.throws(() => pi.readCandidates(raw, cwd), undefined, `pi ${desc}`);
       assert.throws(() => mod.readCandidates(raw, cwd), undefined, desc);
     }
   });
@@ -124,7 +125,9 @@ for (const [label, mod] of Object.entries(modules)) {
     has("@file:///tmp/x", "/tmp/x");
     has("my\u00A0file", path.resolve(CWD, "my file"));
     has("my\u00A0file", path.resolve(CWD, "my\u00A0file"));
-    has("@link\u00A0/x", path.resolve(CWD, "link /x"));
+    has("@link\u00A0/x", path.resolve(CWD, "@link\u00A0/x"));
+    has("@link\u00A0/x", path.resolve(CWD, "@link /x"));
+    has("@link\u00A0/x", path.resolve(CWD, "link\u00A0/x"));
     has("@link\u00A0/x", path.resolve(CWD, "link /x"));
     assert.deepEqual(mod.legacyResolutions("plain", CWD), [path.resolve(CWD, "plain")]);
   });
@@ -167,8 +170,10 @@ for (const [label, mod] of Object.entries(modules)) {
     assert.equal(new Set(read.strict).size, read.strict.length);
     // write keeps legacy @/space resolutions but not readCandidates variants
     const w2 = mod.toolPathCandidates("write", "@a\u00A0b", CWD).strict;
-    assert.ok(w2.includes(path.resolve(CWD, "a b")));
     assert.ok(w2.includes(path.resolve(CWD, "@a\u00A0b")));
+    assert.ok(w2.includes(path.resolve(CWD, "@a b")));
+    assert.ok(w2.includes(path.resolve(CWD, "a\u00A0b")));
+    assert.ok(w2.includes(path.resolve(CWD, "a b")));
   });
 }
 
@@ -344,22 +349,17 @@ for (const [name, mod] of Object.entries(modules)) {
     await symlink("../outside", path.join(repo, "pivot"));
     await symlink("missing/x.txt", path.join(repo, "L2"));
     const L = path.join(repo, "L");
+    const L2 = path.join(repo, "L2");
 
-    // Resolve, then another call in the batch creates `missing`, then the write runs.
-    let resolved;
-    try {
-      resolved = await mod.resolveThroughSymlinks(L);
-    } catch {
-      resolved = undefined;
-    }
+    // Guard both writes before another call in the batch creates `missing`.
+    await assert.rejects(mod.resolveThroughSymlinks(L), { code: "ENOENT" });
+    const resolved2 = await mod.resolveThroughSymlinks(L2);
+
     await mkdir(path.join(repo, "missing"));
     await writeFile(L, "x");
-    if (resolved !== undefined) assert.equal(resolved, await realpath(L));
-    assert.equal(resolved, undefined, "must reject");
+    assert.equal(await realpath(L), await realpath(path.join(root, "outside", "f.txt")));
 
-    // No `..`: lexical append stays exact once `missing` exists.
-    const L2 = path.join(repo, "L2");
-    const resolved2 = await mod.resolveThroughSymlinks(L2);
+    // Without `..`, the earlier resolution still matches the actual write.
     await writeFile(L2, "y");
     assert.equal(resolved2, await realpath(L2));
   });
