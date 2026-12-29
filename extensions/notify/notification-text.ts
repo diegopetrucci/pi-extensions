@@ -122,8 +122,10 @@ function plainInline(markdown: string): string {
     .replace(/\0(\d+)\0/g, (_, index: string) => literals[Number(index)]);
 }
 
+const THEMATIC_BREAK = /^([-*_])(?:\s*\1){2,}$/;
+
 function plainLine(line: string): string {
-  if (/^([-*_])(?:\s*\1){2,}$/.test(line) || /^(?:=+|--)$/.test(line)) return "";
+  if (THEMATIC_BREAK.test(line) || /^(?:=+|--)$/.test(line)) return "";
   if (/^\[[^\]]+\]:\s/.test(line)) return "";
   if (line.startsWith("|")) {
     if (/^[\s|:-]+$/.test(line)) return "";
@@ -143,21 +145,47 @@ function plainLine(line: string): string {
 
 /** The start of a Markdown text as one plain line. Code blocks only count when there is nothing else. */
 export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): string {
+  const source = stripControls(markdown).replace(
+    /\[[^[\]\n]*\]\( *(?:\n *)?(?:[^\s()]|\([^()\n]*\))+(?:(?: +| *\n *)"[^"\n]*")? *(?:\n *)?\)/g,
+    (link) => (/\n *(?:~~~|```)/.test(link) ? link : link.replaceAll("\n", " ")),
+  );
   let prose = "";
   let code = "";
   let fence: string | undefined;
   let inComment = false;
+  let canStartIndentedCode = true;
+  const listIndents: number[] = [];
 
-  for (const rawLine of stripControls(markdown).split("\n")) {
+  for (const rawLine of source.split("\n")) {
     const line = rawLine.replace(/^[\s>]+/, "").trimEnd();
-    if (!line) continue;
-    const marker = inComment ? undefined : /^(?:`{3,}|~{3,})/.exec(line)?.[0];
-    if (fence) {
-      if (marker?.startsWith(fence) && marker === line) fence = undefined;
-      else if (code.length <= maxLength) code += ` ${line}`;
+    if (!line) {
+      canStartIndentedCode = true;
       continue;
     }
-    if (marker && !line.slice(marker.length).includes("`")) {
+    if (!fence && !inComment) {
+      const indent = rawLine.length - rawLine.trimStart().length;
+      while (indent < (listIndents.at(-1) ?? 0)) listIndents.pop();
+      if (canStartIndentedCode && indent >= (listIndents.at(-1) ?? 0) + 4) {
+        if (code.length <= maxLength) code += ` ${rawLine.trim()}`;
+        continue;
+      }
+      if (THEMATIC_BREAK.test(line)) {
+        canStartIndentedCode = true;
+        continue;
+      }
+      const item = /^ *(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/.exec(rawLine);
+      if (item) listIndents.push(item[0].length);
+    }
+    canStartIndentedCode = false;
+    const marker = inComment ? undefined : /^(?:`{3,}|~{3,})/.exec(line)?.[0];
+    if (fence) {
+      if (marker?.startsWith(fence) && marker === line) {
+        fence = undefined;
+        canStartIndentedCode = true;
+      } else if (code.length <= maxLength) code += ` ${line}`;
+      continue;
+    }
+    if (marker && (marker.startsWith("~") || !line.slice(marker.length).includes("`"))) {
       fence = marker;
       continue;
     }
