@@ -110,6 +110,19 @@ test("notify shows the session's name and the start of the last answer", async (
 });
 
 for (const [kind, answer, expected] of [
+  [
+    "nested bullets",
+    "- Build\n\n    - Compile\n    - Package\n\n- Ship",
+    "• Build • Compile • Package • Ship",
+  ],
+  ["ordered list prose", "1. Build\n\n    Compiled.\n\n2. Ship", "1. Build Compiled. 2. Ship"],
+  ["code within a list", "- Build\n\n      compile()\n\n- Ship", "• Build • Ship"],
+  [
+    "a return to the parent item",
+    "- Build\n\n    - Compile\n\n      details\n\n    Packaged.",
+    "• Build • Compile details Packaged.",
+  ],
+  ["code after a list", "- Build\n\nDone.\n\n    code()", "• Build Done."],
   ["indented code", "Ready.\n\n    one()\n    two()\n\nNext.", "Ready. Next."],
   ["code alone", "    **literal**\n    two()", "**literal** two()"],
   ["adjacent blocks", "~~~js\none()\n~~~\n    two()\n\nNext.", "Next."],
