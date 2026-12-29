@@ -660,16 +660,17 @@ test("context-inspector reports virtual selection and latest routed physical ide
       message: routedAssistant,
     },
   ];
+  const model = {
+    provider: "router",
+    api: "pi-virtual",
+    id: "virtual-selection",
+    contextWindow: 1_000_000,
+  };
   const report = buildReportData(
     createPi(),
     createContext({
       branchEntries,
-      model: {
-        provider: "router",
-        api: "pi-virtual",
-        id: "virtual-selection",
-        contextWindow: 1_000_000,
-      },
+      model,
       usage: { tokens: 40, contextWindow: 128_000, percent: 0.03125 },
     }),
     { open: false, keep: false, redact: false, defaultDataset: "current", help: false },
@@ -684,6 +685,29 @@ test("context-inspector reports virtual selection and latest routed physical ide
       note.includes("Latest routed physical response: anthropic/claude-routed"),
     ),
   );
+
+  const virtualReply = {
+    role: "assistant",
+    provider: model.provider,
+    model: model.id,
+    api: model.api,
+    stopReason: "stop",
+    content: [{ type: "text", text: "virtual response" }],
+  };
+  const unknownUsage = buildReportData(
+    createPi(),
+    createContext({
+      branchEntries: [
+        ...branchEntries,
+        { type: "message", id: "virtual-reply", message: virtualReply },
+      ],
+      model,
+      usage: { tokens: null, contextWindow: null },
+    }),
+    { defaultDataset: "current", redact: false },
+  );
+  assert.equal(unknownUsage.contextUsage.contextWindow, null);
+  assert.deepEqual(unknownUsage.model.routed, { provider: "anthropic", id: "claude-routed" });
 });
 
 test("context-inspector ignores failed or virtual responses and only labels routed identity for virtual selections", () => {
