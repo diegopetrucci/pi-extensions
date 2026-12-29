@@ -151,17 +151,28 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
   let code = "";
   let fence: string | undefined;
   let inComment = false;
+  let canStartIndentedCode = true;
 
   for (const rawLine of source.split("\n")) {
     const line = rawLine.replace(/^[\s>]+/, "").trimEnd();
-    if (!line) continue;
-    const marker = inComment ? undefined : /^(?:`{3,}|~{3,})/.exec(line)?.[0];
-    if (fence) {
-      if (marker?.startsWith(fence) && marker === line) fence = undefined;
-      else if (code.length <= maxLength) code += ` ${line}`;
+    if (!line) {
+      canStartIndentedCode = true;
       continue;
     }
-    if (marker && !line.slice(marker.length).includes("`")) {
+    if (!fence && !inComment && canStartIndentedCode && rawLine.startsWith("    ")) {
+      if (code.length <= maxLength) code += ` ${rawLine.trim()}`;
+      continue;
+    }
+    canStartIndentedCode = false;
+    const marker = inComment ? undefined : /^(?:`{3,}|~{3,})/.exec(line)?.[0];
+    if (fence) {
+      if (marker?.startsWith(fence) && marker === line) {
+        fence = undefined;
+        canStartIndentedCode = true;
+      } else if (code.length <= maxLength) code += ` ${line}`;
+      continue;
+    }
+    if (marker && (marker.startsWith("~") || !line.slice(marker.length).includes("`"))) {
       fence = marker;
       continue;
     }
