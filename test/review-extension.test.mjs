@@ -228,31 +228,41 @@ function createCleanGitExec({
   };
 }
 
-test("review loads trusted project guidelines from next to the runtime config directory", async (t) => {
+test("review includes ancestor project guidelines only when the host confirms trust", async (t) => {
   const rootDir = mkdtempSync(path.join(os.tmpdir(), "review-guidelines-test-"));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  t.after(() => reviewTestApi.resetReviewRuntimeState());
   const projectDir = path.join(rootDir, "workspace", "sample-project");
   const nestedDir = path.join(projectDir, "packages", "app");
+  const guideline = "Focus on trusted project rules.";
 
   mkdirSync(path.join(projectDir, CONFIG_DIR_NAME), { recursive: true });
-  mkdirSync(path.join(projectDir, "docs"), { recursive: true });
   mkdirSync(nestedDir, { recursive: true });
-  writeFileSync(
-    path.join(projectDir, "REVIEW_GUIDELINES.md"),
-    "  Focus on trusted project rules.\n",
-  );
-  writeFileSync(path.join(projectDir, "docs", "REVIEW_GUIDELINES.md"), "Ignore me.\n");
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  writeFileSync(path.join(projectDir, "REVIEW_GUIDELINES.md"), `  ${guideline}\n`);
 
-  await assert.doesNotReject(async () => {
-    assert.equal(
-      await reviewTestApi.loadProjectReviewGuidelines(nestedDir),
-      "Focus on trusted project rules.",
-    );
-    assert.equal(
-      await reviewTestApi.loadProjectReviewGuidelines(path.join(rootDir, "workspace")),
-      null,
-    );
-  });
+  assert.equal(await reviewTestApi.loadProjectReviewGuidelines(nestedDir), guideline);
+  assert.equal(
+    await reviewTestApi.loadProjectReviewGuidelines(path.join(rootDir, "workspace")),
+    null,
+  );
+
+  for (const trusted of [true, false, undefined]) {
+    reviewTestApi.resetReviewRuntimeState();
+    const harness = createReviewHarness({ execImpl: createCleanGitExec() });
+    const { ctx } = createReviewCommandContext({
+      entries: ORIGIN_BRANCH,
+      selectResponses: ["Current session"],
+    });
+    ctx.cwd = nestedDir;
+    if (trusted !== undefined) ctx.isProjectTrusted = () => trusted;
+
+    await harness.reviewHandler("uncommitted", ctx);
+
+    assert.equal(harness.sentUserMessages.length, 1);
+    const [{ message }] = harness.sentUserMessages;
+    assert.match(message, /staged, unstaged, and untracked files/);
+    assert.equal(message.includes(guideline), trusted === true, `project trust: ${trusted}`);
+  }
 });
 
 test(
