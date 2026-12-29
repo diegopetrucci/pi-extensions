@@ -1,8 +1,7 @@
 {
   "enabled": true,
   "onlyWhenInteractive": true,
-  "title": "Pi",
-  "body": "Ready for input",
+  "includeLastAssistantMessage": true,
   "channels": {
     "terminal": true,
     "desktop": true,

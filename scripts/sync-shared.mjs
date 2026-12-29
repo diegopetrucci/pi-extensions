@@ -190,6 +190,7 @@ export const SYNC_PAIRS = Object.freeze([
     "web-scout",
     "review",
     "brrr",
+    "notify",
     "annotate-last-message",
   ].map((role) =>
     Object.freeze({
