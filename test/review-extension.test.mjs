@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, promises as fs, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -229,34 +229,56 @@ test("review includes ancestor project guidelines only when the host confirms tr
   t.after(() => reviewTestApi.resetReviewRuntimeState());
   const projectDir = path.join(rootDir, "workspace", "sample-project");
   const nestedDir = path.join(projectDir, "packages", "app");
+  const guidelinePath = path.join(projectDir, "REVIEW_GUIDELINES.md");
   const guideline = "Focus on trusted project rules.";
 
   mkdirSync(path.join(projectDir, CONFIG_DIR_NAME), { recursive: true });
   mkdirSync(nestedDir, { recursive: true });
-  writeFileSync(path.join(projectDir, "REVIEW_GUIDELINES.md"), `  ${guideline}\n`);
+  writeFileSync(guidelinePath, `  ${guideline}\n`);
 
-  assert.equal(await reviewTestApi.loadProjectReviewGuidelines(nestedDir), guideline);
   assert.equal(
-    await reviewTestApi.loadProjectReviewGuidelines(path.join(rootDir, "workspace")),
+    await reviewTestApi.loadProjectReviewGuidelines({
+      cwd: path.join(rootDir, "workspace"),
+      isProjectTrusted: () => true,
+    }),
     null,
   );
 
   for (const trusted of [true, false, undefined]) {
-    reviewTestApi.resetReviewRuntimeState();
-    const harness = createReviewHarness({ execImpl: createCleanGitExec() });
-    const { ctx } = createReviewCommandContext({
-      entries: ORIGIN_BRANCH,
-      selectResponses: ["Current session"],
+    await t.test(`project trust: ${trusted}`, async (t) => {
+      reviewTestApi.resetReviewRuntimeState();
+      const harness = createReviewHarness({ execImpl: createCleanGitExec() });
+      const { ctx } = createReviewCommandContext({
+        entries: ORIGIN_BRANCH,
+        selectResponses: ["Current session"],
+      });
+      ctx.cwd = nestedDir;
+      if (trusted !== undefined) ctx.isProjectTrusted = () => trusted;
+
+      const read = t.mock.method(fs, "readFile");
+      const stat = t.mock.method(fs, "stat");
+      await harness.reviewHandler("uncommitted", ctx);
+
+      const wasRead = read.mock.calls.some(({ arguments: [file] }) => file === guidelinePath);
+      assert.equal(wasRead, trusted === true, "reading REVIEW_GUIDELINES.md requires trust");
+
+      assert.equal(harness.sentUserMessages.length, 1);
+      const [{ message }] = harness.sentUserMessages;
+      assert.match(message, /staged, unstaged, and untracked files/);
+      assert.equal(message.includes(guideline), trusted === true);
+
+      assert.equal(
+        await reviewTestApi.loadProjectReviewGuidelines(ctx),
+        trusted ? guideline : null,
+      );
+      if (!trusted) {
+        const searched = stat.mock.calls.some(
+          ({ arguments: [file] }) =>
+            file === guidelinePath || path.basename(file) === CONFIG_DIR_NAME,
+        );
+        assert.equal(searched, false, "searching for project guidelines requires trust");
+      }
     });
-    ctx.cwd = nestedDir;
-    if (trusted !== undefined) ctx.isProjectTrusted = () => trusted;
-
-    await harness.reviewHandler("uncommitted", ctx);
-
-    assert.equal(harness.sentUserMessages.length, 1);
-    const [{ message }] = harness.sentUserMessages;
-    assert.match(message, /staged, unstaged, and untracked files/);
-    assert.equal(message.includes(guideline), trusted === true, `project trust: ${trusted}`);
   }
 });
 

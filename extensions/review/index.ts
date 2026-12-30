@@ -16,7 +16,7 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { CONFIG_DIR_NAME, DynamicBorder, BorderedLoader } from "@earendil-works/pi-coding-agent";
-import { isTrustedProject } from "./project-trust.ts";
+import { isTrustedProject, type ProjectConfigContext } from "./project-trust.ts";
 import {
   Container,
   fuzzyFilter,
@@ -501,8 +501,10 @@ Provide your findings in a clear, structured format:
 Output all findings the author would fix if they knew about them. If there are no qualifying findings, explicitly state the code looks good. Don't stop at the first finding - list every qualifying issue. Then append the required non-blocking callouts section.`;
 }
 
-async function loadProjectReviewGuidelines(cwd: string): Promise<string | null> {
-  let currentDir = path.resolve(cwd);
+async function loadProjectReviewGuidelines(ctx: ProjectConfigContext): Promise<string | null> {
+  if (!isTrustedProject(ctx)) return null;
+
+  let currentDir = path.resolve(ctx.cwd);
 
   while (true) {
     const piDir = path.join(currentDir, CONFIG_DIR_NAME);
@@ -1615,9 +1617,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
       includeLocalChanges: options?.includeLocalChanges === true,
     });
     const hint = getUserFacingHint(target);
-    const projectGuidelines = isTrustedProject(ctx)
-      ? await loadProjectReviewGuidelines(ctx.cwd)
-      : null;
+    const projectGuidelines = await loadProjectReviewGuidelines(ctx);
 
     const fullPrompt = composeReviewPrompt(prompt, {
       snapshot: target.type === "folder",
