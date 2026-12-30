@@ -202,6 +202,16 @@ test("notify keeps wrapped link destinations out of both previews", async (t) =>
   assert.equal(command.at(-1), "Read the notes. Then reply.");
 });
 
+for (const title of ["'Read me'", "(Read me)"]) {
+  test(`notify omits the wrapped destination and title ${title} in both previews`, async (t) => {
+    const { terminal, command } = await settle(t, {
+      branch: [assistant(`See [notes](\n  https://example.test/a_(b)\n  ${title}\n) today.`)],
+    });
+    assert.deepEqual(terminal, osc777("pi-extensions", "See notes today."));
+    assert.equal(command.at(-1), "See notes today.");
+  });
+}
+
 test("includeLastAssistantMessage false keeps the answer out", async (t) => {
   const { terminal, command } = await settle(t, {
     branch: [user("q"), assistant("Private answer.")],
