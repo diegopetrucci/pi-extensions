@@ -735,7 +735,7 @@ test("librarian retries transient cache release failures and reports persistent 
   const rename = fsPromises.rename;
   let failures = 1;
   const hook = t.mock.method(fsPromises, "rename", async (from, to) => {
-    if (from === path.join(cacheRoot, CLEANUP_LOCK_FILE) && failures-- > 0) {
+    if (path.basename(from) === CLEANUP_LOCK_FILE && failures-- > 0) {
       throw Object.assign(new Error("locked by OS"), { code: "EBUSY" });
     }
     return rename(from, to);
@@ -744,6 +744,7 @@ test("librarian retries transient cache release failures and reports persistent 
   try {
     assert.deepEqual(await cleanupExpiredCache(cacheRoot), { deleted: 0, errors: [] });
     assert.equal(existsSync(path.join(cacheRoot, CLEANUP_LOCK_FILE)), false);
+    assert.ok(failures <= 0, "transient release failure was not injected");
     failures = Infinity;
     const result = await cleanupExpiredCache(cacheRoot);
     assert.match(result.errors[0], /release.*locked by OS/);

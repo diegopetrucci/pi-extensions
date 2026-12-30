@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { execFileSync } from "./support/fixture-process.mjs";
 import { createExtensionHarness, loadExtension } from "./extension-test-helpers.mjs";
+
+const statusArgs = ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"];
 
 function getHandler(handlers, eventName) {
   const handler = handlers.get(eventName);
@@ -33,8 +35,8 @@ test("dirty-repo-guard allows session changes for clean and non-git repositories
   assert.equal(await beforeSwitch({ reason: "new" }, { hasUI: false }), undefined);
   assert.equal(await beforeFork({}, { hasUI: false }), undefined);
   assert.deepEqual(execCalls, [
-    ["git", ["status", "--porcelain"], { timeout: 15_000, signal: undefined }],
-    ["git", ["status", "--porcelain"], { timeout: 15_000, signal: undefined }],
+    ["git", statusArgs, { timeout: 15_000, signal: undefined }],
+    ["git", statusArgs, { timeout: 15_000, signal: undefined }],
   ]);
 });
 
@@ -57,7 +59,7 @@ test("dirty-repo-guard treats killed status checks as unknown and forwards timeo
   }
   assert.equal(execCalls.length, 4);
   for (const call of execCalls) {
-    assert.deepEqual(call, ["git", ["status", "--porcelain"], { timeout: 15_000, signal }]);
+    assert.deepEqual(call, ["git", statusArgs, { timeout: 15_000, signal }]);
   }
 });
 
@@ -94,7 +96,7 @@ test("dirty-repo-guard counts an untracked directory as one Git status entry", a
   const { pi, handlers } = createExtensionHarness({
     async execImpl(command, args) {
       assert.equal(command, "git");
-      assert.deepEqual(args, ["status", "--porcelain"]);
+      assert.deepEqual(args, statusArgs);
       const stdout = git(...args);
       assert.equal(stdout.trim(), "?? new/");
       return { stdout, code: 0 };
@@ -116,6 +118,67 @@ test("dirty-repo-guard counts an untracked directory as one Git status entry", a
   );
   assert.deepEqual(prompts, ["You have uncommitted changes (1 Git status entry). Fork anyway?"]);
 });
+
+test(
+  "dirty-repo-guard does not run a repository's fsmonitor or post-index-change hooks",
+  { skip: process.platform === "win32" && "requires a POSIX shell hook" },
+  async (t) => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "dirty-repo-guard-"));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    const env = {
+      PATH: process.env.PATH,
+      HOME: cwd,
+      XDG_CONFIG_HOME: cwd,
+      GIT_CONFIG_NOSYSTEM: "1",
+    };
+    const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" });
+    git("init", "--quiet");
+    const installHook = async (name, output = "") => {
+      const file = path.join(cwd, ".git", "hooks", name);
+      const marker = path.join(cwd, ".git", `${name}-ran`);
+      await writeFile(file, `#!/bin/sh\n: > .git/${name}-ran\n${output}`, { mode: 0o755 });
+      return { file, marker };
+    };
+    const tracked = path.join(cwd, "tracked.txt");
+    await writeFile(tracked, "content\n");
+    git("add", "tracked.txt");
+    const fsmonitor = await installHook("fsmonitor-test", "printf 'token\\0/\\0'\n");
+    git("config", "core.fsmonitor", fsmonitor.file);
+    const postIndexChange = await installHook("post-index-change");
+    // A new mtime with unchanged content makes git status want to refresh the index.
+    let mtime = 1_000;
+    const staleIndex = async () => {
+      mtime += 1_000;
+      await utimes(tracked, mtime, mtime);
+      await rm(fsmonitor.marker, { force: true });
+      await rm(postIndexChange.marker, { force: true });
+    };
+
+    // Controls: each hook fires without its flag, so the fixture is armed.
+    await staleIndex();
+    git("status", "--porcelain");
+    await access(fsmonitor.marker);
+    await staleIndex();
+    git("-c", "core.fsmonitor=false", "status", "--porcelain");
+    await access(postIndexChange.marker);
+    await staleIndex();
+
+    const dirtyRepoGuard = await loadExtension("extensions/dirty-repo-guard/index.ts");
+    const { pi, handlers } = createExtensionHarness({
+      async execImpl(command, args) {
+        assert.equal(command, "git");
+        return { stdout: git(...args), code: 0 };
+      },
+    });
+    dirtyRepoGuard(pi);
+
+    assert.deepEqual(await getHandler(handlers, "session_before_fork")({}, { hasUI: false }), {
+      cancel: true,
+    });
+    await assert.rejects(access(fsmonitor.marker), { code: "ENOENT" });
+    await assert.rejects(access(postIndexChange.marker), { code: "ENOENT" });
+  },
+);
 
 test("dirty-repo-guard prompts for dirty repo actions and respects the user choice", async () => {
   const dirtyRepoGuard = await loadExtension("extensions/dirty-repo-guard/index.ts");

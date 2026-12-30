@@ -1292,3 +1292,63 @@ test("cache refreshes contribute CLI spend without changing context or turn coun
   assert.equal(result.details.usage.turns, 1);
   assert.equal(result.details.usage.contextTokens, 100);
 });
+
+for (const role of ["oracle", "contrarian"]) {
+  async function childArgs(trust, scripts = [{ text: "done" }]) {
+    const utils = await loadRoleTestUtils(role);
+    const register =
+      role === "oracle" ? utils.createOracleExtension : utils.createContrarianExtension;
+    const { spawnImpl, invocations } = createSpawnQueue(
+      scripts.map((event) => ({
+        start: (proc) => emitJsonLines(proc, [messageEndEvent(event)]),
+      })),
+    );
+    const { pi, tools } = createExtensionHarness();
+    register(pi, { spawnImpl });
+    const result = await tools
+      .get(role)
+      .execute(
+        "call",
+        { task: "inspect", model: "openai/first", cwd: "/elsewhere" },
+        undefined,
+        undefined,
+        { ...createToolContext({ provider: "openai", id: "fallback", reasoning: true }), ...trust },
+      );
+    assert.equal(result.content[0].text, "done");
+    return invocations.map(({ args }) => args);
+  }
+
+  function assertRefusesTrust(args) {
+    const index = args.indexOf("--no-approve");
+    assert.notEqual(index, -1, "child must receive --no-approve");
+    assert.match(args[index + 1], /^--/, "--no-approve must precede another flag");
+    assert.ok(!args.includes("--approve"));
+    assert.equal(args.at(-1), "inspect");
+  }
+
+  test(`${role} passes an untrusted host's refusal to the child`, async () => {
+    const [args] = await childArgs({ isProjectTrusted: () => false });
+    assertRefusesTrust(args);
+  });
+
+  test(`${role} passes the refusal to fallback attempts`, async () => {
+    const attempts = await childArgs({ isProjectTrusted: () => false }, [
+      { stopReason: "error", errorMessage: "404 model not found" },
+      { text: "done" },
+    ]);
+    assert.equal(attempts.length, 2);
+    attempts.forEach(assertRefusesTrust);
+  });
+
+  for (const [host, trust] of [
+    ["a trusted host", { isProjectTrusted: () => true }],
+    ["a host without the trust API", {}],
+  ]) {
+    test(`${role} leaves trust to the child for ${host}`, async () => {
+      const [args] = await childArgs(trust);
+      assert.ok(!args.includes("--approve"));
+      assert.ok(!args.includes("--no-approve"));
+      assert.equal(args.at(-1), "inspect");
+    });
+  }
+}

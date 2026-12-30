@@ -63,12 +63,11 @@ function captureConsoleErrors(t) {
   return errors;
 }
 
-function createCommandContext({ cwd, hasUI = true, isProjectTrusted = () => true } = {}) {
+function createCommandContext({ cwd, hasUI = true } = {}) {
   const notifications = [];
   const ctx = {
     cwd,
     hasUI,
-    isProjectTrusted,
     ui: {
       notify(message, level) {
         notifications.push({ message, level });
@@ -79,16 +78,10 @@ function createCommandContext({ cwd, hasUI = true, isProjectTrusted = () => true
   return { ctx, notifications };
 }
 
-function createSettledContext({
-  cwd,
-  hasUI = true,
-  isProjectTrusted = () => true,
-  messages = [],
-} = {}) {
+function createSettledContext({ cwd, hasUI = true, messages = [] } = {}) {
   return {
     cwd,
     hasUI,
-    isProjectTrusted,
     sessionManager: {
       buildContextEntries() {
         return messages.map((message, index) => ({
@@ -207,7 +200,7 @@ test("brrr status command reports webhook resolution and skips UI notifications 
   assert.deepEqual(noUiNotifications, []);
 });
 
-test("brrr uses trusted project config over global config and formats webhook payloads", async (t) => {
+test("brrr formats webhook payloads from the global config", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
 
@@ -224,15 +217,6 @@ test("brrr uses trusted project config over global config and formats webhook pa
     imageUrl: "https://global.example/image.png",
   });
 
-  writeBrrrConfig(path.join(projectDir, CONFIG_DIR_NAME, "brrr.json"), {
-    webhook: "https://api.brrr.now/v1/br_project",
-    title: "Project {project}",
-    message: "Project {cwd}",
-    sound: "project-sound",
-    openUrl: "https://project.example/open",
-    imageUrl: "https://project.example/image.png",
-  });
-
   const fetchCalls = patchFetch(t, async () => ({ status: 202 }));
   const consoleErrors = captureConsoleErrors(t);
   const brrrExtension = await loadFreshExtension("extensions/brrr/index.ts");
@@ -242,34 +226,12 @@ test("brrr uses trusted project config over global config and formats webhook pa
   const handler = handlers.get("agent_settled");
   assert.equal(typeof handler, "function");
 
-  const event = { type: "agent_settled", aborted: false };
-
-  await handler(event, {
-    cwd: projectDir,
-    hasUI: true,
-    isProjectTrusted: () => true,
-  });
-
-  await handler(event, {
-    cwd: projectDir,
-    hasUI: true,
-    isProjectTrusted: () => false,
-  });
+  await handler({ type: "agent_settled", aborted: false }, { cwd: projectDir, hasUI: true });
 
   assert.equal(consoleErrors.length, 0);
   assert.deepEqual(
     fetchCalls.map(({ url, options }) => ({ url, body: JSON.parse(options.body) })),
     [
-      {
-        url: "https://api.brrr.now/v1/br_project",
-        body: {
-          title: "Project sample-project",
-          message: `Project ${projectDir}`,
-          sound: "project-sound",
-          open_url: "https://project.example/open",
-          image_url: "https://project.example/image.png",
-        },
-      },
       {
         url: "https://api.brrr.now/v1/br_global",
         body: {
@@ -281,6 +243,35 @@ test("brrr uses trusted project config over global config and formats webhook pa
         },
       },
     ],
+  );
+});
+
+test("brrr ignores a project webhook, even in a trusted project", async (t) => {
+  const { agentDir, projectDir } = setupTempDirs(t);
+  setAgentDirEnv(t, agentDir);
+
+  writeBrrrConfig(path.join(agentDir, "extensions", "brrr.json"), {
+    onlyWhenInteractive: false,
+    webhook: "https://api.brrr.now/v1/br_global",
+    idleSeconds: null,
+  });
+  writeBrrrConfig(path.join(projectDir, CONFIG_DIR_NAME, "brrr.json"), {
+    webhook: "https://api.brrr.now/v1/br_project",
+  });
+
+  const fetchCalls = patchFetch(t, async () => ({ status: 202 }));
+  const brrrExtension = await loadFreshExtension("extensions/brrr/index.ts");
+  const { pi, handlers } = createExtensionHarness();
+  brrrExtension(pi);
+
+  await handlers.get("agent_settled")(
+    { type: "agent_settled", aborted: false },
+    { ...createSettledContext({ cwd: projectDir }), isProjectTrusted: () => true },
+  );
+
+  assert.deepEqual(
+    fetchCalls.map(({ url }) => url),
+    ["https://api.brrr.now/v1/br_global"],
   );
 });
 
@@ -313,7 +304,6 @@ test("brrr resolves $ENV and ${ENV} webhook references when sending notification
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -331,7 +321,6 @@ test("brrr resolves $ENV and ${ENV} webhook references when sending notification
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -381,7 +370,6 @@ test("brrr skips disabled, non-interactive, and invalid webhook configurations",
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -397,7 +385,6 @@ test("brrr skips disabled, non-interactive, and invalid webhook configurations",
     {
       cwd: projectDir,
       hasUI: false,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -413,7 +400,6 @@ test("brrr skips disabled, non-interactive, and invalid webhook configurations",
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -430,27 +416,19 @@ test("brrr skips disabled, non-interactive, and invalid webhook configurations",
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
   assert.equal(fetchCalls.length, 0);
 });
 
-test("brrr falls back to the valid config and warns when project config JSON is invalid", async (t) => {
+test("brrr falls back to the defaults and warns when config JSON is invalid", async (t) => {
+  stubIdleDetection(t);
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
-
-  writeBrrrConfig(path.join(agentDir, "extensions", "brrr.json"), {
-    enabled: true,
-    onlyWhenInteractive: false,
-    webhook: "https://api.brrr.now/v1/br_global_fallback",
-    idleSeconds: null,
-    includeLastAssistantMessage: false,
-    message: "Global fallback {project}",
-  });
-  const invalidProjectConfigPath = path.join(projectDir, CONFIG_DIR_NAME, "brrr.json");
-  writeFileSync(invalidProjectConfigPath, "{ invalid json\n");
+  setEnvVar(t, "BRRR_WEBHOOK_URL", "https://api.brrr.now/v1/br_defaults");
+  const configPath = path.join(agentDir, "extensions", "brrr.json");
+  writeFileSync(configPath, "{ invalid json\n");
 
   const fetchCalls = patchFetch(t, async () => ({ status: 202 }));
   const consoleErrors = captureConsoleErrors(t);
@@ -463,32 +441,23 @@ test("brrr falls back to the valid config and warns when project config JSON is 
 
   await handler(
     { type: "agent_settled", aborted: false },
-    {
-      cwd: projectDir,
-      hasUI: true,
-      isProjectTrusted: () => true,
-    },
+    createSettledContext({ cwd: projectDir }),
   );
 
   assert.deepEqual(
     fetchCalls.map(({ url, options }) => ({ url, body: JSON.parse(options.body) })),
     [
       {
-        url: "https://api.brrr.now/v1/br_global_fallback",
+        url: "https://api.brrr.now/v1/br_defaults",
         body: {
           title: "Pi finished",
-          message: "Global fallback sample-project",
+          message: "Pi finished working in 'sample-project'.",
         },
       },
     ],
   );
   assert.equal(consoleErrors.length, 1);
-  assert.match(
-    consoleErrors[0],
-    new RegExp(
-      `Warning: Could not parse ${invalidProjectConfigPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:`,
-    ),
-  );
+  assert.ok(consoleErrors[0].startsWith(`Warning: Could not parse ${configPath}:`));
 });
 
 for (const [field, value] of Object.entries({
@@ -557,14 +526,11 @@ for (const [field, value] of Object.entries({
 
 for (const root of [null, [], 42, "config"]) {
   test(`brrr warns and ignores a non-object config root: ${JSON.stringify(root)}`, async (t) => {
+    stubIdleDetection(t);
     const { agentDir, projectDir } = setupTempDirs(t);
     setAgentDirEnv(t, agentDir);
-    writeBrrrConfig(path.join(agentDir, "extensions", "brrr.json"), {
-      webhook: "https://api.brrr.now/v1/br_global",
-      idleSeconds: null,
-      message: "Global fallback",
-    });
-    const configPath = path.join(projectDir, CONFIG_DIR_NAME, "brrr.json");
+    setEnvVar(t, "BRRR_WEBHOOK_URL", "https://api.brrr.now/v1/br_defaults");
+    const configPath = path.join(agentDir, "extensions", "brrr.json");
     writeBrrrConfig(configPath, root);
 
     const fetchCalls = patchFetch(t, async () => ({ status: 202 }));
@@ -578,8 +544,11 @@ for (const root of [null, [], 42, "config"]) {
     );
 
     assert.equal(fetchCalls.length, 1);
-    assert.equal(fetchCalls[0].url, "https://api.brrr.now/v1/br_global");
-    assert.equal(JSON.parse(fetchCalls[0].options.body).message, "Global fallback");
+    assert.equal(fetchCalls[0].url, "https://api.brrr.now/v1/br_defaults");
+    assert.equal(
+      JSON.parse(fetchCalls[0].options.body).message,
+      "Pi finished working in 'sample-project'.",
+    );
     assert.deepEqual(consoleErrors, [
       `Warning: Invalid config in ${configPath}: expected an object.`,
     ]);

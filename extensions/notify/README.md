@@ -82,12 +82,13 @@ Then reload pi:
 
 ## Configuration
 
-Config files are merged, with project config overriding global config:
+Config is global only. The extension reads one file and merges it over the defaults:
 
 - `~/<pi-config-dir>/agent/extensions/notify.json`
-- `<project>/<pi-config-dir>/notify.json`
 
-Here `<pi-config-dir>` is Pi's runtime config directory name (`CONFIG_DIR_NAME`; `.pi` by default). Project config is only read after Pi reports that the project is trusted.
+Here `<pi-config-dir>` is Pi's runtime config directory name (`CONFIG_DIR_NAME`; `.pi` by default).
+
+Project config (`<project>/<pi-config-dir>/notify.json`) is no longer read. Pi trusts a folder without asking when it has no protected resources of its own and no saved decision, so a repository containing only this file could run shell commands through `sound.command`. Move any project settings you want to keep to the global file.
 
 A ready-to-copy sample file is included at [`notify.example.json`](./notify.example.json).
 

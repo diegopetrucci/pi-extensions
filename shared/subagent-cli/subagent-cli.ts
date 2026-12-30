@@ -47,6 +47,7 @@ export async function runPiChild({
   cwd,
   signal,
   spawnImpl,
+  refuseTrust,
   onProgress,
   onUsage,
 }: {
@@ -58,6 +59,7 @@ export async function runPiChild({
   cwd: string;
   signal?: AbortSignal;
   spawnImpl: typeof spawn;
+  refuseTrust: boolean;
   onProgress: (text: string, stderr: string) => void;
   onUsage: (usage: Usage | undefined, options?: UsageOptions) => void;
 }) {
@@ -74,6 +76,7 @@ export async function runPiChild({
     "json",
     "-p",
     "--no-session",
+    ...(refuseTrust ? ["--no-approve"] : []),
     "--model",
     modelArg,
     // Appending a level can select a different literal ID (e.g. model:high).

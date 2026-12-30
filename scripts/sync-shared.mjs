@@ -137,13 +137,13 @@ export const SYNC_PAIRS = Object.freeze([
     source: "shared/footer/git-status.ts",
     destination: "extensions/git-footer/git-status.ts",
   }),
-  ...["notify", "fast", "brrr", "minimal-footer", "git-footer", "review"].map((role) =>
+  ...["fast", "minimal-footer", "git-footer", "review"].map((role) =>
     Object.freeze({
       source: "shared/project-trust/project-trust.ts",
       destination: `extensions/${role}/project-trust.ts`,
     }),
   ),
-  ...["notify", "fast", "brrr", "minimal-footer"].map((role) =>
+  ...["fast", "minimal-footer"].map((role) =>
     Object.freeze({
       source: "shared/config-layers/config-layers.ts",
       destination: `extensions/${role}/config-layers.ts`,

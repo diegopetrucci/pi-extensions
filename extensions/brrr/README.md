@@ -30,12 +30,13 @@ Then reload pi:
 
 ## Configuration
 
-Config files are merged, with project config overriding global config:
+Config is global only. The extension reads one file and merges it over the defaults:
 
 - `~/<pi-config-dir>/agent/extensions/brrr.json`
-- `<project>/<pi-config-dir>/brrr.json`
 
-Here `<pi-config-dir>` is Pi's runtime config directory name (`CONFIG_DIR_NAME`; `.pi` by default). Project config is only read after Pi reports that the project is trusted.
+Here `<pi-config-dir>` is Pi's runtime config directory name (`CONFIG_DIR_NAME`; `.pi` by default).
+
+Project config (`<project>/<pi-config-dir>/brrr.json`) is no longer read. Pi trusts a folder without asking when it has no protected resources of its own and no saved decision, so a repository containing only this file could send your notifications, including the agent's answer, to another webhook. Move any project settings you want to keep to the global file.
 
 The default config expects your webhook in `BRRR_WEBHOOK_URL`:
 

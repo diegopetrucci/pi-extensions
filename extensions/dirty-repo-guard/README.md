@@ -9,7 +9,7 @@ This is copied from the original `dirty-repo-guard.ts` example in [`earendil-wor
 Before creating a new session, switching sessions, or forking, the extension runs:
 
 ```bash
-git status --porcelain
+git --no-optional-locks -c core.fsmonitor=false status --porcelain
 ```
 
 If the command reports changed files, pi asks whether to proceed anyway. If pi is running without an interactive UI, matching actions are cancelled by default.
