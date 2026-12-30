@@ -206,6 +206,24 @@ test("notify keeps wrapped link destinations out of both previews", async (t) =>
   assert.equal(command.at(-1), "Read the notes. Then reply.");
 });
 
+for (const title of [
+  "'Read me'",
+  "(Read me)",
+  "'Ava\\'s guide'",
+  '"Read \\"this\\""',
+  "(open \\( here)",
+  "'Read ( here'",
+  '"Read ) here"',
+]) {
+  test(`notify omits the wrapped destination and title ${title} in both previews`, async (t) => {
+    const { terminal, command } = await settle(t, {
+      branch: [assistant(`See [notes](\n  https://example.test/a_(b)\n  ${title}\n) today.`)],
+    });
+    assert.deepEqual(terminal, osc777("pi-extensions", "See notes today."));
+    assert.equal(command.at(-1), "See notes today.");
+  });
+}
+
 test("includeLastAssistantMessage false keeps the answer out", async (t) => {
   const { terminal, command } = await settle(t, {
     branch: [user("q"), assistant("Private answer.")],
@@ -337,6 +355,8 @@ for (const [name, markdown, expected] of [
   ["an unfinished link before a new paragraph", 'See [one](x\n\n  "two")', 'See one "two")'],
   ["wrapped image", "![chart](\nimage.png\n) is ready.", "chart is ready."],
   ["wrapped title", '[notes](https://a.test\n  "title") here', "notes here"],
+  ["quoted parenthesis", "See [notes](/a 'part ) two') today.", "See notes today."],
+  ["literal link and title", "Use `[notes](/a 'part ) two')`.", "Use [notes](/a 'part ) two')."],
   ["a link beside a new paragraph", "See [one](x).\n\n(two)", "See one. (two)"],
   ["code that looks like a link", "`list[i](x)` works", "list[i](x) works"],
   ["lists", "Fixed:\n- one\n* [x] two\n  1. three", "Fixed: • one • two 1. three"],
