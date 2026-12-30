@@ -165,10 +165,12 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
       canStartIndentedCode = true;
       continue;
     }
+    let heading = false;
     if (!fence && !inComment) {
       const indent = rawLine.length - rawLine.trimStart().length;
       while (indent < (listIndents.at(-1) ?? 0)) listIndents.pop();
-      if (canStartIndentedCode && indent >= (listIndents.at(-1) ?? 0) + 4) {
+      const codeIndent = (listIndents.at(-1) ?? 0) + 4;
+      if (canStartIndentedCode && indent >= codeIndent) {
         if (code.length <= maxLength) code += ` ${rawLine.trim()}`;
         continue;
       }
@@ -178,8 +180,10 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
       }
       const item = /^ *(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/.exec(rawLine);
       if (item) listIndents.push(item[0].length);
+      heading =
+        indent < codeIndent && /^#{1,6}(?: |$)/.test(item ? rawLine.slice(item[0].length) : line);
     }
-    canStartIndentedCode = false;
+    canStartIndentedCode = heading;
     const marker = inComment ? undefined : /^(?:`{3,}|~{3,})/.exec(line)?.[0];
     if (fence) {
       if (marker?.startsWith(fence) && marker === line) {
