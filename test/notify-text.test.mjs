@@ -206,6 +206,21 @@ test("notify keeps wrapped link destinations out of both previews", async (t) =>
   assert.equal(command.at(-1), "Read the notes. Then reply.");
 });
 
+for (const [kind, link] of [
+  ["a nested destination", "[notes](https://example.test/a_(b_(c_(d))))"],
+  ["a wrapped nested destination", "[notes](\n  https://example.test/a_(b_(c))\n)"],
+  ["a wrapped escaped opening parenthesis", "[notes](\n  https://example.test/a\\(b\n)"],
+  ["a wrapped escaped closing parenthesis and title", "[notes](\n  /a\\)b\n  (Read me)\n)"],
+  ["a nested image destination and title", '![notes](/a_(b_(c\\)d)) "Read ) here")'],
+  ["a wrapped nested destination and title", "[notes](/a_(b_(c))\n  'Read ( here')"],
+]) {
+  test(`notify keeps ${kind} out of both previews`, async (t) => {
+    const { terminal, command } = await settle(t, { branch: [assistant(`See ${link} today.`)] });
+    assert.deepEqual(terminal, osc777("pi-extensions", "See notes today."));
+    assert.equal(command.at(-1), "See notes today.");
+  });
+}
+
 for (const title of [
   "'Read me'",
   "(Read me)",
@@ -359,6 +374,11 @@ for (const [name, markdown, expected] of [
   ["literal link and title", "Use `[notes](/a 'part ) two')`.", "Use [notes](/a 'part ) two')."],
   ["a link beside a new paragraph", "See [one](x).\n\n(two)", "See one. (two)"],
   ["code that looks like a link", "`list[i](x)` works", "list[i](x) works"],
+  [
+    "a wrapped link after an unfinished link in code",
+    "Use `[x]((` and [notes](\n/a_(b_(c))\n) today.",
+    "Use [x](( and notes today.",
+  ],
   ["lists", "Fixed:\n- one\n* [x] two\n  1. three", "Fixed: • one • two 1. three"],
   ["quote and rules", "> quoted\n\n---\n* * *\nTitle\n===\ntext", "quoted Title text"],
   ["table", "| a | b |\n|---|:-:|\n| `c` | |", "a, b c"],
