@@ -97,15 +97,62 @@ function removeComments(line: string, startsInComment: boolean) {
   }
 }
 
-const INLINE_LINK =
-  /!?\[([^[\]\n]*)\]\( *(?:\n *)?(?:[^\s()]|\([^()\n]*\))+(?:(?: +| *\n *)(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\((?:\\[^\n]|[^()\\\n])*\)))? *(?:\n *)?\)/g;
+/** Join wrapped links before splitting lines, but strip destinations only after protecting code. */
+function inlineLinks(text: string, mode: "unwrap" | "label"): string {
+  if (!text.includes("](") || (mode === "unwrap" && !text.includes("\n"))) return text;
+
+  // Index escapes and balanced groups once. Even a long run of unfinished links stays linear.
+  const pairs = new Map<number, number>();
+  const stack: number[] = [];
+  for (const { 0: mark, index } of text.matchAll(/\\[\\()]|[()\n]/g)) {
+    if (mark.startsWith("\\")) pairs.set(index, index + 1);
+    else if (mark === "\n") stack.length = 0;
+    else if (mark === "(") stack.push(index);
+    else if (stack.length) pairs.set(stack.pop()!, index);
+  }
+
+  const opening = /!?\[([^[\]\n]*)\]\( *(?:\n *)?/g;
+  const ending =
+    /(?:(?: +| *\n *)(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\((?:\\[^\n]|[^()\\\n])*\)))? *(?:\n *)?\)/y;
+
+  function linkEnd(start: number): number | undefined {
+    if (mode === "unwrap" && (text[start] === ")" || text[start] === "\n")) return;
+    for (let i = start; i < text.length; i++) {
+      const close = pairs.get(i);
+      if (close !== undefined) i = close;
+      else if (text[i] === "(") return;
+      else if (text[i] === ")") return i + 1;
+      else if (text[i] === " " || text[i] === "\n") {
+        ending.lastIndex = i;
+        if (ending.test(text)) return ending.lastIndex;
+        if (mode === "unwrap") return;
+      }
+    }
+    // Hide an unfinished destination only on its own line.
+    if (mode === "label") return text.length;
+  }
+
+  let result = "";
+  let from = 0;
+  let match;
+  while ((match = opening.exec(text))) {
+    const end = linkEnd(opening.lastIndex);
+    if (end === undefined) continue;
+    const link = text.slice(match.index, end);
+    if (mode === "unwrap" && /\n *(?:~~~|```)/.test(link)) continue;
+    result += text.slice(from, match.index);
+    result += mode === "unwrap" ? link.replaceAll("\n", " ") : match[1];
+    from = opening.lastIndex = end;
+  }
+  return result + text.slice(from);
+}
 
 function plainInline(markdown: string): string {
   // Controls are gone by now, so NUL can mark text that later patterns must leave alone.
   const literals: string[] = [];
   const keep = (text: string) => `\0${literals.push(text) - 1}\0`;
 
-  return markdown
+  const protectedText = markdown
     .replace(
       /\\([!-/:-@[-`{-~])|(?<!`)(`+)(?!`)(.+?)(?<!`)\2(?!`)/g,
       (_, character: string | undefined, _ticks, code: string) => keep(character ?? code.trim()),
@@ -115,9 +162,10 @@ function plainInline(markdown: string): string {
       /<\/?(?:a|b|br|code|details|div|em|hr|i|img|kbd|li|ol|p|pre|span|strong|sub|summary|sup|u|ul)(?:\s[^<>]*)?\/?>/gi,
       " ",
     )
-    .replace(/\[\^[^[\]]*\]/g, "")
-    .replace(INLINE_LINK, "$1")
-    .replace(/!?\[([^[\]]*)\](?:\((?:[^()]|\([^()]*\))*(?:\)|$)|\[[^[\]]*\])/g, "$1")
+    .replace(/\[\^[^[\]]*\]/g, "");
+
+  return inlineLinks(protectedText, "label")
+    .replace(/!?\[([^[\]]*)\]\[[^[\]]*\]/g, "$1")
     .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
     .replace(/(?<![\p{L}\p{N}_])__(?=\S)(.+?)(?<=\S)__(?![\p{L}\p{N}_])/gu, "$1")
@@ -149,9 +197,7 @@ function plainLine(line: string): string {
 
 /** The start of a Markdown text as one plain line. Code blocks only count when there is nothing else. */
 export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): string {
-  const source = stripControls(markdown).replace(INLINE_LINK, (link) =>
-    /\n *(?:~~~|```)/.test(link) ? link : link.replaceAll("\n", " "),
-  );
+  const source = inlineLinks(stripControls(markdown), "unwrap");
   let prose = "";
   let code = "";
   let fence: string | undefined;
