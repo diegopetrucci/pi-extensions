@@ -7,8 +7,12 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { createSubagentTurnBudget } from "../shared/subagent-runtime/subagent-runtime.ts";
+import { sharedConsumers } from "./support/shared-consumers.mjs";
 import { createRuntimeFixture } from "./support/subagent-runtime.mjs";
 
+const roles = sharedConsumers("shared/subagent-runtime/subagent-runtime.ts")
+  .map(({ name }) => name)
+  .sort();
 const limits = {
   "agent-workflow-audit": 12,
   "code-reviewer": 8,
@@ -20,6 +24,14 @@ const limits = {
   "triage-comments": 8,
   "web-scout": 8,
 };
+
+test("turn budget limits cover every SDK runtime consumer", () => {
+  assert.deepEqual(
+    Object.keys(limits).sort(),
+    roles,
+    "Update limits in test/subagent-turn-budget.test.mjs to match the registered SDK runtime consumers",
+  );
+});
 
 async function run(t, role, responses) {
   const { run: execute, faux } = await createRuntimeFixture(t, { fallback: true });
@@ -62,7 +74,9 @@ function assertExhausted(result, limit) {
   assert.doesNotMatch(result.text, /late answer/);
 }
 
-for (const [role, limit] of Object.entries(limits)) {
+for (const role of roles) {
+  if (!Object.hasOwn(limits, role)) continue; // The coverage test reports missing limits.
+  const limit = limits[role];
   test(`${role} accepts a final answer on turn ${limit}`, async (t) => {
     const result = await run(t, role, [...requests(limit - 1), reply("in time")]);
     assert.equal(result.requests, limit);
