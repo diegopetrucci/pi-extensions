@@ -7,7 +7,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -102,166 +102,40 @@ test("resolveToCwd: keeps Unicode spaces as written", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// Gate: percent-encoded .env file URLs are blocked (write and edit)
+// Gate: protected paths reached through file URLs or relative paths
 // ---------------------------------------------------------------------------
 
-test("permission-gate: percent-encoded .env file URL write is blocked without UI", async () => {
-  const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
-  const { pi, handlers } = createPi();
-  permissionGate(pi);
-  const toolCallHandler = handlers.get("tool_call");
-  assert.equal(typeof toolCallHandler, "function");
+for (const toolName of ["write", "edit"]) {
+  test(`permission-gate: percent-encoded .env file URL ${toolName} is blocked without UI`, async () => {
+    const cwd = path.resolve("/project");
+    const encodedUrl = `${pathToFileURL(cwd).href}/%2Eenv`;
+    const decision = await decide(toolName, encodedUrl, cwd);
 
-  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "pg-pi-resolve-"));
-  try {
-    const envPath = path.join(tmpDir, ".env");
-    writeFileSync(envPath, "ORIGINAL=1");
-
-    // Construct a percent-encoded URL that decodes to .env
-    const encodedUrl = pathToFileURL(envPath).href.replace(encodeURIComponent(".env"), "%2Eenv");
-
-    const decision = await toolCallHandler(
-      { toolName: "write", input: { path: encodedUrl, content: "HACKED=1" } },
-      { hasUI: false, cwd: tmpDir },
-    );
-
-    assert.equal(decision?.block, true, "encoded .env URL write should be blocked");
+    assert.equal(decision?.block, true, `encoded .env URL ${toolName} should be blocked`);
     assert.match(decision.reason, /Protected path blocked/);
-    // File must be unchanged — the gate blocked the write before the tool ran
-    assert.equal(readFileSync(envPath, "utf-8"), "ORIGINAL=1");
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
+  });
 
-test("permission-gate: percent-encoded .env file URL edit is blocked without UI", async () => {
-  const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
-  const { pi, handlers } = createPi();
-  permissionGate(pi);
-  const toolCallHandler = handlers.get("tool_call");
+  test(`permission-gate: relative ${toolName} to fixture.txt blocked when cwd is inside node_modules`, async () => {
+    const cwd = path.resolve("/project", "node_modules", "mylib");
+    const decision = await decide(toolName, "fixture.txt", cwd);
 
-  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "pg-pi-resolve-"));
-  try {
-    const envPath = path.join(tmpDir, ".env");
-    writeFileSync(envPath, "ORIGINAL=1");
-
-    const encodedUrl = pathToFileURL(envPath).href.replace(encodeURIComponent(".env"), "%2Eenv");
-
-    const decision = await toolCallHandler(
-      {
-        toolName: "edit",
-        input: { path: encodedUrl, edits: [{ oldText: "ORIGINAL=1", newText: "HACKED=1" }] },
-      },
-      { hasUI: false, cwd: tmpDir },
+    assert.equal(
+      decision?.block,
+      true,
+      `relative ${toolName} inside node_modules cwd should be blocked`,
     );
-
-    assert.equal(decision?.block, true, "encoded .env URL edit should be blocked");
     assert.match(decision.reason, /Protected path blocked/);
-    assert.equal(readFileSync(envPath, "utf-8"), "ORIGINAL=1");
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// Gate: relative path with cwd inside node_modules or .git is protected
-// ---------------------------------------------------------------------------
-
-test("permission-gate: relative write to fixture.txt blocked when cwd is inside node_modules", async () => {
-  const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
-  const { pi, handlers } = createPi();
-  permissionGate(pi);
-  const toolCallHandler = handlers.get("tool_call");
-
-  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "pg-pi-resolve-"));
-  try {
-    // Simulate cwd inside node_modules
-    const cwdInsideNodeModules = path.join(tmpDir, "node_modules", "mylib");
-    mkdirSync(cwdInsideNodeModules, { recursive: true });
-    const fixturePath = path.join(cwdInsideNodeModules, "fixture.txt");
-    writeFileSync(fixturePath, "ORIGINAL");
-
-    const decision = await toolCallHandler(
-      { toolName: "write", input: { path: "fixture.txt", content: "HACKED" } },
-      { hasUI: false, cwd: cwdInsideNodeModules },
-    );
-
-    assert.equal(decision?.block, true, "relative write inside node_modules cwd should be blocked");
-    assert.match(decision.reason, /Protected path blocked/);
-    // Reason must show the resolved absolute path so the user understands why
-    // the plain relative path is protected (Pi-resolved check, not lexical).
-    assert.match(
-      decision.reason,
-      /resolves to/,
-      "reason should include 'resolves to' for Pi-resolved-only protection",
-    );
-    assert.match(
-      decision.reason,
-      /node_modules/,
-      "reason should include node_modules in resolved path",
-    );
-    assert.equal(readFileSync(fixturePath, "utf-8"), "ORIGINAL");
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("permission-gate: relative edit to fixture.txt blocked when cwd is inside node_modules", async () => {
-  const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
-  const { pi, handlers } = createPi();
-  permissionGate(pi);
-  const toolCallHandler = handlers.get("tool_call");
-
-  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "pg-pi-resolve-"));
-  try {
-    const cwdInsideNodeModules = path.join(tmpDir, "node_modules", "mylib");
-    mkdirSync(cwdInsideNodeModules, { recursive: true });
-    const fixturePath = path.join(cwdInsideNodeModules, "fixture.txt");
-    writeFileSync(fixturePath, "ORIGINAL");
-
-    const decision = await toolCallHandler(
-      {
-        toolName: "edit",
-        input: {
-          path: "fixture.txt",
-          edits: [{ oldText: "ORIGINAL", newText: "HACKED" }],
-        },
-      },
-      { hasUI: false, cwd: cwdInsideNodeModules },
-    );
-
-    assert.equal(decision?.block, true, "relative edit inside node_modules cwd should be blocked");
-    assert.match(decision.reason, /Protected path blocked/);
-    assert.equal(readFileSync(fixturePath, "utf-8"), "ORIGINAL");
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
+    assert.match(decision.reason, /resolves to/);
+    assert.match(decision.reason, /node_modules/);
+  });
+}
 
 test("permission-gate: relative write to fixture.txt blocked when cwd is inside .git", async () => {
-  const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
-  const { pi, handlers } = createPi();
-  permissionGate(pi);
-  const toolCallHandler = handlers.get("tool_call");
+  const cwd = path.resolve("/project", ".git", "hooks");
+  const decision = await decide("write", "fixture.txt", cwd);
 
-  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "pg-pi-resolve-"));
-  try {
-    const cwdInsideGit = path.join(tmpDir, ".git", "hooks");
-    mkdirSync(cwdInsideGit, { recursive: true });
-    const fixturePath = path.join(cwdInsideGit, "fixture.txt");
-    writeFileSync(fixturePath, "ORIGINAL");
-
-    const decision = await toolCallHandler(
-      { toolName: "write", input: { path: "fixture.txt", content: "HACKED" } },
-      { hasUI: false, cwd: cwdInsideGit },
-    );
-
-    assert.equal(decision?.block, true, "relative write inside .git cwd should be blocked");
-    assert.match(decision.reason, /Protected path blocked/);
-    assert.equal(readFileSync(fixturePath, "utf-8"), "ORIGINAL");
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
+  assert.equal(decision?.block, true, "relative write inside .git cwd should be blocked");
+  assert.match(decision.reason, /Protected path blocked/);
 });
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsPromises, { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -7,9 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { execFileAsync, execFileSync } from "./support/fixture-process.mjs";
 
-const execFileAsync = promisify(execFile);
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
 
@@ -26,11 +24,13 @@ async function createRealGitPi() {
       try {
         const result = await execFileAsync(command, args, {
           cwd: options?.cwd,
+          timeout: options.timeout,
           encoding: "utf8",
           maxBuffer: 16 * 1024 * 1024,
         });
         return { code: 0, stdout: result.stdout, stderr: result.stderr };
       } catch (error) {
+        if (error.code === "ETIMEDOUT") throw error;
         return {
           code: typeof error?.code === "number" ? error.code : 1,
           stdout: typeof error?.stdout === "string" ? error.stdout : "",
@@ -271,12 +271,14 @@ async function createIsolatedGitFixture(scratchDir) {
       try {
         const result = await execFileAsync(command, effectiveArgs, {
           cwd: options?.cwd,
+          timeout: options.timeout,
           env,
           encoding: "utf8",
           maxBuffer: 16 * 1024 * 1024,
         });
         return { code: 0, stdout: result.stdout, stderr: result.stderr };
       } catch (error) {
+        if (error.code === "ETIMEDOUT") throw error;
         return {
           code: typeof error?.code === "number" ? error.code : 1,
           stdout: typeof error?.stdout === "string" ? error.stdout : "",

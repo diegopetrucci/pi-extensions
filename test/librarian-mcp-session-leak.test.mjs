@@ -9,14 +9,14 @@ import test from "node:test";
 import ts from "typescript";
 
 import { createExtensionHarness } from "./extension-test-helpers.mjs";
+import { createModuleFixture } from "./support/module-fixture.mjs";
 import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
 import { setAgentDirEnv, setEnv } from "./support/environment.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 async function loadLibrarianWithSessionHook(t) {
-  const root = await mkdtemp(path.join(repoRoot, "test/.tmp-librarian-mcp-leak-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await createModuleFixture("librarian-mcp-leak", t);
 
   const mockPath = path.join(root, "pi-coding-agent-mock.mjs");
   const mockHref = pathToFileURL(mockPath).href;

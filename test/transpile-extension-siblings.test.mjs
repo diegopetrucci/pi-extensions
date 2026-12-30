@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import ts from "typescript";
 
+import { createModuleFixture } from "./support/module-fixture.mjs";
 import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -22,9 +23,24 @@ async function transpileIndex(extensionName, destDir) {
   return { sourcePath, compiledPath };
 }
 
+test("module fixtures use unique directories and clean up independently", async (t) => {
+  const root = path.join(repoRoot, ".test-tmp");
+  const outer = await createModuleFixture("same-name", t);
+  assert.equal(path.dirname(outer), root);
+  let inner;
+  await t.test("a nested test can use the same fixture name", async (child) => {
+    inner = await createModuleFixture("same-name", child);
+    assert.equal(path.dirname(inner), root);
+    assert.notEqual(inner, outer);
+    await writeFile(path.join(inner, "index.ts"), "export {};");
+  });
+  await assert.rejects(readdir(inner), { code: "ENOENT" });
+  const manifest = JSON.parse(await readFile(path.join(outer, "package.json"), "utf8"));
+  assert.equal(manifest.type, "module");
+});
+
 test("copyExtensionSiblingRuntimeFiles copies only sibling runtime TypeScript files", async (t) => {
-  const sourceDir = await mkdtemp(path.join(testDir, ".tmp-sibling-copy-"));
-  t.after(() => rm(sourceDir, { recursive: true, force: true }));
+  const sourceDir = await createModuleFixture("sibling-copy", t);
   const destDir = path.join(sourceDir, "output");
   await mkdir(destDir);
   await mkdir(path.join(sourceDir, "directory.ts"));
@@ -48,30 +64,25 @@ test("copyExtensionSiblingRuntimeFiles copies only sibling runtime TypeScript fi
   }
 });
 
-test("transpiled extension loaders fail without sibling runtime files and succeed with the shared helper", async () => {
-  const missingDir = await mkdtemp(path.join(testDir, ".tmp-sibling-missing-"));
-  const copiedDir = await mkdtemp(path.join(testDir, ".tmp-sibling-present-"));
-  try {
-    const missing = await transpileIndex("code-reviewer", missingDir);
-    await assert.rejects(
-      () => import(pathToFileURL(missing.compiledPath).href),
-      (error) => {
-        assert.equal(error.code, "ERR_MODULE_NOT_FOUND");
-        const missingPath = fileURLToPath(error.url);
-        assert.equal(path.dirname(missingPath), missingDir);
-        assert.equal(path.extname(missingPath), ".ts");
-        return true;
-      },
-    );
+test("transpiled extension loaders fail without sibling runtime files and succeed with the shared helper", async (t) => {
+  const missingDir = await createModuleFixture("sibling-missing", t);
+  const copiedDir = await createModuleFixture("sibling-present", t);
+  const missing = await transpileIndex("code-reviewer", missingDir);
+  await assert.rejects(
+    () => import(pathToFileURL(missing.compiledPath).href),
+    (error) => {
+      assert.equal(error.code, "ERR_MODULE_NOT_FOUND");
+      const missingPath = fileURLToPath(error.url);
+      assert.equal(path.dirname(missingPath), missingDir);
+      assert.equal(path.extname(missingPath), ".ts");
+      return true;
+    },
+  );
 
-    const copied = await transpileIndex("code-reviewer", copiedDir);
-    await copyExtensionSiblingRuntimeFiles(copied.sourcePath, copiedDir);
-    const loaded = await import(pathToFileURL(copied.compiledPath).href);
-    assert.equal(typeof loaded.__test__?.getBlockedBashReason, "function");
-  } finally {
-    await rm(missingDir, { recursive: true, force: true });
-    await rm(copiedDir, { recursive: true, force: true });
-  }
+  const copied = await transpileIndex("code-reviewer", copiedDir);
+  await copyExtensionSiblingRuntimeFiles(copied.sourcePath, copiedDir);
+  const loaded = await import(pathToFileURL(copied.compiledPath).href);
+  assert.equal(typeof loaded.__test__?.getBlockedBashReason, "function");
 });
 
 test("transpile loaders copy extension siblings through the shared helper", async () => {

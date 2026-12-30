@@ -1,23 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import test, { after } from "node:test";
+import test from "node:test";
 import { EventEmitter } from "node:events";
 import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 import { createExtensionHarness } from "./extension-test-helpers.mjs";
+import { createModuleFixture } from "./support/module-fixture.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
-const transpileRoot = await mkdtemp(path.join(repoRoot, ".tmp-annotate-command-orchestration-"));
+const transpileRoot = await createModuleFixture("annotate-command-orchestration");
 let importCounter = 0;
-
-await writeFile(path.join(transpileRoot, "package.json"), '{"type":"module"}\n');
-after(async () => {
-  await rm(transpileRoot, { recursive: true, force: true });
-});
 
 function flushAsyncWork() {
   return new Promise((resolve) => setImmediate(resolve));

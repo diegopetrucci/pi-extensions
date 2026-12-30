@@ -315,16 +315,17 @@ test("librarian BUG-006: relative in-workspace read allowed when workspace is a 
   );
   await handlers.get("turn_start")({ turnIndex: 0 });
 
-  // Absolute read via the canonical (real) path must be allowed
-  const result = await handlers.get("tool_call")({
-    toolName: "read",
-    input: { path: path.join(realWorkspace, "evidence.md") },
-  });
-  assert.equal(
-    result,
-    undefined,
-    "canonical absolute in-workspace read via symlinked guard must be allowed",
-  );
+  for (const inputPath of [path.join(realWorkspace, "evidence.md"), "evidence.md"]) {
+    const result = await handlers.get("tool_call")({
+      toolName: "read",
+      input: { path: inputPath },
+    });
+    assert.equal(
+      result,
+      undefined,
+      `librarian: ${inputPath} must be allowed via symlinked workspace`,
+    );
+  }
 });
 
 test("librarian BUG-006: symlink escaping workspace is still blocked", async (t) => {
@@ -561,7 +562,6 @@ for (const [extName, makeFactory] of Object.entries(guardFactories)) {
       writeFileSync(path.join(root, "safe.txt"), "INSIDE_CONTENT");
       const result = await callGuardHook(makeFactory(root), toolName, root);
       assert.equal(result, undefined, `${extName}: ${toolName} in-root path must be allowed`);
-      // Gate allowed — SDK tool must succeed and must not return outside sentinel content.
       let sdkTool;
       let sdkInput;
       if (toolName === "grep") {
@@ -577,9 +577,10 @@ for (const [extName, makeFactory] of Object.entries(guardFactories)) {
       const sdkResult = await sdkTool.execute("sdk-test", sdkInput, undefined, undefined, {
         cwd: root,
       });
+      const expected = toolName === "grep" ? "INSIDE_CONTENT" : "safe.txt";
       assert.ok(
-        !JSON.stringify(sdkResult).includes("SECRET"),
-        `${extName}: SDK ${toolName} must not return outside sentinel`,
+        sdkResult.content.some((part) => part.type === "text" && part.text.includes(expected)),
+        `${extName}: SDK ${toolName} must return ${expected}`,
       );
     });
   }
@@ -777,16 +778,17 @@ test("librarian BUG-006: missing relative target through alias workspace is allo
   );
   await handlers.get("turn_start")({ turnIndex: 0 });
 
-  // Missing file: resolves lexically inside alias workspace → must be allowed
-  const result = await handlers.get("tool_call")({
-    toolName: "read",
-    input: { path: path.join(symlinkWorkspace, "nonexistent.txt") },
-  });
-  assert.equal(
-    result,
-    undefined,
-    "librarian: missing in-root target through alias workspace must be allowed",
-  );
+  for (const inputPath of [path.join(symlinkWorkspace, "nonexistent.txt"), "nonexistent.txt"]) {
+    const result = await handlers.get("tool_call")({
+      toolName: "read",
+      input: { path: inputPath },
+    });
+    assert.equal(
+      result,
+      undefined,
+      `librarian: ${inputPath} must be allowed via symlinked workspace`,
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------

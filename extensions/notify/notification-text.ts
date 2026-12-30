@@ -97,6 +97,9 @@ function removeComments(line: string, startsInComment: boolean) {
   }
 }
 
+const INLINE_LINK =
+  /!?\[([^[\]\n]*)\]\( *(?:\n *)?(?:[^\s()]|\([^()\n]*\))+(?:(?: +| *\n *)(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\((?:\\[^\n]|[^()\\\n])*\)))? *(?:\n *)?\)/g;
+
 function plainInline(markdown: string): string {
   // Controls are gone by now, so NUL can mark text that later patterns must leave alone.
   const literals: string[] = [];
@@ -113,6 +116,7 @@ function plainInline(markdown: string): string {
       " ",
     )
     .replace(/\[\^[^[\]]*\]/g, "")
+    .replace(INLINE_LINK, "$1")
     .replace(/!?\[([^[\]]*)\](?:\((?:[^()]|\([^()]*\))*(?:\)|$)|\[[^[\]]*\])/g, "$1")
     .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
@@ -145,9 +149,8 @@ function plainLine(line: string): string {
 
 /** The start of a Markdown text as one plain line. Code blocks only count when there is nothing else. */
 export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): string {
-  const source = stripControls(markdown).replace(
-    /\[[^[\]\n]*\]\( *(?:\n *)?(?:[^\s()]|\([^()\n]*\))+(?:(?: +| *\n *)"[^"\n]*")? *(?:\n *)?\)/g,
-    (link) => (/\n *(?:~~~|```)/.test(link) ? link : link.replaceAll("\n", " ")),
+  const source = stripControls(markdown).replace(INLINE_LINK, (link) =>
+    /\n *(?:~~~|```)/.test(link) ? link : link.replaceAll("\n", " "),
   );
   let prose = "";
   let code = "";
@@ -162,10 +165,12 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
       canStartIndentedCode = true;
       continue;
     }
+    let heading = false;
     if (!fence && !inComment) {
       const indent = rawLine.length - rawLine.trimStart().length;
       while (indent < (listIndents.at(-1) ?? 0)) listIndents.pop();
-      if (canStartIndentedCode && indent >= (listIndents.at(-1) ?? 0) + 4) {
+      const codeIndent = (listIndents.at(-1) ?? 0) + 4;
+      if (canStartIndentedCode && indent >= codeIndent) {
         if (code.length <= maxLength) code += ` ${rawLine.trim()}`;
         continue;
       }
@@ -175,8 +180,10 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
       }
       const item = /^ *(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/.exec(rawLine);
       if (item) listIndents.push(item[0].length);
+      heading =
+        indent < codeIndent && /^#{1,6}(?: |$)/.test(item ? rawLine.slice(item[0].length) : line);
     }
-    canStartIndentedCode = false;
+    canStartIndentedCode = heading;
     const marker = inComment ? undefined : /^(?:`{3,}|~{3,})/.exec(line)?.[0];
     if (fence) {
       if (marker?.startsWith(fence) && marker === line) {

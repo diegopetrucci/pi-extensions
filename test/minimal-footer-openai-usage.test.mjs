@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import {
@@ -9,9 +9,7 @@ import {
   isOpenAICodexProvider,
   isOpenAIProvider,
 } from "../extensions/minimal-footer/openai-usage.ts";
-import { setAgentDirEnv } from "./support/environment.mjs";
-
-const repoRoot = path.resolve(import.meta.dirname, "..");
+import { setupAgentDir } from "./support/environment.mjs";
 
 function fakeCodexToken(accountId, payload = {}) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -221,9 +219,7 @@ test("minimal-footer openai usage adds OAuth account header and normalizes usage
 });
 
 test("minimal-footer openai usage binds modelRegistry auth to the token claim, not stale stored account ids", async (t) => {
-  const authDir = await mkdtemp(path.join(repoRoot, ".tmp-openai-auth-"));
-  setAgentDirEnv(t, authDir);
-  t.after(() => rm(authDir, { recursive: true, force: true }));
+  const { agentDir: authDir } = setupAgentDir(t, "minimal-footer");
 
   await writeFile(
     path.join(authDir, "auth.json"),

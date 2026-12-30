@@ -1,7 +1,7 @@
+import { execFileSync } from "./support/fixture-process.mjs";
 import { SYNC_PAIRS } from "../scripts/sync-shared.mjs";
 import { discoverPackages } from "../scripts/release-workspace.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,

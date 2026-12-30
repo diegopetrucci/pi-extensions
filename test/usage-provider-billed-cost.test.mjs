@@ -1,34 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
-
-import ts from "typescript";
 
 import { accumulateAssistantMessages } from "./support/usage-accumulator.mjs";
 import { loadRoleTestUtils } from "./support/provider-policy-contract-support.mjs";
-import { copyExtensionSiblingRuntimeFiles } from "./support/transpile-extension.mjs";
-
-const tempDirs = [];
-
-test.after(async () => {
-  await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })));
-});
-
-async function loadExtensionTestUtils(name) {
-  const sourcePath = path.resolve(`extensions/${name}/index.ts`);
-  const source = await readFile(sourcePath, "utf8");
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const dir = await mkdtemp(path.join(path.resolve("test"), `.tmp-usage-${name}-`));
-  tempDirs.push(dir);
-  const file = path.join(dir, "index.mjs");
-  await writeFile(file, compiled, "utf8");
-  await copyExtensionSiblingRuntimeFiles(sourcePath, dir);
-  return (await import(pathToFileURL(file).href)).__test__;
-}
+import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
 
 function usageRecord(total, totalFromProvider) {
   return {
@@ -62,8 +37,9 @@ const subprocessExtensions = [
 ];
 
 for (const name of subprocessExtensions) {
+  const load = extensionRuntimeLoader(name);
   test(`${name} propagates provider-billed cost only when every record is billed`, async () => {
-    const { createEmptyUsage, addSessionEventUsage } = await loadExtensionTestUtils(name);
+    const { createEmptyUsage, addSessionEventUsage } = (await load()).__test__;
     const run = (records) =>
       accumulateAssistantMessages(createEmptyUsage, addSessionEventUsage, records.map(assistant));
 
@@ -167,9 +143,11 @@ test("assistant completions, compactions and warm requests contribute SDK tool s
   assert.equal(total.totalTokens, 9);
 });
 
+const loadAudit = extensionRuntimeLoader("agent-workflow-audit");
+
 test("CLI and audit preserve components, explicit zeros and billing provenance", async () => {
   const cli = await import("../shared/child-usage/cli-usage.ts");
-  const { createUsageRecorder } = await loadExtensionTestUtils("agent-workflow-audit");
+  const { createUsageRecorder } = (await loadAudit()).__test__;
   const partial = {
     input: 12,
     output: 4,
