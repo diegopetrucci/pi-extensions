@@ -141,39 +141,22 @@ test("notify subscribes to settled runs instead of agent_end", async () => {
   assert.equal(handlers.has("agent_end"), false);
 });
 
-test("notify uses trusted project config over global config and ignores untrusted project config", async (t) => {
+test("notify ignores project config, even in a trusted project", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
   setEnvVar(t, "TMUX", undefined);
 
   writeNotifyConfig(path.join(agentDir, "extensions", "notify.json"), {
-    enabled: true,
     onlyWhenInteractive: false,
     title: "Global Title",
     body: "Global Body",
-    channels: {
-      terminal: true,
-      desktop: true,
-      bell: false,
-      sound: false,
-    },
-    terminal: {
-      backend: "osc99",
-    },
-    desktop: {
-      backend: "none",
-    },
+    channels: { desktop: false, bell: false },
+    terminal: { backend: "osc777" },
   });
-
   writeNotifyConfig(path.join(projectDir, CONFIG_DIR_NAME, "notify.json"), {
     title: "Project Title",
-    body: "Project Body",
-    channels: {
-      bell: true,
-    },
-    terminal: {
-      backend: "osc777",
-    },
+    channels: { sound: true },
+    sound: { backend: "command", command: "touch project-command-ran" },
   });
 
   const execCalls = patchExecFile(t, ({ callback }) => callback(null, "", ""));
@@ -182,34 +165,13 @@ test("notify uses trusted project config over global config and ignores untruste
   const { pi, handlers } = createExtensionHarness();
   notifyExtension(pi);
 
-  const handler = handlers.get("agent_settled");
-  assert.equal(typeof handler, "function");
-
-  await handler(
+  await handlers.get("agent_settled")(
     {},
-    {
-      cwd: projectDir,
-      hasUI: true,
-      isProjectTrusted: () => true,
-    },
+    { cwd: projectDir, hasUI: true, isProjectTrusted: () => true },
   );
 
-  assert.deepEqual(writes, ["\x1b]777;notify;Project Title;Project Body\x07", "\x07"]);
-  assert.equal(execCalls.length, 0);
-
-  writes.length = 0;
-
-  await handler(
-    {},
-    {
-      cwd: projectDir,
-      hasUI: true,
-      isProjectTrusted: () => false,
-    },
-  );
-
-  assertOsc99(writes, "Global Title", "Global Body");
-  assert.equal(execCalls.length, 0);
+  assert.deepEqual(execCalls, []);
+  assert.deepEqual(writes, ["\x1b]777;notify;Global Title;Global Body\x07"]);
 });
 
 test("notify respects enabled and onlyWhenInteractive gating", async (t) => {
@@ -248,7 +210,6 @@ test("notify respects enabled and onlyWhenInteractive gating", async (t) => {
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -277,7 +238,6 @@ test("notify respects enabled and onlyWhenInteractive gating", async (t) => {
     {
       cwd: projectDir,
       hasUI: false,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -328,7 +288,6 @@ test("notify skips none backends and swallows desktop and sound delivery failure
       {
         cwd: projectDir,
         hasUI: true,
-        isProjectTrusted: () => true,
       },
     ),
   );
@@ -379,7 +338,6 @@ test("notify auto-selects terminal backends and preserves OSC formatting", async
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -393,7 +351,6 @@ test("notify auto-selects terminal backends and preserves OSC formatting", async
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -435,7 +392,6 @@ test("notify wraps terminal notifications in tmux passthrough and leaves the bel
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -480,14 +436,13 @@ test("notify wraps both OSC 99 writes and doubles their ESC terminators inside t
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
   const firstId = assertOsc99(writes, "Kitty Title", "Kitty Body", { tmux: true });
 
   writes.length = 0;
-  await handler({}, { cwd: projectDir, hasUI: true, isProjectTrusted: () => true });
+  await handler({}, { cwd: projectDir, hasUI: true });
   const secondId = assertOsc99(writes, "Kitty Title", "Kitty Body", { tmux: true });
   assert.notEqual(secondId, firstId);
 });
@@ -532,7 +487,6 @@ test("notify honours tmuxPassthrough overrides in both directions", async (t) =>
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -552,7 +506,6 @@ test("notify honours tmuxPassthrough overrides in both directions", async (t) =>
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -598,7 +551,6 @@ test("notify selects the expected desktop backend commands for auto detection", 
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -618,7 +570,6 @@ test("notify selects the expected desktop backend commands for auto detection", 
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -634,7 +585,6 @@ test("notify selects the expected desktop backend commands for auto detection", 
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -690,7 +640,6 @@ test("notify selects sound commands and falls back from canberra to paplay on li
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -706,7 +655,6 @@ test("notify selects sound commands and falls back from canberra to paplay on li
     {
       cwd: projectDir,
       hasUI: true,
-      isProjectTrusted: () => true,
     },
   );
 
@@ -724,31 +672,17 @@ test("notify selects sound commands and falls back from canberra to paplay on li
   ]);
 });
 
-test("notify falls back to valid config and warns when project config JSON is invalid", async (t) => {
+test("notify falls back to the defaults and warns when config JSON is invalid", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
   setEnvVar(t, "TMUX", undefined);
+  setEnvVar(t, "KITTY_WINDOW_ID", undefined);
+  setEnvVar(t, "WT_SESSION", "test-session");
 
-  writeNotifyConfig(path.join(agentDir, "extensions", "notify.json"), {
-    enabled: true,
-    onlyWhenInteractive: false,
-    title: "Global Title",
-    body: "Global Body",
-    channels: {
-      terminal: true,
-      desktop: false,
-      bell: false,
-      sound: false,
-    },
-    terminal: {
-      backend: "osc777",
-    },
-  });
+  const configPath = path.join(agentDir, "extensions", "notify.json");
+  writeFileSync(configPath, "{ invalid json\n");
 
-  const invalidProjectConfigPath = path.join(projectDir, CONFIG_DIR_NAME, "notify.json");
-  writeFileSync(invalidProjectConfigPath, "{ invalid json\n");
-
-  patchExecFile(t, ({ callback }) => callback(null, "", ""));
+  const execCalls = patchExecFile(t, ({ callback }) => callback(null, "", ""));
   const writes = captureStdout(t);
   const consoleErrors = captureConsoleErrors(t);
   const notifyExtension = await loadFreshExtension("extensions/notify/index.ts");
@@ -758,23 +692,12 @@ test("notify falls back to valid config and warns when project config JSON is in
   const handler = handlers.get("agent_settled");
   assert.equal(typeof handler, "function");
 
-  await handler(
-    {},
-    {
-      cwd: projectDir,
-      hasUI: true,
-      isProjectTrusted: () => true,
-    },
-  );
+  await handler({}, { cwd: projectDir, hasUI: true });
 
-  assert.deepEqual(writes, ["\x1b]777;notify;Global Title;Global Body\x07"]);
+  assert.deepEqual(writes, ["\x1b]777;notify;project;Ready for input\x07", "\x07"]);
+  assert.equal(execCalls.length, 1);
   assert.equal(consoleErrors.length, 1);
-  assert.match(
-    consoleErrors[0],
-    new RegExp(
-      `Warning: Could not parse ${invalidProjectConfigPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:`,
-    ),
-  );
+  assert.ok(consoleErrors[0].startsWith(`Warning: Could not parse ${configPath}:`));
 });
 
 for (const [name, config, warning] of [
@@ -836,11 +759,17 @@ for (const [name, config, warning] of [
     setEnvVar(t, "TMUX", undefined);
     setEnvVar(t, "KITTY_WINDOW_ID", undefined);
     setEnvVar(t, "WT_SESSION", "test-session");
-    writeNotifyConfig(path.join(agentDir, "extensions", "notify.json"), {
-      channels: { bell: false, sound: true },
-    });
-    const configPath = path.join(projectDir, CONFIG_DIR_NAME, "notify.json");
-    writeNotifyConfig(configPath, config);
+    // Turn the bell off and sound on, unless the invalid value is the section that holds them.
+    const isObject = (value) =>
+      typeof value === "object" && value !== null && !Array.isArray(value);
+    const fileConfig =
+      isObject(config) && (config.channels === undefined || isObject(config.channels))
+        ? { ...config, channels: { bell: false, sound: true, ...config.channels } }
+        : config;
+    const bell = fileConfig?.channels?.bell !== false;
+    const sound = fileConfig?.channels?.sound === true;
+    const configPath = path.join(agentDir, "extensions", "notify.json");
+    writeNotifyConfig(configPath, fileConfig);
     const errors = captureConsoleErrors(t);
     const writes = captureStdout(t);
     const calls = patchExecFile(t, ({ callback }) => callback(null, "", ""));
@@ -854,21 +783,25 @@ for (const [name, config, warning] of [
         {
           cwd: projectDir,
           hasUI: true,
-          isProjectTrusted: () => true,
         },
       ),
     );
 
-    assert.deepEqual(writes, ["\x1b]777;notify;project;Ready for input\x07"]);
-    assert.equal(calls.length, 2);
+    assert.deepEqual(writes, [
+      "\x1b]777;notify;project;Ready for input\x07",
+      ...(bell ? ["\x07"] : []),
+    ]);
+    assert.equal(calls.length, sound ? 2 : 1);
     assert.equal(calls[0].command, "powershell.exe");
     assert.match(calls[0].args[2], /CreateTextNode\('project'\)/);
     assert.match(calls[0].args[2], /CreateTextNode\('Ready for input'\)/);
-    assert.deepEqual(calls[1], {
-      command: "powershell.exe",
-      args: ["-NoProfile", "-Command", "[console]::beep(1000, 250)"],
-      options: { timeout: 10_000 },
-    });
+    if (sound) {
+      assert.deepEqual(calls[1], {
+        command: "powershell.exe",
+        args: ["-NoProfile", "-Command", "[console]::beep(1000, 250)"],
+        options: { timeout: 10_000 },
+      });
+    }
     assert.equal(errors.length, 1);
     assert.ok(errors[0].includes(configPath));
     assert.ok(errors[0].includes(warning), errors[0]);

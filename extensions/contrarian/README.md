@@ -85,6 +85,7 @@ When the current Pi session has a non-empty model scope, Contrarian limits autom
 
 - The contrarian subprocess uses read-only built-in tools (read, grep, find, ls) by default, plus any configured MCP tools. It can optionally include bash for non-mutating inspection.
 - Configured MCP tools run without confirmation inside the subprocess and may have side effects — use them only for gathering evidence. MCP access requires host Pi >=1.0.4; older hosts degrade to no MCP, no error.
+- If the current session does not trust the project, the contrarian subprocess is started with `--no-approve` so it does not trust it either.
 - It never implements fixes or produces patches.
 - Its output separates confirmed objections, plausible concerns, and unresolved unknowns.
 - It is best for adversarial review before committing to a plan, design, or conclusion.
