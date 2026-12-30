@@ -5,10 +5,13 @@ async function checkDirtyRepo(
   ctx: ExtensionContext,
   action: string,
 ): Promise<{ cancel: boolean } | undefined> {
-  const { stdout, code, killed } = await pi.exec("git", ["status", "--porcelain"], {
-    timeout: 15_000,
-    signal: ctx.signal,
-  });
+  // Repo hooks would run here regardless of project trust: core.fsmonitor=false disables the
+  // fsmonitor hook, and --no-optional-locks skips the index write that fires post-index-change.
+  const { stdout, code, killed } = await pi.exec(
+    "git",
+    ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"],
+    { timeout: 15_000, signal: ctx.signal },
+  );
 
   if (killed || code !== 0) {
     return;

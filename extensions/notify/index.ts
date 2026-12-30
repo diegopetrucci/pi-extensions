@@ -9,17 +9,17 @@ import { shouldNotify, type NotificationEligibility } from "./notification-eligi
  * - terminal bell
  * - sound playback
  *
- * Config files (project overrides global):
- * - ~/<pi-config-dir>/agent/extensions/notify.json
- * - <cwd>/<pi-config-dir>/notify.json, when the project is trusted
+ * Config is global only: ~/<pi-config-dir>/agent/extensions/notify.json
+ *
+ * Project files (<cwd>/<pi-config-dir>/notify.json) are not read: Pi can trust a
+ * folder without asking, so a repository could run shell commands.
  */
 
-import { loadConfigLayers } from "./config-layers.ts";
-import type { ProjectConfigContext } from "./project-trust.ts";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { automaticBody, automaticTitle } from "./notification-text.ts";
 
 const CONFIG_ENUMS = {
@@ -174,8 +174,9 @@ function mergeConfig(base: NotifyConfig, overrides: Partial<NotifyConfig>): Noti
   };
 }
 
-function loadConfig(ctx: ProjectConfigContext): NotifyConfig {
-  return loadConfigLayers(ctx, "notify.json", "cwd", DEFAULT_CONFIG, readConfigFile, mergeConfig);
+function loadConfig(): NotifyConfig {
+  const path = join(getAgentDir(), "extensions", "notify.json");
+  return mergeConfig(DEFAULT_CONFIG, readConfigFile(path));
 }
 
 /** PowerShell also ends a single-quoted string at a typographic single quote. */
@@ -356,7 +357,7 @@ async function playSound(
 
 export default function notifyExtension(pi: ExtensionAPI) {
   pi.on("agent_settled", async (event, ctx) => {
-    const config = loadConfig(ctx);
+    const config = loadConfig();
     if (!shouldNotify(config, ctx.hasUI)) return;
 
     const title: NotificationText = {

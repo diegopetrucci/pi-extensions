@@ -192,6 +192,7 @@ export function createCliRole(options: RoleOptions) {
     defaultCwd: string,
     spawnImpl: typeof spawn = spawn,
     startedAt = Date.now(),
+    refuseTrust = false,
   ): Promise<CliOutcome> {
     const cwd = params.cwd ?? defaultCwd;
     const includeBash = params.includeBash ?? false;
@@ -226,6 +227,7 @@ export function createCliRole(options: RoleOptions) {
         cwd,
         signal,
         spawnImpl,
+        refuseTrust,
         onProgress,
         onUsage: (source, options) => addUsageStats(usage, source, options),
       });
@@ -425,6 +427,11 @@ export function createCliRole(options: RoleOptions) {
 
           pushAttempt(buildSessionFallbackSelection(ctx, configuredThinkingLevel));
 
+          // Pass on a refusal only; a trusted host lets the child resolve trust itself.
+          // Hosts with isProjectTrusted (Pi 0.79.1) support --no-approve (0.79.0). Older
+          // hosts could parse the unknown flag as consuming the next argument.
+          const refuseTrust = typeof ctx.isProjectTrusted === "function" && !ctx.isProjectTrusted();
+
           const handleUpdate = (partial: CliUpdate) => {
             uiRun.preview = partial.content[0]?.text ?? uiRun.preview;
             updateUi(ctx, activeRuns);
@@ -442,6 +449,7 @@ export function createCliRole(options: RoleOptions) {
               ctx.cwd,
               spawnImpl,
               uiRun.startedAt,
+              refuseTrust,
             );
           });
         } finally {
