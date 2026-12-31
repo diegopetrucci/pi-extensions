@@ -1210,14 +1210,22 @@ test("trusted publish workflow keeps verification unprivileged and gates seriali
   );
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /concurrency:\n  group: npm-release\n  cancel-in-progress: false/);
+  const jobs = workflow.split(/^  (?=[\w-]+:\s*$)/m);
+  const verify = jobs.find((job) => job.startsWith("verify:"));
+  const publish = jobs.find((job) => job.startsWith("publish:"));
+  assert.ok(verify && publish);
+  assert.match(verify, /^    permissions:\n      contents: read$/m);
+  assert.doesNotMatch(verify, /^    environment:|^      id-token:/m);
   assert.match(
-    workflow,
-    /verify:[\s\S]*?permissions:\n      contents: read[\s\S]*?--dry-run --github-actions/,
+    verify,
+    /^          scripts\/publish-release\.mjs "\$RELEASE_TAG" --dry-run --github-actions \| tee release-plan\.json$/m,
   );
-  assert.doesNotMatch(workflow.match(/verify:[\s\S]*?\n  publish:/)?.[0] ?? "", /id-token: write/);
+  assert.match(publish, /^    needs: verify$/m);
+  assert.match(publish, /^    environment:\n      name: npm-release$/m);
+  assert.match(publish, /^    permissions:\n      contents: read\n      id-token: write$/m);
   assert.match(
-    workflow,
-    /publish:[\s\S]*?environment:\n      name: npm-release[\s\S]*?id-token: write[\s\S]*?--github-actions/,
+    publish,
+    /^        run: scripts\/publish-release\.mjs "\$RELEASE_TAG" --github-actions$/m,
   );
   assert.doesNotMatch(workflow, /NODE_AUTH_TOKEN|NPM_TOKEN|registry-url:/);
 });
