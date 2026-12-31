@@ -739,18 +739,38 @@ test("runBenchmark processes all fixture sessions and produces the documented JS
   assert.equal(typeof aggregate.byStrategy, "object");
   assert.equal(typeof aggregate.distribution, "object");
   assert.equal(typeof aggregate.thresholdSweepByRatio, "object");
+});
 
-  // Full payload must be JSON-serializable (the --json CLI flag dumps exactly this shape).
-  const payload = {
-    generatedAt: new Date().toISOString(),
-    ratios,
-    sessionFiles,
-    sessions: sessionResults,
-    aggregate,
-  };
-  const json = JSON.stringify(payload);
-  const parsed = JSON.parse(json);
-  assert.equal(parsed.sessions.length, 5);
+test("CLI JSON preserves deterministic fields when compression simulation is enabled", () => {
+  function readReport(...extraArgs) {
+    const result = spawnSync(
+      process.execPath,
+      [modulePath, fixturesDir, "--json", "--ratio", "0.1,0.25", ...extraArgs],
+      { encoding: "utf8" },
+    );
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    const { generatedAt, ...report } = JSON.parse(result.stdout);
+    assert.ok(Number.isFinite(Date.parse(generatedAt)));
+    assert.deepEqual(report.ratios, [0.1, 0.25]);
+    assert.ok(Array.isArray(report.sessions));
+    assert.equal(report.sessions.length, 5);
+    assert.ok(report.aggregate.candidateCount > 0);
+    return report;
+  }
+
+  const baseline = readReport();
+  assert.equal("simulated" in baseline, false);
+  for (const session of baseline.sessions) assert.equal("simulatedRanges" in session, false);
+
+  const simulation = readReport("--simulate-compression", "--sim-min-range-tokens", "100");
+  assert.ok(simulation.simulated.rangeCount > 0);
+  delete simulation.simulated;
+  for (const session of simulation.sessions) {
+    assert.ok(Array.isArray(session.simulatedRanges));
+    delete session.simulatedRanges;
+  }
+  assert.deepEqual(simulation, baseline);
 });
 
 test("runBenchmark leaves existing top-level keys byte-stable when --simulate-compression is absent", async () => {
