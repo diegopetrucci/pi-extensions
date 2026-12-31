@@ -509,12 +509,10 @@ test("timing state follows native bash ownership and supports live partial-to-do
 test("timing state is untouched for non-bash quiet tools", (t) => {
   const resolver = createQuietResolver();
   const renderers = resolver("read", () => undefined);
-  const state = {
-    startedAt: 10,
-    endedAt: 20,
-    interval: setInterval(() => {}, 100000),
-  };
-  t.after(() => clearInterval(state.interval));
+  const interval = setInterval(() => {}, 100000);
+  t.after(() => clearInterval(interval));
+  const clear = t.mock.method(globalThis, "clearInterval");
+  const state = { startedAt: 10, endedAt: 20, interval };
 
   renderers.renderCall({ path: "README.md" }, theme, context({ state, executionStarted: true }));
   renderers.renderResult(
@@ -523,7 +521,9 @@ test("timing state is untouched for non-bash quiet tools", (t) => {
     theme,
     context({ state, isPartial: false }),
   );
-  assert.deepEqual(state, { startedAt: 10, endedAt: 20, interval: state.interval });
+  assert.equal(state.interval, interval);
+  assert.equal(clear.mock.callCount(), 0);
+  assert.deepEqual(state, { startedAt: 10, endedAt: 20, interval });
 });
 
 test("delegated bash timers are cleared when a running row finishes collapsed", (t) => {
