@@ -107,7 +107,7 @@ test("annotation HTML replaces placeholders in one pass without corrupting inlin
     /<style id="tlh-theme-vars">__INLINE_THEME__<\/style>/,
     "the theme placeholder should be replaced",
   );
-  const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), (match) =>
+  const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/gi), (match) =>
     match[1].trim(),
   );
   assert.ok(rendererJs.trim() && appJs.trim(), "both runtime scripts should have content");
