@@ -109,6 +109,19 @@ test("todo supports list, add, toggle, and clear with snapshot details", async (
     nextId: 3,
   });
 
+  listed.details.todos[0].text = "Changed by caller";
+  listed.details.todos[0].done = false;
+  listed.details.todos.pop();
+  const relisted = await tool.execute("todo-relist", { action: "list" }, undefined, undefined, {});
+  assert.deepEqual(relisted.details, {
+    action: "list",
+    todos: [
+      { id: 1, text: "Write tests", done: true },
+      { id: 2, text: "Ship change", done: false },
+    ],
+    nextId: 3,
+  });
+
   const cleared = await tool.execute("todo-6", { action: "clear" }, undefined, undefined, {});
   assert.equal(cleared.content[0].text, "Cleared 2 todos");
   assert.deepEqual(cleared.details, { action: "clear", todos: [], nextId: 1 });
