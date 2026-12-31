@@ -218,6 +218,8 @@ for (const [kind, link] of [
   ["a wrapped angle destination with spaces", '[notes](\n  <docs/one two)>\n  "title"\n)'],
   ["an escaped angle in a destination", "[notes](<docs/a\\>b(c> 'Title')"],
   ["a nested destination", "[notes](https://example.test/a_(b_(c_(d))))"],
+  ["an HTML-like destination with a title", '[notes](<a b(c> "title ) here")'],
+  ["a wrapped HTML-like destination", "[notes](\n <span foo>\n 'title ) here'\n)"],
   ["a wrapped nested destination", "[notes](\n  https://example.test/a_(b_(c))\n)"],
   ["a wrapped escaped opening parenthesis", "[notes](\n  https://example.test/a\\(b\n)"],
   ["a wrapped escaped closing parenthesis and title", "[notes](\n  /a\\)b\n  (Read me)\n)"],
