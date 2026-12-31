@@ -345,7 +345,7 @@ test("brrr resolves $ENV and ${ENV} webhook references when sending notification
   );
 });
 
-test("brrr skips disabled, non-interactive, and invalid webhook configurations", async (t) => {
+test("brrr skips disabled, non-interactive, and missing webhook configurations", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
 
@@ -388,21 +388,6 @@ test("brrr skips disabled, non-interactive, and invalid webhook configurations",
     },
   );
 
-  writeBrrrConfig(configPath, {
-    enabled: true,
-    onlyWhenInteractive: false,
-    webhook: "https://example.com/not-brrr",
-    idleSeconds: null,
-  });
-
-  await handler(
-    { type: "agent_settled", aborted: false },
-    {
-      cwd: projectDir,
-      hasUI: true,
-    },
-  );
-
   setEnvVar(t, "BRRR_WEBHOOK_URL", undefined);
   writeBrrrConfig(configPath, {
     enabled: true,
@@ -420,6 +405,35 @@ test("brrr skips disabled, non-interactive, and invalid webhook configurations",
   );
 
   assert.equal(fetchCalls.length, 0);
+});
+
+test("brrr requires HTTPS, a supported host and a valid webhook path independently", async (t) => {
+  const { agentDir, projectDir } = setupTempDirs(t);
+  setAgentDirEnv(t, agentDir);
+  const configPath = path.join(agentDir, "extensions", "brrr.json");
+  const fetchCalls = patchFetch(t, async () => ({ status: 202 }));
+  const brrrExtension = await loadFreshExtension("extensions/brrr/index.ts");
+  const { pi, handlers } = createExtensionHarness();
+  brrrExtension(pi);
+
+  for (const [webhook, valid] of [
+    ["https://api.brrr.now/v1/br_test", true],
+    ["https://dev.api.brrr.now/v1/br_test", true],
+    ["https://example.com/v1/br_test", false],
+    ["http://api.brrr.now/v1/br_test", false],
+    ["https://api.brrr.now/v1/test", false],
+  ]) {
+    writeBrrrConfig(configPath, { enabled: true, webhook, idleSeconds: null });
+    await handlers.get("agent_settled")(
+      { type: "agent_settled", aborted: false },
+      createSettledContext({ cwd: projectDir }),
+    );
+    assert.deepEqual(
+      fetchCalls.splice(0).map(({ url }) => url),
+      valid ? [webhook] : [],
+      webhook,
+    );
+  }
 });
 
 test("brrr falls back to the defaults and warns when config JSON is invalid", async (t) => {
