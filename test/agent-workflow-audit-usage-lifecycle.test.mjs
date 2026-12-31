@@ -561,6 +561,7 @@ test("esc: no subscription without UI or without onTerminalInput", async () => {
     });
     const result = await promise;
     assert.equal(result.details.status, "done");
+    assert.equal(result.details.cancelHint, undefined, variant);
     assert.equal(subscribed, false);
   }
 });
