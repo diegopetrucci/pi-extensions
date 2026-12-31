@@ -995,8 +995,28 @@ test("non-cache_warm usage entries count toward primary totals and model attribu
   const model = report.primaryAssistant.models.find((m) => m.key === "anthropic/claude-x");
   assert.equal(model.usage.totalTokens, 160);
   assert.equal(model.usage.turns, 0);
-  // Non-cache_warm entries must not create a cache-miss baseline.
-  assert.equal(base.cacheMisses.missCount, report.cacheMisses.missCount);
+});
+
+test("non-warm usage adds spend without replacing the assistant cache baseline", () => {
+  const report = analyzeSessionEntries([
+    assistantEntry("a1", null, "2026-05-01T10:00:00Z", {
+      usage: usageRaw({ input: 3000, cacheRead: 2000 }),
+    }),
+    usageEntry("u1", "a1", "title-gen", {
+      timestamp: "2026-05-01T10:03:00Z",
+      usage: usageRaw({ input: 12000, costInput: 0.05 }),
+    }),
+    assistantEntry("a2", "u1", "2026-05-01T10:10:00Z", {
+      usage: usageRaw({ input: 8000, costInput: 0.02 }),
+    }),
+  ]);
+
+  assert.equal(report.totals.primary.totalTokens, 25000);
+  assert.ok(Math.abs(report.totals.primary.costUsd - 0.07) < 1e-9);
+  assert.equal(report.cacheMisses.missCount, 1);
+  assert.equal(report.cacheMisses.missedTokens, 5000);
+  assert.equal(report.cacheMisses.worst[0].idleMs, 600_000);
+  assert.equal(report.cacheMisses.worst[0].modelChanged, false);
 });
 
 // --- Gap 2: ToolResultMessage.usage is nested tool spend, without double counting ---
