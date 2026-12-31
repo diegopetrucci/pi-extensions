@@ -232,13 +232,19 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
     let heading = false;
     if (!fence && !inComment) {
       const indent = rawLine.length - rawLine.trimStart().length;
+      const previousIndent = listIndents.at(-1) ?? 0;
       while (indent < (listIndents.at(-1) ?? 0)) listIndents.pop();
       const codeIndent = (listIndents.at(-1) ?? 0) + 4;
       if (canStartIndentedCode && indent >= codeIndent) {
         if (code.length <= maxLength) code += ` ${rawLine.trim()}`;
         continue;
       }
-      if (THEMATIC_BREAK.test(line)) {
+      const setextUnderline =
+        !canStartIndentedCode &&
+        indent >= previousIndent &&
+        indent < codeIndent &&
+        /^(?:=+|-+)$/.test(line);
+      if (THEMATIC_BREAK.test(line) || setextUnderline) {
         canStartIndentedCode = true;
         continue;
       }
