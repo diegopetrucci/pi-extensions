@@ -91,7 +91,7 @@ test("/tokens writes a private local HTML report from sanitized analyzer output 
     now: () => new Date("2026-06-15T12:34:56Z"),
   });
 
-  const { notifications, ctx } = createCommandContext({ sessionDir, entries });
+  const { notifications, ctx } = createCommandContext({ sessionDir, entries, leafId: "a3" });
   await handler("", ctx);
 
   assert.ok(openedPath, "opens the generated report by default");
@@ -102,6 +102,9 @@ test("/tokens writes a private local HTML report from sanitized analyzer output 
   assert.match(html, /<h2>Tools\/MCP<\/h2>/);
   assert.match(html, /<h2>Cache<\/h2>/);
   assert.match(html, /<h2>Caveats<\/h2>/);
+  assert.match(html, /<tr><td>mcp<\/td><td>MCP proxy<\/td>/);
+  assert.match(html, /<tr><td>subagent<\/td><td>Extension<\/td>/);
+  assert.doesNotMatch(html, /MCP RAW RESULT/);
   assert.doesNotMatch(html, /run-42|subagent-chat-123|developer|session\.jsonl|metadata\.json/);
   assert.doesNotMatch(html, /SECRET USER PROMPT/);
   assert.doesNotMatch(html, /RAW TOOL OUTPUT/);
