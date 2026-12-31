@@ -79,9 +79,9 @@ jobs:
     name: Publish ${{ inputs.release_tag }} through npm OIDC
     needs: verify
     runs-on: ubuntu-24.04
-    # Publishing is sequential with a per-package registry visibility wait; v0.1.87
-    # observed ~2 min average and up to ~4.5 min per package (31 packages could need
-    # ~140 min), and the helper waits up to 25 min for a single package.
+    # Uploads are serial, but registry visibility waits overlap within a dependency
+    # group; the umbrella package goes last in its own group. The helper waits up to
+    # 25 minutes for each package's visibility.
     timeout-minutes: 180
     environment:
       name: npm-release
