@@ -447,34 +447,7 @@ function fakeStrategyFor(dcpModule, toolCallId, source) {
   };
 }
 
-test('pipeline: gate "on" (default, low threshold) rejects a NEW low-value automatic proposal', (t) => {
-  const messages = toolCallMessages({ resultText: "a".repeat(50) });
-  const strategy = fakeStrategyFor(dcp, "call_1");
-  dcp.STRATEGIES.push(strategy);
-  t.after(() => {
-    const idx = dcp.STRATEGIES.indexOf(strategy);
-    if (idx >= 0) dcp.STRATEGIES.splice(idx, 1);
-  });
-
-  const config = {
-    ...defaultConfig(),
-    protections: { ...defaultConfig().protections, recentTurns: 0 },
-    gate: gateConfig({ mode: "on", breakEvenThreshold: 0.001 }),
-  };
-
-  const result = runDynamicContextPruningPipeline({
-    messages,
-    config,
-    persistedDecisions: [],
-    knownIdempotencyKeys: new Set(),
-  });
-  assert.equal(result.newlyAppliedDecisions.length, 0);
-  assert.equal(result.messages[2].content[0].text.includes("pruned by"), false);
-});
-
-test('pipeline: gate "always-apply" applies a NEW proposal even above threshold', (t) => {
-  // Large enough removal that tokensRemoved > 0 (so it actually reaches the
-  // gate), but with a threshold so low it would be rejected under mode "on".
+test("pipeline: a low threshold rejects an automatic proposal unless the gate always applies it", (t) => {
   const messages = toolCallMessages({ resultText: "a".repeat(2000) });
   const strategy = fakeStrategyFor(dcp, "call_1");
   dcp.STRATEGIES.push(strategy);
@@ -483,20 +456,36 @@ test('pipeline: gate "always-apply" applies a NEW proposal even above threshold'
     if (idx >= 0) dcp.STRATEGIES.splice(idx, 1);
   });
 
-  const config = {
-    ...defaultConfig(),
-    protections: { ...defaultConfig().protections, recentTurns: 0 },
-    gate: gateConfig({ mode: "always-apply", breakEvenThreshold: 0.001 }),
-  };
+  function run(mode) {
+    return runDynamicContextPruningPipeline({
+      messages,
+      config: {
+        ...defaultConfig(),
+        protections: { ...defaultConfig().protections, recentTurns: 0 },
+        gate: gateConfig({ mode, breakEvenThreshold: 0.001 }),
+      },
+      persistedDecisions: [],
+      knownIdempotencyKeys: new Set(),
+    });
+  }
 
-  const result = runDynamicContextPruningPipeline({
-    messages,
-    config,
-    persistedDecisions: [],
-    knownIdempotencyKeys: new Set(),
-  });
-  assert.equal(result.newlyAppliedDecisions.length, 1);
-  assert.ok(result.messages[2].content[0].text.includes("pruned by"));
+  const gated = run("on");
+  assert.deepEqual(
+    gated.gate.rejected.map((d) => d.correlation.toolCallId),
+    ["call_1"],
+  );
+  assert.deepEqual(gated.gate.accepted, []);
+  assert.equal(gated.newlyAppliedDecisions.length, 0);
+  assert.equal(gated.messages[2].content[0].text, "a".repeat(2000));
+
+  const forced = run("always-apply");
+  assert.deepEqual(
+    forced.gate.accepted.map((d) => d.correlation.toolCallId),
+    ["call_1"],
+  );
+  assert.deepEqual(forced.gate.rejected, []);
+  assert.equal(forced.newlyAppliedDecisions.length, 1);
+  assert.ok(forced.messages[2].content[0].text.includes("pruned by"));
 });
 
 test("pipeline: manual decisions bypass the gate even when it would reject them", (t) => {
