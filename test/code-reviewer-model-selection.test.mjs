@@ -154,6 +154,9 @@ export function __setCreateAgentSessionBehaviors(nextBehaviors) {
 }
 
 const WEAKER_SIBLING_CASES = [
+  ["vercel-ai-gateway", "openai/gpt-6.1-terra", "openai/gpt-6.1-terra-fast"],
+  ["openrouter", "openai/gpt-6.1-terra-pro", "openai/gpt-6.1-terra-pro:batch"],
+  ["openrouter", "openai/gpt-6.1-terra", "openai/gpt-6.1-terra:batch"],
   ["vercel-ai-gateway", "google/gemini-3.5-flash", "google/gemini-3.5-flash-lite"],
 ];
 

@@ -1339,17 +1339,18 @@ test("Pi 1.5.0 ranks exact GPT-6.1 Terra below every Sol and above GPT-5.6 Terra
         );
       }
     }
-    // Exact-ID patterns must not select :batch / -fast aliases.
-    for (const [provider, id] of [
-      ["openrouter", "openai/gpt-6.1-terra:batch"],
-      ["openrouter", "openai/gpt-6.1-terra-pro:batch"],
-      ["vercel-ai-gateway", "openai/gpt-6.1-terra-fast"],
-    ]) {
-      const model = getBuiltinModels(provider).find((entry) => entry.id === id);
-      assert.ok(model, `${provider}/${id} missing from catalog`);
-      for (const pattern of TERRA_61_PATTERNS[provider]) {
-        assert.equal(matchesPreferencePattern(model, pattern), false, `${pattern} matched ${id}`);
-      }
+  }
+
+  // Exact-ID patterns must not select :batch / -fast aliases.
+  for (const [provider, id] of [
+    ["openrouter", "openai/gpt-6.1-terra:batch"],
+    ["openrouter", "openai/gpt-6.1-terra-pro:batch"],
+    ["vercel-ai-gateway", "openai/gpt-6.1-terra-fast"],
+  ]) {
+    const model = getBuiltinModels(provider).find((entry) => entry.id === id);
+    assert.ok(model, `${provider}/${id} missing from catalog`);
+    for (const pattern of TERRA_61_PATTERNS[provider]) {
+      assert.equal(matchesPreferencePattern(model, pattern), false, `${pattern} matched ${id}`);
     }
   }
 });
