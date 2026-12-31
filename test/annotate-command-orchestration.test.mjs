@@ -2019,6 +2019,7 @@ test(
       "handles mocked window messages and only appends prompts for meaningful submissions",
       async () => {
         const helperWindow = createMockWindow("helper-window");
+        const blankDraftWindow = createMockWindow("blank-draft-window");
         const blankSubmitWindow = createMockWindow("blank-submit-window");
         const initialReviewData = {
           repoRoot: "/repo",
@@ -2099,8 +2100,13 @@ test(
           repositoryHasHead: true,
         };
         const state = createAnnotateGitDiffState({
-          windows: [helperWindow, blankSubmitWindow],
-          getReviewWindowDataResults: [initialReviewData, refreshedReviewData, blankReviewData],
+          windows: [helperWindow, blankDraftWindow, blankSubmitWindow],
+          getReviewWindowDataResults: [
+            initialReviewData,
+            refreshedReviewData,
+            blankReviewData,
+            blankReviewData,
+          ],
           clipboardWriteError: new Error("clipboard unavailable"),
         });
         const extension = await loadAnnotateGitDiffExtension(state);
@@ -2184,20 +2190,27 @@ test(
           { message: "Appended review feedback to the editor.", level: "info" },
         ]);
 
-        await handler({}, ctx);
-        blankSubmitWindow.emit("message", {
-          type: "submit",
-          overallComment: "   ",
-          comments: [],
-        });
-        await flushAsyncWork();
+        for (const [window, draft] of [
+          [blankDraftWindow, true],
+          [blankSubmitWindow, false],
+        ]) {
+          await handler({}, ctx);
+          window.emit("message", {
+            type: "submit",
+            overallComment: "   ",
+            comments: [],
+            draft,
+          });
+          await flushAsyncWork();
 
-        assert.equal(blankSubmitWindow.closeCalls, 1);
-        assert.deepEqual(pasted, ["\n\nANNOTATE GIT DIFF PROMPT"]);
-        assert.equal(state.disposedUiServers, 2);
-        assert.deepEqual(notifications.slice(-1), [
-          { message: "Opened native review window.", level: "info" },
-        ]);
+          assert.equal(window.closeCalls, 1);
+          assert.deepEqual(sentUserMessages, []);
+          assert.deepEqual(pasted, ["\n\nANNOTATE GIT DIFF PROMPT"]);
+          assert.deepEqual(notifications.slice(-1), [
+            { message: "Opened native review window.", level: "info" },
+          ]);
+        }
+        assert.equal(state.disposedUiServers, 3);
 
         await shutdownHandler({}, ctx);
       },
