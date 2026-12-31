@@ -53,7 +53,10 @@ test("exposes write/edit/bash plus MCP tools and nothing else", async () => {
     const bash = { command: "git status && npm test | tee out.txt" };
     assert.equal(await call("bash", bash), undefined);
     assert.equal(bash.command, "git status && npm test | tee out.txt");
-    assert.equal(typeof bash.timeout, "number");
+    assert.equal(bash.timeout, 120);
+    const explicit = { command: "npm test", timeout: 5 };
+    assert.equal(await call("bash", explicit), undefined);
+    assert.equal(explicit.timeout, 5);
 
     await handlers.get("turn_start")({ turnIndex: 4 });
     const final = await call("read", { path: "a.txt" });
