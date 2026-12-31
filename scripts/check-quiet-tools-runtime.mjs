@@ -740,7 +740,18 @@ function exerciseThemesWidthsAndPadding(runtime, nativeRenderers, cwd) {
     );
     component.markExecutionStarted();
     component.setArgsComplete();
-    for (const width of [1, 20, 80]) renderedText(component, width);
+    for (const width of [1, 20, 80]) {
+      const { lines } = renderedText(component, width);
+      // Pi Box reserves a left padding cell and at least one content cell.
+      const limit = Math.max(2, width);
+      for (const line of lines) {
+        const cells = runtime.hostTui.visibleWidth(line);
+        assertCondition(
+          cells <= limit,
+          `${themeName}: bash row uses ${cells} cells at width ${width}`,
+        );
+      }
+    }
   }
 
   runtime.host.initTheme("dark");

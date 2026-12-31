@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
 import { setAgentDirEnv, setEnv } from "./support/environment.mjs";
 
@@ -1263,34 +1264,32 @@ test("minimal-footer renderFooterLines renders branch, repo, context, thinking, 
     },
   };
 
-  assert.deepEqual(
-    renderFooterLines({
-      width: 40,
-      cwd: "/tmp/workspace/sample-repo",
-      config,
-      branch: "feature/footer-tests",
-      gitStatus: "!1 +2 ↑3 • PR #44",
-      contextUsage: {
-        percent: 87.4,
-        tokens: 250000,
-      },
-      modelId: "gpt-5.5",
-      modelProvider: "openai-codex",
-      thinkingLevel: "high",
-      theme: plainTheme,
-      usageSnapshot: {
-        primary: { usedPercent: 12.4, windowSeconds: 18_000 },
-        secondary: { usedPercent: 67.6, windowSeconds: 604_800 },
-        fetchedAt: 123,
-      },
-    }),
-    [
-      "feature/footer-tests · !1 +2 ↑3 • PR #44",
-      "sample-repo",
-      "87.4% · DUMB ZONE · 5h 12% · 7d 68% · xp",
-      "gpt-5.5 high",
-    ],
-  );
+  const normalLines = renderFooterLines({
+    width: 40,
+    cwd: "/tmp/workspace/sample-repo",
+    config,
+    branch: "feature/footer-tests",
+    gitStatus: "!1 +2 ↑3 • PR #44",
+    contextUsage: {
+      percent: 87.4,
+      tokens: 250000,
+    },
+    modelId: "gpt-5.5",
+    modelProvider: "openai-codex",
+    thinkingLevel: "high",
+    theme: plainTheme,
+    usageSnapshot: {
+      primary: { usedPercent: 12.4, windowSeconds: 18_000 },
+      secondary: { usedPercent: 67.6, windowSeconds: 604_800 },
+      fetchedAt: 123,
+    },
+  });
+  assert.deepEqual(normalLines, [
+    "feature/footer-tests · !1 +2 ↑3 • PR #44",
+    "sample-repo",
+    "87.4% · DUMB ZONE · 5h 12% · 7d 68% · xp",
+    "gpt-5.5 high",
+  ]);
 
   const themedCalls = [];
   const themedLines = renderFooterLines({
@@ -1330,4 +1329,13 @@ test("minimal-footer renderFooterLines renders branch, repo, context, thinking, 
     usageStatus: "unsupported",
   });
   assert.equal(narrowLines.length, 4);
+  for (const [width, lines] of [
+    [1, narrowLines],
+    [40, normalLines],
+    [80, themedLines],
+  ]) {
+    for (const line of lines) {
+      assert.ok(visibleWidth(line) <= width, `footer exceeds ${width} cells: ${line}`);
+    }
+  }
 });
