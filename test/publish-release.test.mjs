@@ -133,6 +133,8 @@ function mockRunner({
   packOverrides = {},
   releaseOverrides = {},
   remoteTag = "deadbeef",
+  isAncestor = true,
+  latestByPackage = {},
   calls = [],
 }) {
   const artifacts = new Map();
@@ -151,9 +153,19 @@ function mockRunner({
     });
     if (file === "git") {
       if (args[0] === "rev-parse") return { code: 0, stdout: "deadbeef\n", stderr: "" };
-      if (args[0] === "ls-remote")
+      if (args[0] === "ls-remote") {
+        assert.deepEqual(args.slice(1), [
+          "--tags",
+          "origin",
+          "refs/tags/v1.2.3",
+          "refs/tags/v1.2.3^{}",
+        ]);
         return { code: 0, stdout: `${remoteTag}\trefs/tags/v1.2.3^{}\n`, stderr: "" };
-      if (args[0] === "merge-base") return { code: 0, stdout: "", stderr: "" };
+      }
+      if (args[0] === "merge-base") {
+        assert.deepEqual(args.slice(1), ["--is-ancestor", "v1.2.3^{commit}", "origin/main"]);
+        return { code: isAncestor ? 0 : 1, stdout: "", stderr: "" };
+      }
       if (args[0] === "status") {
         const packagePath = args.at(-1).includes("packages/feature")
           ? "@example/feature"
@@ -187,7 +199,9 @@ function mockRunner({
         const published = [...publishedSpecs].find((candidate) => candidate.startsWith(`${spec}@`));
         return {
           code: 0,
-          stdout: JSON.stringify(published?.slice(published.lastIndexOf("@") + 1) ?? "1.2.3"),
+          stdout: JSON.stringify(
+            latestByPackage[spec] ?? published?.slice(published.lastIndexOf("@") + 1) ?? "1.2.3",
+          ),
           stderr: "",
         };
       }
@@ -1164,6 +1178,48 @@ test("GitHub Actions mode requires the trusted main workflow and live OIDC permi
     }),
     /requires id-token: write/,
   );
+});
+
+test("a tag outside origin/main fails before any npm command", async (t) => {
+  const { root, snapshot } = await fixture(t);
+  const calls = [];
+  await assert.rejects(
+    publishRelease({
+      cwd: root,
+      version: "v1.2.3",
+      githubActions: true,
+      env: githubEnv(),
+      run: mockRunner({ root, snapshot, calls, isAncestor: false }),
+      createTagSnapshot: async () => cloneSnapshot(snapshot),
+    }),
+    /Release tag v1\.2\.3 is not an ancestor of origin\/main/,
+  );
+  assert.equal(
+    calls.some(({ file }) => file === "npm"),
+    false,
+  );
+});
+
+test("a successful upload with a stale latest tag stops the release", async (t) => {
+  const { root, snapshot } = await fixture(t);
+  const publishedSpecs = new Set();
+  await assert.rejects(
+    publishRelease({
+      cwd: root,
+      version: "v1.2.3",
+      githubActions: true,
+      env: githubEnv(),
+      run: mockRunner({
+        root,
+        snapshot,
+        publishedSpecs,
+        latestByPackage: { "plain-addon": "1.2.2" },
+      }),
+      createTagSnapshot: async () => cloneSnapshot(snapshot),
+    }),
+    /latest dist-tag mismatch for plain-addon: expected 1\.2\.3, found 1\.2\.2/,
+  );
+  assert.deepEqual([...publishedSpecs], ["plain-addon@1.2.3"]);
 });
 
 test("remote tag, public GitHub release body, and repository npm config are fail-closed", async (t) => {
