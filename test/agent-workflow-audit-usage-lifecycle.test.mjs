@@ -257,16 +257,29 @@ test("lifecycle: timeout waits for abort so the final message_end is recorded on
 });
 
 test("lifecycle: a hung abort cannot hang the command and flush still happens", async (t) => {
+  const { deferredTeardowns } = await loadUtils();
+  const before = deferredTeardowns.size;
+  const prompt = Promise.withResolvers();
   const session = fakeSession({
-    onPrompt: () => new Promise(() => {}),
+    onPrompt: () => prompt.promise,
     onAbort: (s) => {
       s.emit({ type: "message_end", message: assistant("x") });
       return new Promise(() => {});
     },
   });
-  const { calls, result } = await timeOutPrompt(t, session);
-  assert.match(result.report, /timed out/);
-  assert.equal(calls.length, 1);
+  try {
+    const { calls, result } = await timeOutPrompt(t, session);
+    assert.match(result.report, /timed out/);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].usage.input, 10);
+    assert.equal(session.disposed, 0);
+    assert.equal(deferredTeardowns.size, before + 1);
+  } finally {
+    prompt.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(session.disposed, 1);
+  assert.equal(deferredTeardowns.size, before);
 });
 
 test("lifecycle: late events after the timeout outcome are recorded but do not change the report", async (t) => {
