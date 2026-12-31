@@ -39,8 +39,14 @@ test("parseDecisionRecord round-trips a valid record and rejects malformed paylo
   assert.equal(parseDecisionRecord(undefined), undefined);
   assert.equal(parseDecisionRecord(null), undefined);
   assert.equal(parseDecisionRecord({}), undefined);
-  assert.equal(parseDecisionRecord({ idempotencyKey: "k", kind: "nonsense" }), undefined);
-  assert.equal(parseDecisionRecord({ ...decision, correlation: { type: "bogus" } }), undefined);
+  assert.equal(
+    parseDecisionRecord({ ...decision, idempotencyKey: "s:nonsense:c1", kind: "nonsense" }),
+    undefined,
+  );
+  assert.equal(
+    parseDecisionRecord({ ...decision, correlation: { ...decision.correlation, type: "bogus" } }),
+    undefined,
+  );
 });
 
 test("decision identity must agree with the strategy, target kind and full call ID", () => {
