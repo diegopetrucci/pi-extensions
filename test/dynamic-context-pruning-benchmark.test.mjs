@@ -1028,14 +1028,10 @@ test("identifySimulatedRanges: a run bounded by an excluded message below the fl
     tokensPerTurn: 10,
   });
   const config = dcp.normalizeConfig(undefined);
-  // Turn 0 alone is far under this floor and is capped by the protected turn 1 right after it.
-  const ranges = identifySimulatedRanges("fixture", messages, { config, minRangeTokens: 5000 });
-  for (const range of ranges) {
-    assert.ok(
-      range.rangeStart !== 0,
-      "the tiny turn-0-only run (capped by the protected turn 1) must never be recorded",
-    );
-  }
+  // The protected pair at 5–6 closes a short run. Only the trailing run can reach 50 tokens.
+  const ranges = identifySimulatedRanges("fixture", messages, { config, minRangeTokens: 50 });
+  assert.ok(ranges.some((range) => range.rangeStart === 7));
+  assert.ok(ranges.every((range) => range.rangeStart >= 7));
 });
 
 test("identifySimulatedRanges: each distinct range is recorded exactly once (no duplicate keys) across all call boundaries", () => {
