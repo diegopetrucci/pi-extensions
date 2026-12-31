@@ -687,6 +687,10 @@ function exerciseMcpFallbacks(runtime, cwd) {
     !registeredCollapsed.text.includes("ignored registered result"),
     "registered MCP collapsed result text leaked",
   );
+  assertCondition(
+    !registeredCollapsed.text.includes("native registered MCP result"),
+    "registered MCP native result leaked while collapsed",
+  );
   registeredRow.setExpanded(true);
   assertCondition(
     renderedText(registeredRow, 80).text.includes("native registered MCP result"),
