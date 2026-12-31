@@ -159,6 +159,7 @@ function createAnnotateLastMessageState(overrides = {}) {
     openGate: null,
     composeCalls: [],
     buildHtmlCalls: [],
+    lookupBranches: [],
     composePromptResult: "ANNOTATE LAST MESSAGE PROMPT",
     htmlResult: "<html>annotate-last-message</html>",
     hasFeedback(payload) {
@@ -262,7 +263,8 @@ function annotateLastMessageStubs(stateKey) {
     `,
     "./session.js": `
       const state = globalThis[${JSON.stringify(stateKey)}];
-      export function findLastAssistantMessage() {
+      export function findLastAssistantMessage(branch) {
+        state.lookupBranches.push(branch);
         return state.findResult;
       }
     `,
@@ -1601,29 +1603,35 @@ test(
       const state = createAnnotateLastMessageState({ windows: [window] });
       const { pi, commands, sentUserMessages } = createExtensionHarness();
       (await loadAnnotateLastMessageExtension(state))(pi);
-      const { ctx } = createCommandContext();
-      await commands.get("annotate-last-message").handler({}, ctx);
       const source = state.findResult;
+      const originalBranch = [{ id: source.entryId }];
+      const otherBranch = [{ id: "reply-b" }];
+      const { ctx } = createCommandContext({ branch: originalBranch });
+      await commands.get("annotate-last-message").handler({}, ctx);
+      assert.deepEqual(state.lookupBranches, [originalBranch]);
       const submit = {
         type: "submit",
         overallComment: "Shorten it",
         inlineComments: [],
         sectionComments: [],
       };
-      for (const other of [
-        { ...source, entryId: "reply-b" },
-        { ok: false, code: "missing" },
+      for (const [branch, result] of [
+        [otherBranch, { ...source, entryId: "reply-b" }],
+        [[], { ok: false, code: "missing" }],
       ]) {
-        state.findResult = other;
+        ctx.sessionManager.getBranch = () => branch;
+        state.findResult = result;
         window.emit("message", submit);
         await flushAsyncWork();
         assert.equal(window.closeCalls, 0);
         assert.equal(sentUserMessages.length, 0);
         assert.match(window.sendCalls.at(-1), /original reply/);
       }
+      ctx.sessionManager.getBranch = () => originalBranch;
       state.findResult = source;
       window.emit("message", submit);
       await flushAsyncWork();
+      assert.deepEqual(state.lookupBranches, [originalBranch, otherBranch, [], originalBranch]);
       assert.equal(window.closeCalls, 1);
       assert.equal(sentUserMessages.length, 1);
       assert.equal(state.composeCalls[0].payload.overallComment, "Shorten it");
