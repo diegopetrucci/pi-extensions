@@ -150,6 +150,9 @@ async function testPreferences(t, role) {
   assertNotice(`${label} default model set to ${ref}.`);
   assertNotice(`model=${ref}`);
   assert.match(notifications.at(-1).message, /thinkingLevel=high/);
+  const configured = JSON.parse(readFileSync(configPath, "utf8"));
+  assert.equal(configured.model, ref);
+  assert.equal(configured.thinkingLevel, "high");
 
   await modelCommand.handler(modelArgs, ctx);
   assertNotice(`${label}: ${ref} (low) — Configured default ${role} model is active.`);
@@ -185,8 +188,15 @@ async function testPreferences(t, role) {
   reloadedContext.assertNotice(`${label} defaults cleared (all).`);
   assert.match(reloadedContext.notifications.at(-1).message, /model=auto, thinkingLevel=auto\./);
 
+  const cleared = await loadCommands(role);
+  const clearedContext = createCommandContext(catalog);
+  await cleared.sessionStart({}, clearedContext.ctx);
+  await cleared.command.handler("status", clearedContext.ctx);
+  clearedContext.assertNotice(`${label} defaults: model=auto, thinkingLevel=auto.`);
+
   assert.deepEqual(harness.execCalls, []);
   assert.deepEqual(reloaded.harness.execCalls, []);
+  assert.deepEqual(cleared.harness.execCalls, []);
 }
 
 async function testInvalidPreferences(t, role) {
