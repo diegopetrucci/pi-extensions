@@ -63,12 +63,11 @@ test("gnosis maps supported actions to gn invocations and returns exec output de
   ];
 
   for (const { params, expectedArgs } of cases) {
+    const before = execCalls.length;
     const result = await tool.execute("call-1", params, undefined, undefined, { cwd: "/repo" });
 
-    assert.deepEqual(execCalls.at(-1), [
-      "gn",
-      expectedArgs,
-      { cwd: "/repo", signal: undefined, timeout: 30_000 },
+    assert.deepEqual(execCalls.slice(before), [
+      ["gn", expectedArgs, { cwd: "/repo", signal: undefined, timeout: 30_000 }],
     ]);
     assert.equal(result.content[0].type, "text");
     assert.equal(result.content[0].text, `ran ${expectedArgs.join(" ")}`);
