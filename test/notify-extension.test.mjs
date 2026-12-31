@@ -258,7 +258,8 @@ test("notify respects enabled and onlyWhenInteractive gating", async (t) => {
   assert.deepEqual(writes, []);
 });
 
-test("notify skips none backends and swallows desktop and sound delivery failures", async (t) => {
+test("notify swallows Linux desktop and shell sound delivery failures", async (t) => {
+  setProcessPlatform(t, "linux");
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
 
