@@ -386,11 +386,16 @@ test("buildTokensReportHtml escapes dynamic content while preserving required re
   assert.match(html, /<h2>Tools\/MCP<\/h2>/);
   assert.match(html, /<h2>Cache<\/h2>/);
   assert.match(html, /<h2>Caveats<\/h2>/);
-  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-  assert.match(html, /tool&lt;script&gt;/);
-  assert.match(html, /Extension &lt;unsafe&gt;/);
-  assert.match(html, /Estimated &lt;b&gt;only&lt;\/b&gt;/);
-  assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+  for (const [raw, escaped] of [
+    ["<script>alert(1)</script>", "&lt;script&gt;alert(1)&lt;/script&gt;"],
+    ["tool<script>", "tool&lt;script&gt;"],
+    ["Extension <unsafe>", "Extension &lt;unsafe&gt;"],
+    ["model<unsafe>", "model&lt;unsafe&gt;"],
+    ["Estimated <b>only</b>", "Estimated &lt;b&gt;only&lt;/b&gt;"],
+  ]) {
+    assert.ok(html.includes(escaped), "missing escaped text " + escaped);
+    assert.ok(!html.includes(raw), "unescaped report text " + raw);
+  }
 });
 
 function reportSection(html, title) {
