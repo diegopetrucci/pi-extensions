@@ -214,6 +214,14 @@ test("CI validates the patched Node 24 and 26 minimums", () => {
   assert.match(workflow, /name: Validate \(Node \$\{\{ matrix\.node-version \}\}\)/);
   // The versions are full ones, so comparing one with `24` is never true and skips its step without a word.
   assert.doesNotMatch(workflow, /matrix\.node-version\s*[!=]=/);
+
+  const steps = workflow.split(/^      - /m).slice(1);
+  const setup = steps.find((step) => /^        uses: actions\/setup-node@/m.test(step));
+  assert.match(setup, /^          node-version: \$\{\{ matrix\.node-version \}\}$/m);
+  const full = steps.find((step) => /^        run: npm run ci$/m.test(step));
+  assert.match(full, /^        if: startsWith\(matrix\.node-version, '24\.'\)$/m);
+  const runtime = steps.find((step) => /^        run: npm run doctor && npm test$/m.test(step));
+  assert.match(runtime, /^        if: \$\{\{ !startsWith\(matrix\.node-version, '24\.'\) \}\}$/m);
 });
 
 test("all executable TypeScript workspace packages declare explicit ESM metadata while skill-only packages stay exempt", () => {
