@@ -466,30 +466,26 @@ test("blank and whitespace-only rows retain inline controls, editors, and line c
       textarea.placeholder,
       "Explain what should change here, what is unclear, or what planning detail is missing.",
     );
+    toggle.emit("click");
+    assert.equal(editor.hidden, false);
+    if (index === 2 || index === 5) {
+      textarea.value = index === 2 ? "Check whitespace" : "Review this blank fence-body line";
+      textarea.emit("input");
+    }
+    toggle.emit("click");
+    assert.equal(editor.hidden, true);
   }
 
-  const blankFenceBody = messageLines[5];
-  const blankFenceRow = blankFenceBody._children.find(
-    (child) => child.className === "message-line-row",
-  );
-  const blankFenceToggle = blankFenceRow._children.find(
-    (child) => child.className === "inline-toggle",
-  );
-  const blankFenceEditor = blankFenceBody._children.find(
-    (child) => child.className === "inline-editor",
-  );
-  const blankFenceTextarea = blankFenceEditor._children.find((child) => child._tag === "textarea");
-  blankFenceToggle.emit("click");
-  assert.equal(blankFenceEditor.hidden, false);
-  blankFenceTextarea.value = "Review this blank fence-body line";
-  blankFenceTextarea.emit("input");
   elements.get("submit-button").emit("click");
 
   assert.deepEqual(jsonValue(sentPayloads), [
     {
       type: "submit",
       overallComment: "",
-      inlineComments: [{ line: 6, body: "Review this blank fence-body line" }],
+      inlineComments: [
+        { line: 3, body: "Check whitespace" },
+        { line: 6, body: "Review this blank fence-body line" },
+      ],
       sectionComments: [],
     },
   ]);
