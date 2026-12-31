@@ -1451,9 +1451,8 @@ test(
       async () => {
         const firstWindow = createMockWindow("first-window");
         const secondWindow = createMockWindow("second-window");
-        const closedWindow = createMockWindow("closed-window");
         const state = createAnnotateLastMessageState({
-          windows: [firstWindow, secondWindow, closedWindow],
+          windows: [firstWindow, secondWindow],
         });
         const extension = await loadAnnotateLastMessageExtension(state);
         const { pi, commands, handlers, sentUserMessages } = createExtensionHarness();
@@ -1523,11 +1522,50 @@ test(
           { message: "Opened native annotation window.", level: "info" },
           { message: "Annotation cancelled.", level: "info" },
         ]);
+      },
+    );
+
+    await t.test(
+      "releases a closed window after 250 ms and accepts one final submission during grace",
+      async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        const closedWindow = createMockWindow("closed-window");
+        const reopened = createMockWindow("reopened-window");
+        const state = createAnnotateLastMessageState({ windows: [closedWindow, reopened] });
+        const { pi, commands, sentUserMessages } = createExtensionHarness();
+        (await loadAnnotateLastMessageExtension(state))(pi);
+        const handler = commands.get("annotate-last-message").handler;
+        const { ctx, pasted } = createCommandContext();
+        const feedback = {
+          type: "submit",
+          overallComment: "Final note",
+          inlineComments: [],
+          sectionComments: [],
+        };
 
         await handler({}, ctx);
         closedWindow.emit("closed");
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        t.mock.timers.tick(250);
+        await flushAsyncWork();
+        assert.equal(closedWindow.listenerCount("message"), 0);
+        assert.equal(closedWindow.listenerCount("closed"), 0);
+        closedWindow.emit("message", feedback);
+        await flushAsyncWork();
         assert.deepEqual(sentUserMessages, []);
+        assert.deepEqual(pasted, []);
+
+        await handler({}, ctx);
+        assert.equal(state.openCalls.length, 2);
+        reopened.emit("closed");
+        t.mock.timers.tick(249);
+        reopened.emit("message", feedback);
+        reopened.emit("message", feedback);
+        t.mock.timers.tick(1);
+        await flushAsyncWork();
+        assert.equal(reopened.listenerCount("message"), 0);
+        assert.deepEqual(sentUserMessages, [
+          { message: "ANNOTATE LAST MESSAGE PROMPT", options: { deliverAs: "followUp" } },
+        ]);
         assert.deepEqual(pasted, []);
       },
     );
