@@ -860,21 +860,24 @@ test("computeSimulatedRangeExclusions excludes a protected-path toolResult (and 
   assert.deepEqual(excluded, [false, true, true, false]);
 });
 
-test("computeSimulatedRangeExclusions never splits a toolCall/toolResult pair: an unprotected call whose result is protected excludes both halves", () => {
-  // The toolCall's own args are not protected, but its result comes from a protected tool name --
-  // pair-integrity fixup must still exclude the assistant (toolCall) message too.
-  const messages = [
+function mixedToolTurn() {
+  const assistant = toolCallMsg("protected", "todo", { items: [] });
+  assistant.content.push(...toolCallMsg("other", "lookup", {}).content);
+  return [
     userMsg("go"),
-    toolCallMsg("c1", "bash", { command: "cat .env" }),
-    toolResultMsg("c1", "bash", "SECRET=1"),
+    assistant,
+    toolResultMsg("protected", "todo", "ok"),
+    toolResultMsg("other", "lookup", tokensOfText(200)),
+    assistantTextMsg("done"),
   ];
+}
+
+test("computeSimulatedRangeExclusions propagates a protected assistant to both tool results", () => {
+  const messages = mixedToolTurn();
   const pairIndex = dcp.buildToolCallPairIndex(messages);
-  // Use a config whose protected path globs match nothing in the args (command is a plain string,
-  // not matched against pathGlobs) but whose protected tool name list includes "bash", isolating
-  // the "result side is protected" -> "call side also excluded" pair-integrity path.
-  const protections = { toolNames: ["bash"], pathGlobs: [], recentTurns: 4 };
+  const protections = { toolNames: ["todo"], pathGlobs: [], recentTurns: 4 };
   const excluded = computeSimulatedRangeExclusions(messages, pairIndex, protections);
-  assert.deepEqual(excluded, [false, true, true]);
+  assert.deepEqual(excluded, [false, true, true, true, false]);
 });
 
 test("computeSimulatedRangeExclusions leaves unprotected messages untouched", () => {
@@ -998,26 +1001,21 @@ test("identifySimulatedRanges: a protected message splits a range into two non-o
   }
 });
 
-test("identifySimulatedRanges never splits a toolCall/toolResult pair even when only the result is protected", () => {
-  const messages = [
-    userMsg("t0"),
-    toolCallMsg("c0", "bash", { command: "cat .env" }), // args don't match a path glob directly
-    toolResultMsg("c0", "bash", tokensOfText(200)),
-    assistantTextMsg("done0"),
-  ];
+test("identifySimulatedRanges excludes the other result of a protected multi-call assistant", () => {
+  const messages = mixedToolTurn();
   for (let f = 0; f < 4; f++) {
     messages.push(userMsg(`filler${f}`));
     messages.push(assistantTextMsg(`ack${f}`));
   }
-  const config = {
-    ...dcp.normalizeConfig(undefined),
-    protections: { toolNames: ["bash"], pathGlobs: [], recentTurns: 4 },
-  };
-  const ranges = identifySimulatedRanges("fixture", messages, { config, minRangeTokens: 50 });
-  // The whole first turn's toolCall+toolResult pair is excluded (protected tool name); the only
-  // remaining content in the old region (the plain user/assistant text messages) is far below the
-  // floor, so no range should ever be recorded here.
-  assert.equal(ranges.length, 0);
+  function ranges(toolNames) {
+    const config = {
+      ...dcp.normalizeConfig(undefined),
+      protections: { toolNames, pathGlobs: [], recentTurns: 4 },
+    };
+    return identifySimulatedRanges("fixture", messages, { config, minRangeTokens: 50 });
+  }
+  assert.deepEqual(ranges(["todo"]), []);
+  assert.ok(ranges([]).some(({ rangeStart, rangeEnd }) => rangeStart <= 3 && rangeEnd > 3));
 });
 
 test("identifySimulatedRanges: a run bounded by an excluded message below the floor is never recorded, even as later turns are added", () => {
