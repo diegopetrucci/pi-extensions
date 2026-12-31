@@ -235,21 +235,16 @@ test("asset discovery rejects incompatible dependency versions", async () => {
   assert.throws(() => resolveMonacoVsDirectory(layout.extensionDir), /expected 0\.52\.2/);
 });
 
-test("review UI server uses a tokenized loopback origin, serves the Monaco graph, rejects unsafe requests, and disposes", async () => {
+test("review UI server uses a tokenized loopback origin, serves the Monaco graph, rejects unsafe requests, and disposes", async (t) => {
   const layout = await createPackageLayout("server-layout");
   const outsideAsset = path.join(layout.layoutRoot, "outside.js");
   await writeFile(outsideAsset, "outside secret\n");
-  try {
-    await symlink(outsideAsset, path.join(layout.monacoVsDirectory, "linked-outside.js"));
-  } catch {
-    // Traversal checks below remain portable when Windows does not permit symlinks.
-  }
-
   const token = "reviewtoken0123456789abcdef012345";
   const server = await startReviewUiServer(reviewData, {
     extensionDir: layout.extensionDir,
     token,
   });
+  t.after(() => server.dispose());
   assert.match(server.url, new RegExp(`^http://127\\.0\\.0\\.1:\\d+/${token}/$`));
   assert.ok(server.html.includes(`location.replace(${JSON.stringify(server.url)})`));
   assert.equal(
@@ -293,13 +288,29 @@ test("review UI server uses a tokenized loopback origin, serves the Monaco graph
   );
   const post = await rawRequest(server.url, { method: "POST" });
   const traversal = await rawRequest(`${server.url}vs/%2e%2e/outside.js`);
-  const linkedOutside = await rawRequest(`${server.url}vs/linked-outside.js`);
+  // Encode the slash so URL normalization leaves the dot segment for the asset decoder.
+  const alias = await rawRequest(`${server.url}vs/%2e%2Floader.js`);
   assert.equal(badHost.status, 403);
   assert.equal(wrongToken.status, 404);
   assert.equal(post.status, 405);
   assert.equal(post.headers.allow, "GET, HEAD");
   assert.equal(traversal.status, 404);
-  assert.equal(linkedOutside.status, 404);
+  assert.equal(alias.status, 404);
+
+  await t.test("rejects a symlink outside the asset root", async (t) => {
+    const link = path.join(layout.monacoVsDirectory, "linked-outside.js");
+    try {
+      await symlink(outsideAsset, link);
+    } catch (error) {
+      if (process.platform === "win32" && error.code === "EPERM") {
+        return t.skip("Windows requires symlink privileges or Developer Mode");
+      }
+      throw error;
+    }
+    assert.equal(await realpath(link), await realpath(outsideAsset));
+    const linkedOutside = await rawRequest(`${server.url}vs/linked-outside.js`);
+    assert.equal(linkedOutside.status, 404);
+  });
 
   server.dispose();
   server.dispose();
