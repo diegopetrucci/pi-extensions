@@ -37,36 +37,35 @@ export async function findAvailableModel<M extends ModelIdentity>(
   const available = await ctx.modelRegistry.getAvailable();
   const ref = reference.trim().toLowerCase();
   if (!ref) return undefined;
-  // Provider IDs may themselves contain slashes. Pi gives the longest
-  // authenticated prefix priority, then considers a literal gateway ID.
+  // Lookup order. When the reference starts with an available provider (the
+  // longest such prefix, as provider IDs may contain slashes): that provider's
+  // exact ID, then its literal ID equal to the whole reference, then its partial
+  // match. Only then, or without such a prefix, literal gateway IDs on any
+  // provider: the current one, else the only one. References without a slash
+  // search the current provider, exact before partial.
   let prefix = "";
   for (const model of available) {
     const provider = model.provider.toLowerCase();
     if (provider.length > prefix.length && ref.startsWith(provider + "/")) prefix = provider;
   }
   const current = ctx.model?.provider?.toLowerCase();
-  const provider = prefix || (ref.includes("/") ? undefined : current);
+  const slash = ref.includes("/");
+  const provider = prefix || (slash ? undefined : current);
   const id = prefix ? ref.slice(prefix.length + 1) : ref;
   if (!id) return undefined;
   const candidates = provider
     ? available.filter((model) => model.provider.toLowerCase() === provider)
     : available;
+  const exact = (wanted: string) => candidates.find((model) => model.id.toLowerCase() === wanted);
+  const partial = () => candidates.find((model) => model.id.toLowerCase().includes(id));
+  if (!slash) return exact(id) ?? partial();
   if (prefix) {
-    const exact = candidates.find((model) => model.id.toLowerCase() === id);
-    if (exact) return exact;
+    const match = exact(id) ?? exact(ref) ?? partial();
+    if (match) return match;
   }
-  if (ref.includes("/")) {
-    const raw = available.filter((model) => model.id.toLowerCase() === ref);
-    if (raw.length)
-      return (
-        raw.find((model) => model.provider.toLowerCase() === prefix) ??
-        raw.find((model) => model.provider.toLowerCase() === current) ??
-        (raw.length === 1 ? raw[0] : undefined)
-      );
-    if (!prefix) return undefined;
-  }
+  const literal = available.filter((model) => model.id.toLowerCase() === ref);
   return (
-    candidates.find((model) => model.id.toLowerCase() === id) ??
-    candidates.find((model) => model.id.toLowerCase().includes(id))
+    literal.find((model) => model.provider.toLowerCase() === current) ??
+    (literal.length === 1 ? literal[0] : undefined)
   );
 }

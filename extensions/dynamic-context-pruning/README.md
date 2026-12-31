@@ -42,7 +42,7 @@ and why it hasn't been built yet.
   truncated/incomplete record.
 - **Persisted decisions remain branch-local.** Saved decisions bypass the cost
   gate and size floor. They apply only while pruning is enabled and the result
-  is present, unambiguous and outside the current protections. Automatic duplicate and supersession decisions also require a replacement in the current context. Repeated call or
+  is present, unambiguous and outside the current protections. Automatic duplicate and supersession decisions also require a replacement in the current context. Their saved placeholder is replayed unchanged while the call it names is in context, which keeps the prompt cache; if that call has left, the placeholder is rebuilt to name a remaining replacement and saved again. Repeated call or
   result IDs on the branch stay untouched even when an earlier occurrence is
   hidden by compaction or a context edit.
 
@@ -54,7 +54,7 @@ Three deterministic strategies propose prunes; each can be toggled independently
 
 If the same tool is called more than once with **canonically identical
 arguments**, every occurrence except the newest is proposed for pruning (its
-tool result content is replaced with a placeholder pointing at the newest
+tool result content is replaced with a placeholder pointing at a later
 call).
 
 - Canonicalization: JSON keys are recursively sorted before hashing/comparing
@@ -62,7 +62,7 @@ call).
   is case-insensitive.
 - Only *completed* tool calls (an assistant `toolCall` block with a matching
   `toolResult` message) are considered; in-flight calls are never touched.
-- A successful read stays visible unless the newest read succeeds and covers its delivered range.
+- A successful read stays visible unless a later identical read succeeds and covers its delivered range.
 - The **newest** occurrence in a duplicate group is always kept in full.
 
 ### 2. Error-input purge (`error-purge`)

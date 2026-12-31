@@ -1607,7 +1607,9 @@ function manualTargetKeys(
 }
 
 // A saved automatic replacement still needs a visible, sufficient successor.
-// Reuse the current proposal (including its reference to the latest result).
+// The current proposal only proves one exists: the saved decision is replayed
+// unchanged so already-sent text keeps the prompt cache. It is rebuilt only when
+// the call its placeholder names has no result in context.
 // Disabling a strategy stops new prunes but does not restore valid old ones.
 function replayableDecisions(
   decisions: PruneDecisionRecord[],
@@ -1637,18 +1639,38 @@ function replayableDecisions(
     }
     for (const proposal of evidence) matches.set(buildIdempotencyKey(proposal), proposal);
   }
+  // Saved file-op and duplicate placeholders end with the call they name.
+  const resultEndings = new Set(
+    input.messages.flatMap((message) =>
+      message.role === "toolResult"
+        ? [`(call ${(message as MinimalToolResultMessage).toolCallId})]`]
+        : [],
+    ),
+  );
+  // Ids may contain parentheses, so try the ending at every "(call ".
+  const namesMissingCall = (placeholder: string | undefined) => {
+    if (placeholder === undefined) return false;
+    let at = placeholder.indexOf("(call ");
+    if (at === -1) return false;
+    for (; at !== -1; at = placeholder.indexOf("(call ", at + 1))
+      if (resultEndings.has(placeholder.slice(at))) return false;
+    return true;
+  };
   return decisions.flatMap((d) => {
     if (d.source === "manual") return [d];
     if (manualTargets.has(buildDecisionTargetKey(d))) return [];
     if (!needed.some((s) => s.id === d.strategyId)) return [d];
     const replacement = matches.get(d.idempotencyKey);
-    return replacement ? [proposalToDecisionRecord(replacement, d.createdAt)] : [];
+    if (!replacement) return [];
+    return namesMissingCall(d.placeholder)
+      ? [proposalToDecisionRecord(replacement, d.createdAt)]
+      : [d];
   });
 }
 
 /** Placeholder text for a duplicate tool result whose content was replaced. */
-function buildDedupePlaceholder(toolName: string, newestToolCallId: string): string {
-  return `[pruned by ${EXTENSION_ID}: duplicate ${toolName} call result; see newest occurrence (call ${newestToolCallId})]`;
+function buildDedupePlaceholder(toolName: string, laterToolCallId: string): string {
+  return `[pruned by ${EXTENSION_ID}: duplicate ${toolName} call result; see later occurrence (call ${laterToolCallId})]`;
 }
 
 export const dedupeStrategy: PruneStrategy = {
@@ -1676,19 +1698,27 @@ export const dedupeStrategy: PruneStrategy = {
           call.arguments,
           input.messages[call.resultIndex] as MinimalToolResultMessage,
         );
-      const delivered = read && !newest.isError ? range(newest) : undefined;
-      for (const occurrence of group.slice(0, -1)) {
+      for (const [index, occurrence] of group.slice(0, -1).entries()) {
+        let replacement: ToolCallOccurrence | undefined = newest;
         // Equal inputs alone do not prove a retry delivered the original read.
+        // A failed or shorter newest read leaves earlier covering re-reads valid.
         if (read && !occurrence.isError) {
           const earlier = range(occurrence);
-          if (!earlier || !delivered || !readRangeCovers(delivered, earlier)) continue;
+          if (!earlier) continue;
+          replacement = undefined;
+          for (let later = group.length - 1; later > index && !replacement; later--) {
+            const candidate = group[later];
+            const delivered = candidate.isError ? undefined : range(candidate);
+            if (delivered && readRangeCovers(delivered, earlier)) replacement = candidate;
+          }
+          if (!replacement) continue;
         }
         proposals.push({
           strategyId: DEDUPE_STRATEGY_ID,
           toolCallId: occurrence.toolCallId,
           kind: "tool_result_content",
-          reason: `duplicate ${occurrence.toolName} call; see result of call ${newest.toolCallId}`,
-          placeholder: buildDedupePlaceholder(occurrence.toolName, newest.toolCallId),
+          reason: `duplicate ${occurrence.toolName} call; see result of call ${replacement.toolCallId}`,
+          placeholder: buildDedupePlaceholder(occurrence.toolName, replacement.toolCallId),
         });
       }
     }
@@ -2009,9 +2039,9 @@ export interface PipelineInput extends Pick<StrategyProposeInput, "messages" | "
 
 export interface PipelineResult {
   messages: MinimalMessage[];
-  /** Decisions that were applied this call and are not yet persisted; caller should appendEntry these once. */
+  /** Applied decisions that are new or rebuilt, so not yet persisted; caller should appendEntry these once. */
   newlyAppliedDecisions: PruneDecisionRecord[];
-  /** Uncredited applications. Without knownStatsKeys these match newlyAppliedDecisions 1:1. */
+  /** Uncredited applications. Without knownStatsKeys, saved (including rebuilt) keys count as credited. */
   newlyAppliedStats: PruneStatsRecord[];
   /** Live (non-persisted) snapshot of raw vs effective context size for this call. */
   contextSizeSnapshot: ContextSizeSnapshot;
@@ -2211,7 +2241,9 @@ export function runDynamicContextPruningPipeline(input: PipelineInput): Pipeline
     const result = applyPruneDecision(messages, decision, pairIndex);
     if (!result.applied) continue; // graceful no-op: target absent/already safe
     appliedTargetKeys.add(targetKey);
-    if (!input.knownIdempotencyKeys.has(decision.idempotencyKey)) {
+    // A rebuilt replay replaces the saved record, so later calls send the same text.
+    const rebuilt = replay.includes(decision) && !input.persistedDecisions.includes(decision);
+    if (rebuilt || !input.knownIdempotencyKeys.has(decision.idempotencyKey)) {
       newlyAppliedDecisions.push(decision);
     }
     if (!(input.knownStatsKeys ?? input.knownIdempotencyKeys).has(decision.idempotencyKey)) {
@@ -2658,14 +2690,11 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
 
   const persistDecision = (ctx: ExtensionContext, decision: PruneDecisionRecord) => {
     const key = decision.idempotencyKey;
-    if (history.isActive(key)) return true;
-    return append(
-      ctx,
-      DECISION_ENTRY_TYPE,
-      decision,
-      () => history.decide(decision),
-      () => history.isActive(key),
-    );
+    const isSaved = () =>
+      history.isActive(key) &&
+      history.snapshot().lastDecisionByKey.get(key)?.placeholder === decision.placeholder;
+    if (isSaved()) return true;
+    return append(ctx, DECISION_ENTRY_TYPE, decision, () => history.decide(decision), isSaved);
   };
 
   const persistStats = (ctx: ExtensionContext, record: PruneStatsRecord) => {
@@ -2694,12 +2723,19 @@ export default function dynamicContextPruningExtension(pi: ExtensionAPI) {
     if (!config.enabled) return undefined;
 
     const { activeDecisions, activeIdempotencyKeys, restoredKeys } = history.snapshot();
+    // An unsaved rebuild supersedes the saved record until its write succeeds.
+    const pending = new Map(
+      Array.from(pendingDecisions.values(), (decision) => [decision.idempotencyKey, decision]),
+    );
     const result = runDynamicContextPruningPipeline({
       messages: event.messages as unknown as MinimalMessage[],
       ambiguousIds: sessionTargets(ctx).ambiguousIds,
       config,
-      persistedDecisions: [...activeDecisions, ...pendingDecisions.values()],
-      knownIdempotencyKeys: activeIdempotencyKeys,
+      persistedDecisions: [
+        ...activeDecisions.filter((decision) => !pending.has(decision.idempotencyKey)),
+        ...pending.values(),
+      ],
+      knownIdempotencyKeys: new Set([...activeIdempotencyKeys].filter((key) => !pending.has(key))),
       knownStatsKeys: statsState.seenKeys,
       restoredIdempotencyKeys: restoredKeys,
       agentState: classifyAgentStateFromMessages(event.messages as unknown as MinimalMessage[]),

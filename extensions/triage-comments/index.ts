@@ -592,13 +592,10 @@ function normalizePullRequestContext(raw: unknown, target: string): PullRequestC
   const number = record.number == null ? requested?.number : pullRequestNumber(record.number);
   const url = asTrimmedString(record.url);
   const parsedUrl = url ? parsePullRequestUrl(url) : requested;
+  // Owner and repository may differ: `gh` follows renames and transfers and returns the new name.
   if (
     (expectedNumber !== undefined && number !== expectedNumber) ||
-    (requested &&
-      parsedUrl &&
-      (requested.host !== parsedUrl.host ||
-        requested.owner.toLowerCase() !== parsedUrl.owner.toLowerCase() ||
-        requested.repo.toLowerCase() !== parsedUrl.repo.toLowerCase()))
+    (requested && parsedUrl && requested.host !== parsedUrl.host)
   ) {
     throw new Error("Returned PR metadata does not match the requested pull request.");
   }

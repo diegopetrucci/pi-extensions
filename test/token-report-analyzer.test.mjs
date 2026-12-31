@@ -1423,6 +1423,18 @@ test("numeric tool timestamps work without entry timestamps", async () => {
   assert.equal(pairToolCalls([a, b]).toolPairs[0].observedLatencyMs, 125);
 });
 
+test("tool latency runs between entry times and excludes the model's reply time", async () => {
+  const { pairToolCalls } = await import("../extensions/token-report/tool-pairing.ts");
+  // The request starts 10s before the reply is finished and saved.
+  const a = assistantEntry("a", null, "2026-07-01T11:00:10.000Z", {
+    content: [{ type: "toolCall", id: "b-call", name: "read" }],
+  });
+  const b = toolResultEntry("b", "a", "2026-07-01T11:00:12.000Z", "read");
+  a.message.timestamp = Date.parse("2026-07-01T11:00:00.000Z");
+  b.message.timestamp = Date.parse("2026-07-01T11:00:11.900Z");
+  assert.equal(pairToolCalls([a, b]).toolPairs[0].observedLatencyMs, 2000);
+});
+
 test("overlapping IDs do not invalidate later sequential reuse", async () => {
   const { pairToolCalls } = await import("../extensions/token-report/tool-pairing.ts");
   const entries = Array.from("ccrrcr", (kind, i) => ({

@@ -18,8 +18,8 @@ import { isNonArrayRecord as isObject } from "./object-guards.ts";
  * A matched pair of an assistant tool-call and its corresponding tool-result,
  * keyed on toolCallId.
  *
- * `observedLatencyMs` is the wall-clock interval between the assistant message
- * timestamp and the tool-result message timestamp.  It includes queueing,
+ * `observedLatencyMs` is the wall-clock interval between the assistant entry
+ * timestamp and the tool-result entry timestamp.  It includes queueing,
  * subprocess startup, streaming, supervisor pauses, and in-tool retries.
  * It is intentionally named `observedLatencyMs` (never `durationMs`) because
  * real sessions contains intervals exceeding 8 million ms for paused runs.
@@ -90,15 +90,15 @@ export function computeMedian(values: number[]): number | null {
 /**
  * Return the best available timestamp from a message entry.
  *
- * The real corpus stores `timestamp` on `.message` (the assistant message
- * object).  Some fixtures and edge-cases store it on the outer entry.
- * Accept both to remain tolerant.
+ * Prefer the entry timestamp, written when the message was saved. Pi sets an
+ * assistant `message.timestamp` when the model request starts, which would count
+ * the reply time as tool latency. Fall back to it when the entry has none.
  */
 function resolveTimestamp(
   entry: Record<string, unknown>,
   message: Record<string, unknown>,
 ): string | null {
-  const ms = sessionTime(message.timestamp, entry.timestamp);
+  const ms = sessionTime(entry.timestamp, message.timestamp);
   return ms === undefined ? null : new Date(ms).toISOString();
 }
 
