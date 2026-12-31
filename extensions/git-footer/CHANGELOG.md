@@ -2,6 +2,10 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.18] - 2026-12-31
+
+- No user-facing changes; the rest is internal.
+
 ## [0.1.17] - 2026-12-27
 
 - Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).

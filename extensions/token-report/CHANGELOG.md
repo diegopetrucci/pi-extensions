@@ -2,6 +2,14 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.4] - 2026-12-31
+
+- Cache-miss idle time is measured between request start times, and shows `—` when it is unknown.
+- A model switch in cache misses is detected from the model that served the reply.
+- Reused tool call IDs are paired one call at a time, and a result is counted in the turn that made the call. Overlapping calls with the same ID aren't paired.
+- Images in tool results count towards estimated tool tokens.
+- PowerShell is listed under built-in tools, and Pi's MCP resource tools and native MCP tools under direct MCP tools.
+
 ## [0.1.3] - 2026-12-27
 
 - Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).

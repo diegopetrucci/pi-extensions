@@ -445,10 +445,11 @@ test("triage_comments collapsed result uses host keyHint when provided", async (
   assert.doesNotMatch(output, /Ctrl\+O/);
 });
 
-test("triage rejects a different PR number or repository before requesting comments", async () => {
-  for (const [target, number] of [
-    ["7", 8],
-    ["https://github.com/acme/widgets/pull/7", 7],
+test("triage rejects a different PR number or host before requesting comments", async () => {
+  for (const [target, number, url] of [
+    ["7", 8, "https://github.com/acme/widgets/pull/8"],
+    ["https://github.com/acme/widgets/pull/7", 8, "https://github.com/acme/widgets/pull/8"],
+    ["https://github.com/acme/widgets/pull/7", 7, "https://ghe.example.com/acme/widgets/pull/7"],
   ]) {
     let apiCalls = 0;
     const harness = createExtensionHarness({
@@ -457,10 +458,7 @@ test("triage rejects a different PR number or repository before requesting comme
         return {
           code: 0,
           stderr: "",
-          stdout:
-            args[0] === "pr"
-              ? JSON.stringify({ number, url: "https://github.com/other/repo/pull/" + number })
-              : "",
+          stdout: args[0] === "pr" ? JSON.stringify({ number, url }) : "",
         };
       },
     });
@@ -470,4 +468,45 @@ test("triage rejects a different PR number or repository before requesting comme
     assert.equal(apiCalls, 0);
     assert.match(notifications.at(-1).message, /does not match/);
   }
+});
+
+test("triage accepts a renamed repository and requests comments under its new name", async () => {
+  const ok = (data) => ({ code: 0, stdout: JSON.stringify(data), stderr: "" });
+  const apiCalls = [];
+  const harness = createExtensionHarness({
+    execImpl(command, args) {
+      if (command === "git" || args[0] === "--version" || args[0] === "auth") return ok("");
+      if (args[0] === "pr")
+        return ok({ number: 14090, url: "https://github.com/jestjs/jest/pull/14090" });
+      apiCalls.push(args);
+      if (args.includes("graphql"))
+        return ok({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
+      if (args.at(-1).includes("/pulls/14090/comments")) return ok([{ id: 1, body: "Inline" }]);
+      return ok([]);
+    },
+  });
+  triageCommentsExtension(harness.pi);
+  const { ctx } = createCommandContext();
+  ctx.ui.select = async (_prompt, options) =>
+    options.includes("Show all fetched comments")
+      ? "Show all fetched comments"
+      : "Investigate all displayed comments";
+  await getCommand(harness, "triage-comments").handler(
+    "pr https://github.com/facebook/jest/pull/14090",
+    ctx,
+  );
+
+  const restEndpoints = apiCalls
+    .filter((args) => !args.includes("graphql"))
+    .map((args) => args.at(-1));
+  assert.deepEqual(restEndpoints, [
+    "repos/jestjs/jest/pulls/14090/comments?per_page=100",
+    "repos/jestjs/jest/issues/14090/comments?per_page=100",
+    "repos/jestjs/jest/pulls/14090/reviews?per_page=100",
+  ]);
+  const graphql = apiCalls.find((args) => args.includes("graphql"));
+  assert.ok(graphql.includes("owner=jestjs"));
+  assert.ok(graphql.includes("name=jest"));
+  assert.equal(harness.sentUserMessages.length, 1);
+  assert.match(harness.sentUserMessages[0].message, /jestjs\/jest/);
 });

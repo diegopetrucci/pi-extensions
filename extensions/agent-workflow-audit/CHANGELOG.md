@@ -2,6 +2,11 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.23] - 2026-12-31
+
+- A reply still marked as pending or deferred is now an error instead of a finished answer.
+- Reported token and cost totals are added up from their parts when the provider gives no total.
+
 ## [0.1.22] - 2026-12-27
 
 - **Security:** its `gh api` check missed write methods in grouped flags (`-iXDELETE`) and flags placed before `api`. It now allows only GET and HEAD.

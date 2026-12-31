@@ -2,6 +2,11 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.5] - 2026-12-31
+
+- Usage totals now include prompt-cache refresh requests made during a run.
+- A reply still marked as pending or deferred is now an error instead of a finished answer.
+
 ## [0.1.4] - 2026-12-27
 
 - Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).

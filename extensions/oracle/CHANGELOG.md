@@ -2,6 +2,17 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.47] - 2026-12-31
+
+- **Security:** when the session doesn't trust the project, the child `pi` process is now started with `--no-approve`, including on model fallbacks.
+- A model id in your catalog that ends like a thinking level, such as `model:high`, is now used as that model instead of being split, when you name its provider or it is on your current provider.
+- A model id containing `/`, such as `openrouter/free` or a gateway model id given without its provider, is now found. If the name starts with an available provider, that provider's models are tried first. If only other providers list the id, it must be listed by just one of them or by your current provider.
+- Only the finished reply is used as the answer, not text left over from streaming.
+- A reply still marked as pending or deferred is now an error instead of a finished answer.
+- The run time shown now covers all model attempts, not only the last one.
+- Usage totals now include prompt-cache refresh requests made during a run.
+- Reported token and cost totals are added up from their parts when the provider gives no total.
+
 ## [0.1.46] - 2026-12-27
 
 - Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).

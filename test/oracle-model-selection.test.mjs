@@ -386,3 +386,41 @@ test("model overrides prefer the longest provider prefix and allow exact gateway
   assert.equal(await findAvailableModel(ctx, "zai/glm-5"), models[2]);
   assert.equal(await findAvailableModel(ctx, "a/"), undefined);
 });
+
+for (const role of ["oracle", "contrarian"]) {
+  test(`${role} prefers the named provider's partial match over another provider's literal ID`, async () => {
+    const { findAvailableModel, resolveThinkingLevel } = await loadRoleTestUtils(role);
+    const named = { provider: "openai", id: "gpt-5.1", reasoning: true };
+    const openrouter = { provider: "openrouter", id: "openai/gpt-5", reasoning: true };
+    const vercel = { provider: "vercel-ai-gateway", id: "openai/gpt-5", reasoning: true };
+    const current = { provider: "anthropic", id: "claude-opus-5", reasoning: true };
+    for (const available of [
+      [openrouter, named],
+      [openrouter, vercel, named],
+    ]) {
+      const ctx = createModelSelectionContext({ model: current, available });
+      const matched = await findAvailableModel(ctx, "openai/gpt-5");
+      assert.equal(matched, named);
+      assert.equal(resolveThinkingLevel(matched, "high").effective, "high");
+    }
+  });
+
+  test(`${role} keeps literal gateway IDs reachable`, async () => {
+    const { findAvailableModel } = await loadRoleTestUtils(role);
+    const free = { provider: "openrouter", id: "openrouter/free" };
+    const otherFree = { provider: "openrouter", id: "meta/llama:free" };
+    const gateway = { provider: "openrouter", id: "openai/gpt-5" };
+    const second = { provider: "vercel-ai-gateway", id: "openai/gpt-5" };
+    const unrelated = { provider: "openai", id: "o3" };
+    const find = (reference, available, model) =>
+      findAvailableModel(createModelSelectionContext({ model, available }), reference);
+
+    // The provider's own literal ID beats its partial match ("meta/llama:free").
+    assert.equal(await find("openrouter/free", [otherFree, free]), free);
+    // Without a signed-in "openai" provider, or without a match on it.
+    assert.equal(await find("openai/gpt-5", [gateway]), gateway);
+    assert.equal(await find("openai/gpt-5", [unrelated, gateway]), gateway);
+    assert.equal(await find("openai/gpt-5", [gateway, second], second), second);
+    assert.equal(await find("openai/gpt-5", [unrelated, gateway, second]), undefined);
+  });
+}
