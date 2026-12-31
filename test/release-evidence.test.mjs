@@ -38,5 +38,6 @@ test("parseEvidence validates the payload and package entries from a single mark
   assert.throws(() => parse("[invalid]"), /malformed managed package evidence/);
   assert.throws(() => parse("[]"), /empty managed package evidence/);
   assert.throws(() => parse('[["example","invalid"]]'), /evidence entry 1 is invalid/);
+  assert.throws(() => parse('[["example","1.2.3","extra"]]'), /evidence entry 1 is invalid/);
   assert.throws(() => parse('[["example","1.2.3"],["example","2.0.0"]]'), /repeats example/);
 });

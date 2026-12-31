@@ -830,7 +830,7 @@ test("content mismatches and legacy GitHub Actions npm credentials abort safely"
   );
 });
 
-test("missing or malformed managed evidence fails before registry or publishing commands", async (t) => {
+test("missing or changed checkout release documents fail before npm runs", async (t) => {
   const { root, snapshot } = await fixture(t);
   const calls = [];
   await rm(path.join(root, "docs/github-release-v1.2.3.md"));
