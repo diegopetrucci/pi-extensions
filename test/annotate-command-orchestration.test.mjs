@@ -3263,16 +3263,21 @@ test(
         window.emit("message", { type: "request-review-data", requestId: "remove-commit" });
         await flushAsyncWork();
         state.loadFileResults.set("branch::retry-file", replacementFileContents.promise);
-        window.emit("message", {
-          type: "request-file",
-          requestId: "replacement-file-retry",
-          fileId: refreshedFile.id,
-          scope: "branch",
-        });
+        const requestFile = (requestId) =>
+          window.emit("message", {
+            type: "request-file",
+            requestId,
+            fileId: refreshedFile.id,
+            scope: "branch",
+          });
+        requestFile("replacement-file-retry");
 
         oldFileContents.reject(new Error("old file rejection"));
         retainedCommitFailure.reject(new Error("retained commit rejection"));
         await flushAsyncWork();
+        requestFile("shared-replacement");
+        await flushAsyncWork();
+        assert.deepEqual(state.loadFileMergeBases, ["old-base", "refreshed-base"]);
         replacementFileContents.resolve(successfulFileContents);
         await flushAsyncWork();
 
@@ -3290,6 +3295,14 @@ test(
         replacementCommitFiles.resolve([commitFile]);
         await flushAsyncWork();
 
+        // A failure of the current read, in contrast, must allow an immediate retry.
+        state.loadFileResults.set("branch::retry-file", new Error("current read failed"));
+        requestFile("current-failure");
+        await flushAsyncWork();
+        state.loadFileResults.set("branch::retry-file", successfulFileContents);
+        requestFile("current-retry");
+        await flushAsyncWork();
+
         const messages = window.sendCalls.map(parseReviewWindowMessage);
         assert.equal(
           messages.some((message) => message.requestId === "old-file-retry"),
@@ -3299,15 +3312,20 @@ test(
           messages.some((message) => message.requestId === "removed-commit-old"),
           false,
         );
+        const fileResponse = { fileId: refreshedFile.id, scope: "branch", commitSha: null };
+        for (const requestId of ["replacement-file-retry", "shared-replacement", "current-retry"]) {
+          assert.deepEqual(
+            messages.filter((message) => message.requestId === requestId),
+            [{ type: "file-data", requestId, ...fileResponse, ...successfulFileContents }],
+          );
+        }
         assert.deepEqual(
-          messages.find((message) => message.requestId === "replacement-file-retry"),
+          messages.find((message) => message.requestId === "current-failure"),
           {
-            type: "file-data",
-            requestId: "replacement-file-retry",
-            fileId: refreshedFile.id,
-            scope: "branch",
-            commitSha: null,
-            ...successfulFileContents,
+            type: "file-error",
+            requestId: "current-failure",
+            ...fileResponse,
+            message: "current read failed",
           },
         );
         assert.deepEqual(
