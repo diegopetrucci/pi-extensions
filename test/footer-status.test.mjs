@@ -891,6 +891,15 @@ test("footer caches clear cached status and skip timed git and gh when project g
             exitCode: 0,
           },
         },
+        {
+          command: "git",
+          result: {
+            stdout: createStatusOutput({ branch: "feature/next", behind: 3 }),
+            stderr: "",
+            exitCode: 0,
+          },
+        },
+        { command: "gh", result: { stdout: '{"number":20}', stderr: "", exitCode: 0 } },
       ]);
 
       const cache = new testing.GitFooterCache({
@@ -917,18 +926,29 @@ test("footer caches clear cached status and skip timed git and gh when project g
       assert.equal(changes, 1);
       assert.equal(calls.length, 2);
 
+      fakeClock.handles[0].callback();
+      await settleExtensionWork();
+      assert.deepEqual(
+        calls.map(({ command }) => command),
+        ["git", "gh", "git", "gh"],
+      );
+      assert.equal(cache.getStatusSnapshot().branch, "feature/next");
+      assert.equal(cache.getStatusSnapshot().behind, 3);
+      assert.deepEqual(cache.getPullRequestSnapshot(), { number: 20 });
+      assert.equal(changes, 2);
+
       canRun = false;
       await cache.refresh();
 
       assert.equal(cache.getStatusSnapshot(), undefined);
       assert.equal(cache.getPullRequestSnapshot(), undefined);
-      assert.equal(calls.length, 2);
-      assert.equal(changes, 2);
+      assert.equal(calls.length, 4);
+      assert.equal(changes, 3);
 
       fakeClock.handles[0].callback();
-      await cache.refresh();
-      assert.equal(calls.length, 2);
-      assert.equal(changes, 2);
+      await settleExtensionWork();
+      assert.equal(calls.length, 4);
+      assert.equal(changes, 3);
 
       cache.dispose();
     });
