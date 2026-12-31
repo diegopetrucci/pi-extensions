@@ -1487,7 +1487,7 @@ test(
         },
         {
           command: "gh",
-          args: [...gitFooterTesting.GH_PR_VIEW_ARGS],
+          args: ["pr", "view", "--json", "number"],
           cwd: "/tmp/git-footer-trust",
         },
       ],
