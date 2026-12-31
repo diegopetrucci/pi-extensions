@@ -122,7 +122,7 @@ test("annotation HTML injects the active theme without importing global runtime 
   const html = buildAnnotateLastMessageHtml(data, {
     appearance: "light",
     colors: {
-      text: { kind: "rgb", r: 31, g: 35, b: 40 },
+      text: { kind: "rgb", r: 34, g: 51, b: 68 },
       mdHeading: { kind: "rgb", r: 18, g: 171, b: 52 },
     },
     fg() {
@@ -136,7 +136,10 @@ test("annotation HTML injects the active theme without importing global runtime 
   assert.ok(match, "theme variables should be embedded in a dedicated style block");
   assert.match(match[1], /--color-scheme: light;/);
   assert.match(match[1], /--mdHeading: #12ab34;/);
-  assert.match(match[1], /--text: #1f2328;/);
+  assert.match(match[1], /--text: #223344;/);
+
+  const fallback = buildAnnotateLastMessageHtml(data, { appearance: "light", colors: {} });
+  assert.match(fallback, /--text: #1f2328;/);
 });
 
 test("annotation HTML keeps the original page title", () => {
