@@ -2,6 +2,11 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.6] - 2026-12-31
+
+- Usage totals now include prompt-cache refresh requests made during a run.
+- A reply still marked as pending or deferred is now an error instead of a finished answer.
+
 ## [0.1.5] - 2026-12-27
 
 - **Security:** a crafted `gh` command could get a second command past the read-only bash guard, which then ran. The guard now passes on exactly the command it checked. Please update.

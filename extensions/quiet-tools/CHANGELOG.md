@@ -2,6 +2,11 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.21] - 2026-12-31
+
+- Collapsed tool rows also show the path for calls that name it `filePath`. When a call has both `path` and `file_path`, `path` is shown.
+- Collapsed `read` rows no longer show a line range when `offset` or `limit` isn't a positive whole number.
+
 ## [0.1.20] - 2026-12-27
 
 - Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).
