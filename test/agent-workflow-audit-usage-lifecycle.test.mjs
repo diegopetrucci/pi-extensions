@@ -300,51 +300,47 @@ test("lifecycle: late events after the timeout outcome are recorded but do not c
   assert.equal(calls[0].usage.input, 10);
 });
 
-test("lifecycle: usage is flushed once before slow session disposal completes", async () => {
+test("lifecycle: usage is flushed once before slow session disposal completes", async (t) => {
   const utils = await loadUtils();
   const calls = [];
-  let markAppended;
-  const appended = new Promise((resolve) => (markAppended = resolve));
-  const pi = {
-    getThinkingLevel: () => "off",
-    appendUsage: (r) => {
-      calls.push(r);
-      markAppended();
-    },
-  };
+  const pi = { getThinkingLevel: () => "off", appendUsage: (record) => calls.push(record) };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
   const session = fakeSession({
     onPrompt: async (s) => {
       s.emit({ type: "message_end", message: assistant("report") });
       s.state.messages = [assistant("report")];
     },
   });
-  session.extensionRunner = { hasHandlers: () => true, emit: () => new Promise(() => {}) };
-  const { runtimeOverrides } = utils;
-  const saved = { ...runtimeOverrides };
-  runtimeOverrides.createAgentSession = async () => ({ session });
+  session.extensionRunner = {
+    hasHandlers: (name) => name === "session_shutdown",
+    async emit() {
+      entered.resolve(calls.length);
+      await release.promise;
+    },
+  };
+  t.mock.method(utils.runtimeOverrides, "createAgentSession", async () => ({ session }));
+  const pending = utils.runAudit(pi, createCtx(), { planOnly: true });
+  let timer;
   try {
-    const pending = utils.runAudit(pi, createCtx(), { planOnly: true });
-    let finished = false;
-    pending.then(() => (finished = true));
-    let timer;
     const timeout = new Promise((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error("appendUsage was not called within 5s before disposal")),
-        5000,
-      );
+      timer = setTimeout(() => reject(new Error("child shutdown did not start")), 5000);
     });
-    try {
-      await Promise.race([appended, timeout]);
-    } finally {
-      clearTimeout(timer);
-    }
-    await new Promise((r) => setImmediate(r));
-    assert.equal(finished, false);
-    assert.equal(calls.length, 1);
+    assert.equal(await Promise.race([entered.promise, timeout]), 1);
+    const finished = await Promise.race([
+      pending.then(() => true),
+      new Promise((resolve) => setImmediate(() => resolve(false))),
+    ]);
+    assert.equal(finished, false, "audit must wait for child shutdown");
+    assert.equal(session.disposed, 0);
     assert.equal(calls[0].usage.input, 10);
   } finally {
-    Object.assign(runtimeOverrides, saved);
+    clearTimeout(timer);
+    release.resolve();
+    await pending;
   }
+  assert.equal(calls.length, 1);
+  assert.equal(session.disposed, 1);
 });
 
 test("lifecycle: child settings use streaming cache warming", async () => {
