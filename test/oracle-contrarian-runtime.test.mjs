@@ -725,193 +725,104 @@ for (const role of ["oracle", "contrarian"]) {
   });
 }
 
-test("oracle cancellation only escalates to SIGKILL when the child stays alive past the grace period", async (t) => {
-  const { runOracle } = await loadRoleTestUtils("oracle");
-  const selection = {
-    modelRef: "anthropic/claude-sonnet-5",
-    provider: "anthropic",
-    modelId: "claude-sonnet-5",
-    thinkingLevel: "xhigh",
-    autoSelected: true,
-    selectionReason: "test",
-  };
+for (const role of ["oracle", "contrarian"]) {
+  test(`${role} cancellation only escalates to SIGKILL when the child stays alive past the grace period`, async (t) => {
+    const utils = await loadRoleTestUtils(role);
+    const run = role === "oracle" ? utils.runOracle : utils.runContrarian;
+    const selection = {
+      modelRef: "anthropic/claude-sonnet-5",
+      provider: "anthropic",
+      modelId: "claude-sonnet-5",
+      thinkingLevel: role === "oracle" ? "xhigh" : "high",
+      autoSelected: true,
+      selectionReason: "test",
+    };
 
-  await withFakeTimers(t, async (timers) => {
-    const gracefulController = new AbortController();
-    const graceful = createSpawnQueue([
-      {
-        start() {
-          gracefulController.abort();
+    await withFakeTimers(t, async (timers) => {
+      const gracefulController = new AbortController();
+      const graceful = createSpawnQueue([
+        {
+          start() {
+            gracefulController.abort();
+          },
+          onKill(signal, proc) {
+            if (signal === "SIGTERM")
+              process.nextTick(() => endProcess(proc, { code: null, signalCode: "SIGTERM" }));
+          },
         },
-        onKill(signal, proc) {
-          if (signal === "SIGTERM")
-            process.nextTick(() => endProcess(proc, { code: null, signalCode: "SIGTERM" }));
-        },
-      },
-    ]);
-    const gracefulResult = await runOracle(
-      selection,
-      { task: "cancel" },
-      gracefulController.signal,
-      undefined,
-      "/repo",
-      graceful.spawnImpl,
-    );
-    assert.equal(gracefulResult.ok, false);
-    assert.match(gracefulResult.error, /was aborted/);
-    assert.deepEqual(graceful.calls[0].killSignals, ["SIGTERM"]);
-    assert.equal(timers[0].cleared, true);
+      ]);
+      const gracefulResult = await run(
+        selection,
+        { task: "cancel" },
+        gracefulController.signal,
+        undefined,
+        "/repo",
+        graceful.spawnImpl,
+      );
+      assert.equal(gracefulResult.ok, false);
+      assert.match(gracefulResult.error, /was aborted/);
+      assert.deepEqual(graceful.calls[0].killSignals, ["SIGTERM"]);
+      assert.equal(timers[0].ms, 5000);
+      assert.equal(timers[0].cleared, true);
 
-    const exitBeforeClose = createSpawnQueue([
-      {
-        start() {},
-        onKill(signal, proc) {
-          if (signal === "SIGTERM") {
-            proc.exitCode = 143;
-            proc.signalCode = "SIGTERM";
-            process.nextTick(() => proc.emit("exit", 143, "SIGTERM"));
-            process.nextTick(() => process.nextTick(() => proc.emit("close", 143, "SIGTERM")));
-          }
+      const exitBeforeClose = createSpawnQueue([
+        {
+          start() {},
+          onKill(signal, proc) {
+            if (signal === "SIGTERM") {
+              proc.exitCode = 143;
+              proc.signalCode = "SIGTERM";
+              process.nextTick(() => proc.emit("exit", 143, "SIGTERM"));
+              process.nextTick(() => process.nextTick(() => proc.emit("close", 143, "SIGTERM")));
+            }
+          },
         },
-      },
-    ]);
-    const exitBeforeCloseController = new AbortController();
-    exitBeforeCloseController.abort();
-    const exitBeforeClosePromise = runOracle(
-      selection,
-      { task: "cancel" },
-      exitBeforeCloseController.signal,
-      undefined,
-      "/repo",
-      exitBeforeClose.spawnImpl,
-    );
-    await Promise.resolve();
-    const exitBeforeCloseResult = await exitBeforeClosePromise;
-    assert.equal(exitBeforeCloseResult.ok, false);
-    assert.deepEqual(exitBeforeClose.calls[0].killSignals, ["SIGTERM"]);
-    assert.equal(timers.length, 1);
+      ]);
+      const exitBeforeCloseController = new AbortController();
+      exitBeforeCloseController.abort();
+      const exitBeforeClosePromise = run(
+        selection,
+        { task: "cancel" },
+        exitBeforeCloseController.signal,
+        undefined,
+        "/repo",
+        exitBeforeClose.spawnImpl,
+      );
+      await Promise.resolve();
+      const exitBeforeCloseResult = await exitBeforeClosePromise;
+      assert.equal(exitBeforeCloseResult.ok, false);
+      assert.deepEqual(exitBeforeClose.calls[0].killSignals, ["SIGTERM"]);
+      assert.equal(timers.length, 1);
 
-    const forced = createSpawnQueue([
-      {
-        start() {},
-        onKill(signal, proc) {
-          if (signal === "SIGKILL")
-            process.nextTick(() => endProcess(proc, { code: 137, signalCode: "SIGKILL" }));
+      const forced = createSpawnQueue([
+        {
+          start() {},
+          onKill(signal, proc) {
+            if (signal === "SIGKILL")
+              process.nextTick(() => endProcess(proc, { code: 137, signalCode: "SIGKILL" }));
+          },
         },
-      },
-    ]);
-    const forcedController = new AbortController();
-    forcedController.abort();
-    const forcedPromise = runOracle(
-      selection,
-      { task: "cancel" },
-      forcedController.signal,
-      undefined,
-      "/repo",
-      forced.spawnImpl,
-    );
-    await Promise.resolve();
-    timers[1].fn();
-    const forcedResult = await forcedPromise;
-    assert.equal(forcedResult.ok, false);
-    assert.deepEqual(forced.calls[0].killSignals, ["SIGTERM", "SIGKILL"]);
-    assert.equal(timers[1].cleared, true);
+      ]);
+      const forcedController = new AbortController();
+      forcedController.abort();
+      const forcedPromise = run(
+        selection,
+        { task: "cancel" },
+        forcedController.signal,
+        undefined,
+        "/repo",
+        forced.spawnImpl,
+      );
+      await Promise.resolve();
+      assert.equal(timers[1].ms, 5000);
+      timers[1].fn();
+      const forcedResult = await forcedPromise;
+      assert.equal(forcedResult.ok, false);
+      assert.deepEqual(forced.calls[0].killSignals, ["SIGTERM", "SIGKILL"]);
+      assert.equal(timers[1].cleared, true);
+    });
   });
-});
-
-test("contrarian cancellation only escalates to SIGKILL when the child stays alive past the grace period", async (t) => {
-  const { runContrarian } = await loadRoleTestUtils("contrarian");
-  const selection = {
-    modelRef: "anthropic/claude-sonnet-5",
-    provider: "anthropic",
-    modelId: "claude-sonnet-5",
-    thinkingLevel: "high",
-    autoSelected: true,
-    selectionReason: "test",
-  };
-
-  await withFakeTimers(t, async (timers) => {
-    const gracefulController = new AbortController();
-    const graceful = createSpawnQueue([
-      {
-        start() {
-          gracefulController.abort();
-        },
-        onKill(signal, proc) {
-          if (signal === "SIGTERM")
-            process.nextTick(() => endProcess(proc, { code: null, signalCode: "SIGTERM" }));
-        },
-      },
-    ]);
-    const gracefulResult = await runContrarian(
-      selection,
-      { task: "cancel" },
-      gracefulController.signal,
-      undefined,
-      "/repo",
-      graceful.spawnImpl,
-    );
-    assert.equal(gracefulResult.ok, false);
-    assert.match(gracefulResult.error, /was aborted/);
-    assert.deepEqual(graceful.calls[0].killSignals, ["SIGTERM"]);
-    assert.equal(timers[0].cleared, true);
-
-    const exitBeforeClose = createSpawnQueue([
-      {
-        start() {},
-        onKill(signal, proc) {
-          if (signal === "SIGTERM") {
-            proc.exitCode = 143;
-            proc.signalCode = "SIGTERM";
-            process.nextTick(() => proc.emit("exit", 143, "SIGTERM"));
-            process.nextTick(() => process.nextTick(() => proc.emit("close", 143, "SIGTERM")));
-          }
-        },
-      },
-    ]);
-    const exitBeforeCloseController = new AbortController();
-    exitBeforeCloseController.abort();
-    const exitBeforeClosePromise = runContrarian(
-      selection,
-      { task: "cancel" },
-      exitBeforeCloseController.signal,
-      undefined,
-      "/repo",
-      exitBeforeClose.spawnImpl,
-    );
-    await Promise.resolve();
-    const exitBeforeCloseResult = await exitBeforeClosePromise;
-    assert.equal(exitBeforeCloseResult.ok, false);
-    assert.deepEqual(exitBeforeClose.calls[0].killSignals, ["SIGTERM"]);
-    assert.equal(timers.length, 1);
-
-    const forced = createSpawnQueue([
-      {
-        start() {},
-        onKill(signal, proc) {
-          if (signal === "SIGKILL")
-            process.nextTick(() => endProcess(proc, { code: 137, signalCode: "SIGKILL" }));
-        },
-      },
-    ]);
-    const forcedController = new AbortController();
-    forcedController.abort();
-    const forcedPromise = runContrarian(
-      selection,
-      { task: "cancel" },
-      forcedController.signal,
-      undefined,
-      "/repo",
-      forced.spawnImpl,
-    );
-    await Promise.resolve();
-    timers[1].fn();
-    const forcedResult = await forcedPromise;
-    assert.equal(forcedResult.ok, false);
-    assert.deepEqual(forced.calls[0].killSignals, ["SIGTERM", "SIGKILL"]);
-    assert.equal(timers[1].cleared, true);
-  });
-});
+}
 
 test("oracle and contrarian decode stdout correctly when multibyte UTF-8 is split across chunks", async () => {
   const expected = "caf\u00e9 \u6771\u4eac \ud83d\udd2e";
