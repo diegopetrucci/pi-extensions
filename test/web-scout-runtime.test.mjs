@@ -83,16 +83,18 @@ test("web_search calls Exa statelessly without a key and parses SSE", async () =
   });
 });
 
-test("EXA_API_KEY is sent as query param and redacted from errors", async () => {
+test("EXA_API_KEY is sent as query param and redacted from results and errors", async () => {
   const { createWebScoutCustomTools } = (await loadRuntime()).__test__;
   const secret = "sk-secret/key+1";
-  const okFetch = mockFetch(() => okResponse("ok"));
+  const encoded = encodeURIComponent(secret);
+  const okFetch = mockFetch(() => okResponse(`before ${secret} between ${encoded} after`));
   const [search] = createWebScoutCustomTools({
     fetchImpl: okFetch,
     env: { EXA_API_KEY: secret },
   });
   const result = await search.execute("id", { query: "q" });
-  assert.ok(!JSON.stringify(result).includes(secret));
+  assert.match(result.content[0].text, /before \[redacted\] between \[redacted\] after/);
+  for (const key of [secret, encoded]) assert.ok(!JSON.stringify(result).includes(key));
   assert.equal(
     okFetch.calls[0].url,
     `https://mcp.exa.ai/mcp?exaApiKey=${encodeURIComponent(secret)}`,
