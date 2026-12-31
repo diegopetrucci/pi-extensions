@@ -112,11 +112,17 @@ function inlineLinks(text: string, mode: "unwrap" | "label"): string {
   }
 
   const opening = /!?\[([^[\]\n]*)\]\( *(?:\n *)?/g;
+  const angleDestination = /<(?:\\[^\n]|[^<>\\\n])*>/y;
   const ending =
     /(?:(?: +| *\n *)(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\((?:\\[^\n]|[^()\\\n])*\)))? *(?:\n *)?\)/y;
 
   function linkEnd(start: number): number | undefined {
     if (mode === "unwrap" && (text[start] === ")" || text[start] === "\n")) return;
+    angleDestination.lastIndex = start;
+    if (angleDestination.test(text)) {
+      ending.lastIndex = angleDestination.lastIndex;
+      if (ending.test(text)) return ending.lastIndex;
+    }
     for (let i = start; i < text.length; i++) {
       const close = pairs.get(i);
       if (close !== undefined) i = close;
