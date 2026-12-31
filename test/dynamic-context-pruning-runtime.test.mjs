@@ -352,6 +352,16 @@ test("exceptions after a durable append reconcile without duplicating decisions,
   }
 });
 
+test("the prune picker saves the second of two identical eligible rows", async (t) => {
+  const branch = entries([user(), ...tool("dup1"), ...tool("dup2"), ...age()]);
+  const s = await session(t, branch);
+  await s.pick(1);
+  const saved = branch.filter((entry) => entry.customType === "dynamic-context-pruning:decision");
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].data.source, "manual");
+  assert.equal(saved[0].data.correlation.toolCallId, "dup2");
+});
+
 test("both picker modes explain tool, path and recency protections and disallow new saves", async (t) => {
   const branch = entries([
     user(),

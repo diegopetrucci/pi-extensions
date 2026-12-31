@@ -758,15 +758,6 @@ test("buildPrunableItemPickerOptions disambiguates duplicate items so each row m
     labels.length,
     "picker option labels must be unique even when base labels collide",
   );
-
-  // Selecting the SECOND duplicate's label must resolve to the SECOND item's own toolCallId, not the first.
-  const secondChoice = labels[1];
-  const resolved = pickerOptions.find((option) => option.label === secondChoice)?.item;
-  assert.equal(resolved?.toolCallId, "dup-2");
-
-  const firstChoice = labels[0];
-  const resolvedFirst = pickerOptions.find((option) => option.label === firstChoice)?.item;
-  assert.equal(resolvedFirst?.toolCallId, "dup-1");
 });
 
 test("buildPrunableItemPickerOptions is a no-op passthrough (single label) for a single item", () => {
