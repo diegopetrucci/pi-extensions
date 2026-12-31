@@ -122,33 +122,35 @@ test("minimal-footer openai usage auto-labels windows from their reported durati
   );
 });
 
-test("minimal-footer openai usage skips fetch when no token is available", async () => {
-  let fetchCalls = 0;
+async function assertRejectedIdentity(token, label, usageOptions) {
+  const calls = [];
   const authStorage = {
     async getApiKey(providerId, options) {
-      assert.equal(providerId, "openai-codex");
-      assert.deepEqual(options, { includeFallback: false });
-      return undefined;
+      calls.push(["getApiKey", providerId, options]);
+      return token;
     },
     reload() {
-      throw new Error("reload should not be called without a token");
+      calls.push(["reload"]);
     },
-    get() {
-      throw new Error("get should not be called without a token");
+    get(providerId) {
+      calls.push(["get", providerId]);
+      return { type: "oauth", accountId: "stored-account" };
     },
   };
-
   await withPatchedFetch(
     async () => {
-      fetchCalls += 1;
-      throw new Error("fetch should not be called without a token");
+      calls.push(["fetch"]);
+      throw new Error(`${label} must not reach fetch`);
     },
     async () => {
-      const snapshot = await fetchOpenAICodexUsage(authStorage);
-      assert.equal(snapshot, undefined);
-      assert.equal(fetchCalls, 0);
+      assert.equal(await fetchOpenAICodexUsage(authStorage, usageOptions), undefined, label);
     },
   );
+  assert.deepEqual(calls, [["getApiKey", "openai-codex", { includeFallback: false }]], label);
+}
+
+test("minimal-footer openai usage skips fetch when no token is available", async () => {
+  await assertRejectedIdentity(undefined, "missing token");
 });
 
 test("minimal-footer openai usage adds OAuth account header and normalizes usage data", async () => {
@@ -271,30 +273,7 @@ test("minimal-footer openai usage binds modelRegistry auth to the token claim, n
 });
 
 test("minimal-footer openai usage fails closed for a non-oauth token without a Codex account claim", async () => {
-  const authStorage = {
-    async getApiKey() {
-      return "api-key-token";
-    },
-    reload() {
-      throw new Error("stored account must not be consulted");
-    },
-    get() {
-      throw new Error("stored account must not be consulted");
-    },
-  };
-  let fetchCalls = 0;
-
-  await withPatchedFetch(
-    async () => {
-      fetchCalls += 1;
-      throw new Error("fetch must not be called without a token claim");
-    },
-    async () => {
-      const snapshot = await fetchOpenAICodexUsage(authStorage);
-      assert.equal(snapshot, undefined);
-    },
-  );
-  assert.equal(fetchCalls, 0);
+  await assertRejectedIdentity("api-key-token", "non-OAuth token");
 });
 
 test("minimal-footer binds usage to UTF-8 accounts in base64url token payloads", async (t) => {
@@ -332,25 +311,8 @@ test("minimal-footer openai usage rejects malformed, missing, and mismatched tok
   ];
 
   for (const [label, token] of cases) {
-    let fetchCalls = 0;
-    const authStorage = {
-      async getApiKey() {
-        return token;
-      },
-    };
-
-    await withPatchedFetch(
-      async () => {
-        fetchCalls += 1;
-        throw new Error(`${label} must not reach fetch`);
-      },
-      async () => {
-        const options =
-          label === "mismatched lifecycle account" ? { accountId: "acct-a" } : undefined;
-        assert.equal(await fetchOpenAICodexUsage(authStorage, options), undefined);
-      },
-    );
-    assert.equal(fetchCalls, 0, label);
+    const options = label === "mismatched lifecycle account" ? { accountId: "acct-a" } : undefined;
+    await assertRejectedIdentity(token, label, options);
   }
 });
 
