@@ -393,6 +393,32 @@ test("buildTokensReportHtml escapes dynamic content while preserving required re
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
 });
 
+function reportSection(html, title) {
+  const section = html.split("<h2>" + title + "</h2>")[1]?.split("</section>")[0];
+  assert.ok(section, "missing report section " + title);
+  return section;
+}
+
+function metricCard(section, label) {
+  const card = section.split('<p class="card-label">' + label + "</p>")[1]?.split("</article>")[0];
+  assert.ok(card, "missing card " + label);
+  return {
+    value: card.match(/<p class="card-value">([^<]*)<\/p>/)?.[1],
+    detail: card.match(/<p class="card-detail">([^<]*)<\/p>/)?.[1],
+  };
+}
+
+function tableRows(section) {
+  const table = section.match(/<table>(.*?)<\/table>/s)?.[1];
+  assert.ok(table, "expected a report table");
+  const headings = Array.from(table.matchAll(/<th>([^<]*)<\/th>/g), (match) => match[1]);
+  return Array.from(table.matchAll(/<tr>(<td>.*?)<\/tr>/gs), ([, row]) =>
+    Object.fromEntries(
+      Array.from(row.matchAll(/<td>([^<]*)<\/td>/g), (match, i) => [headings[i], match[1]]),
+    ),
+  );
+}
+
 test("buildTokensReportHtml renders MCP est. tokens card and Est. tokens columns in Tools/MCP section", () => {
   const entries = [
     userEntry("u1", null, "2026-06-17T10:00:00Z", "user message"),
@@ -405,6 +431,7 @@ test("buildTokensReportHtml renders MCP est. tokens card and Est. tokens columns
           name: "mcp",
           arguments: { server: "search", query: "example" },
         },
+        { type: "toolCall", id: "call-bash", name: "bash", arguments: { command: "ls" } },
       ],
       usage: usage({ input: 80, output: 10, cost: 0.18 }),
     }),
@@ -417,17 +444,16 @@ test("buildTokensReportHtml renders MCP est. tokens card and Est. tokens columns
   const analysis = analyzeSessionEntries(entries, { toolCatalog });
   const html = buildTokensReportHtml(analysis, { generatedAt: "2026-06-17T10:01:00Z" });
 
-  // MCP est. tokens metric card should appear
-  assert.match(html, /MCP est\. tokens/);
-  // Detail line with all-tools estimate
-  assert.match(html, /all-tools est\./);
-
-  // Est. tokens column header should appear in both tables (Tools and Tool sources)
-  const estTokensMatches = [...html.matchAll(/Est\. tokens/g)];
-  assert.ok(
-    estTokensMatches.length >= 2,
-    `Expected at least 2 "Est. tokens" column headers, found ${estTokensMatches.length}`,
-  );
+  const section = reportSection(html, "Tools/MCP");
+  // MCP arguments and result account for 10 + 4 tokens. Bash adds 4 more.
+  assert.deepEqual(metricCard(section, "MCP est. tokens"), {
+    value: "14",
+    detail: "18 all-tools est.",
+  });
+  const sources = tableRows(section.split("<h3>Tool sources</h3>")[1]);
+  const tools = tableRows(section.split("<h3>Tools</h3>")[1]);
+  assert.equal(sources.find((row) => row.Source === "MCP proxy")?.["Est. tokens"], "14");
+  assert.equal(tools.find((row) => row.Tool === "mcp")?.["Est. tokens"], "14");
 
   // The tool estimates caveat should appear
   assert.match(html, /~4 chars\/token/);
