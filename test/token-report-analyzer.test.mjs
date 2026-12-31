@@ -287,23 +287,30 @@ test("cacheMisses: branch_summary entry also clears prev baseline", () => {
   );
 });
 
-test("cacheMisses: correctly ignores a miss when missedTokens does not exceed noise floor of 1024", () => {
-  // prev.promptTokens = 5000 (input=3000, cacheRead=2000)
-  // curr: input=3000, cacheRead=4500, promptTokens=7500
-  //   missedTokens = min(5000, 7500) - 4500 = 5000 - 4500 = 500 ≤ 1024 → ignored
-  const entries = [
-    assistantEntry("a1", null, "2026-07-01T15:00:00.000Z", {
-      usage: usageRaw({ input: 3000, cacheRead: 2000 }),
-    }),
-    assistantEntry("a2", "a1", "2026-07-01T15:01:00.000Z", {
-      usage: usageRaw({ input: 3000, cacheRead: 4500 }),
-    }),
-  ];
+test("cacheMisses: only misses strictly above 1024 tokens count", () => {
+  function analyze(cacheRead) {
+    return analyzeSessionEntries([
+      assistantEntry("a1", null, "2026-07-01T15:00:00.000Z", {
+        usage: usageRaw({ input: 3000, cacheRead: 2000 }),
+      }),
+      assistantEntry("a2", "a1", "2026-07-01T15:01:00.000Z", {
+        usage: usageRaw({ input: 7500 - cacheRead, cacheRead }),
+      }),
+    ]).cacheMisses;
+  }
 
-  const analysis = analyzeSessionEntries(entries);
+  const atFloor = analyze(3976);
+  assert.equal(atFloor.missCount, 0);
+  assert.equal(atFloor.missedTokens, 0);
+  assert.deepEqual(atFloor.worst, []);
 
-  assert.equal(analysis.cacheMisses.missCount, 0, "missedTokens=500 is at or below noise floor");
-  assert.equal(analysis.cacheMisses.missedTokens, 0);
+  const aboveFloor = analyze(3975);
+  assert.equal(aboveFloor.missCount, 1);
+  assert.equal(aboveFloor.missedTokens, 1025);
+  assert.deepEqual(
+    aboveFloor.worst.map((event) => event.missedTokens),
+    [1025],
+  );
 });
 
 test("cacheMisses: first-turn has no prev so it produces no miss", () => {
