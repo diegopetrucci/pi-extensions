@@ -20,14 +20,17 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { copyFile, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import os from "node:os";
 import path from "node:path";
 import { realpathSync } from "node:fs";
 import test from "node:test";
 
-import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
+import {
+  copyExtensionSiblingRuntimeFiles,
+  extensionRuntimeLoader,
+} from "./support/transpile-extension.mjs";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -553,9 +556,10 @@ test("absent-factories fallback: session builds cleanly when namespace lacks MCP
     JSON.stringify({ type: "module", exports: "./index.js" }),
   );
   await writeFile(path.join(sdk, "index.js"), 'export const VERSION = "1.0.4";');
-  for (const file of ["subagent-mcp.ts", "mcp-names.ts", "version.ts"]) {
-    await copyFile(path.join(repoRoot, "extensions", "code-reviewer", file), path.join(root, file));
-  }
+  await copyExtensionSiblingRuntimeFiles(
+    path.join(repoRoot, "extensions", "code-reviewer", "index.ts"),
+    root,
+  );
   const helper = await import(pathToFileURL(path.join(root, "subagent-mcp.ts")).href);
   const extensionFactories = helper.createMcpSubagentFactories();
   assert.deepEqual(extensionFactories, []);
