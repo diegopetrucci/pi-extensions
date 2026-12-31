@@ -482,9 +482,14 @@ test("ultrafast activation fails closed for every initial gate and preserves ord
   const deniedModels = [
     {
       name: "provider",
-      model: ultrafastModel({ provider: "openai-codex", api: "openai-codex-responses" }),
+      model: ultrafastModel({ provider: "openai-codex" }),
+      reason: /requires the direct OpenAI provider/,
     },
-    { name: "API", model: ultrafastModel({ api: "openai-completions" }) },
+    {
+      name: "API",
+      model: ultrafastModel({ api: "openai-completions" }),
+      reason: /requires API openai-responses/,
+    },
     { name: "model", model: ultrafastModel({ id: "gpt-6-astra-preview" }) },
     { name: "GPT-6.3 Astra", model: ultrafastModel({ id: "gpt-6.3-astra" }) },
     { name: "Sol pro model", model: ultrafastModel({ id: "gpt-6.1-sol-pro" }) },
@@ -518,7 +523,7 @@ test("ultrafast activation fails closed for every initial gate and preserves ord
     );
     assert.match(
       context.notifications.at(-1).message,
-      /Ultrafast|direct OpenAI|canonical endpoint/,
+      denied.reason ?? /Ultrafast|direct OpenAI|canonical endpoint/,
     );
     assert.equal(
       await beforeRequest({ payload: { model: denied.model.id, input: "blocked" } }, context.ctx),
