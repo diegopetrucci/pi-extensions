@@ -996,13 +996,22 @@ test("report scope label reflects null and unknown leaves and shows zero spend",
       usage: usage({ input: 100, output: 20, cost: 0.5 }),
     }),
   ];
+  function assertCombinedTotal(html, tokens, cost) {
+    const card = metricCard(reportSection(html, "Overview"), "Combined total");
+    assert.equal(card.value, tokens);
+    assert.equal(card.detail.split(" • ")[0], cost);
+  }
+
   const root = buildTokensReportHtml(analyzeSessionEntries(entries, { activeLeafId: null }));
+  assertCombinedTotal(root, "0", "$0.00");
   assert.match(root, /Empty branch: the session is positioned at the root/);
   assert.doesNotMatch(root, /Active branch only/);
   const unknown = buildTokensReportHtml(analyzeSessionEntries(entries, { activeLeafId: "nope" }));
+  assertCombinedTotal(unknown, "0", "$0.00");
   assert.match(unknown, /Active branch could not be determined/);
   assert.doesNotMatch(unknown, /Active branch only/);
   const ok = buildTokensReportHtml(analyzeSessionEntries(entries, { activeLeafId: "a1" }));
+  assertCombinedTotal(ok, "120", "$0.50");
   assert.match(ok, /Active branch only/);
 });
 
