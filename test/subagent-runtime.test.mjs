@@ -174,6 +174,32 @@ test("pre-cancelled roles skip loading and cancellation in reload prevents bindi
   }
 });
 
+test("Code Reviewer shuts down and disposes a failed bind without prompting", async (t) => {
+  const { run } = await createRuntimeFixture(t);
+  const events = [];
+  const bind = AgentSession.prototype.bindExtensions;
+  t.mock.method(AgentSession.prototype, "bindExtensions", async function (...args) {
+    await bind.apply(this, args);
+    const runner = this.extensionRunner;
+    t.mock.method(runner, "hasHandlers", (name) => name === "session_shutdown");
+    t.mock.method(runner, "emit", async (event) => {
+      events.push(event.type);
+    });
+    throw new Error("failed after binding");
+  });
+  const dispose = AgentSession.prototype.dispose;
+  t.mock.method(AgentSession.prototype, "dispose", function () {
+    events.push("dispose");
+    return dispose.call(this);
+  });
+  const prompt = t.mock.method(AgentSession.prototype, "prompt");
+  const result = await run("code-reviewer");
+  assert.equal(result.details.status, "error");
+  assert.match(result.content[0].text, /failed after binding/);
+  assert.equal(prompt.mock.callCount(), 0);
+  assert.deepEqual(events, ["session_shutdown", "dispose"]);
+});
+
 test("cancelled Code Reviewer does not bind a fallback after an unavailable model", async (t) => {
   const { run } = await createRuntimeFixture(t, { fallback: true });
   let controller;

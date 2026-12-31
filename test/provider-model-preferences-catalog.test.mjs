@@ -186,7 +186,7 @@ test("Pi 1.7.0 approved ladder additions keep their ordering", () => {
     "qwen-token-plan-individual-cn": ["qwen4-max", "qwen3.8-max"],
     "opencode-go": ["qwen4-max ", "qwen3.8-max "],
     "vercel-ai-gateway": ["alibaba/qwen4-max ", "alibaba/qwen3.8-max "],
-    together: ["Qwen/Qwen4-Max", "Qwen/Qwen3.7-Max"],
+    // Together does not offer this pair.
   };
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
     const preferences = providersByRole[role];
@@ -199,7 +199,9 @@ test("Pi 1.7.0 approved ladder additions keep their ordering", () => {
       above(preferences[provider], "glm-5.4 ", "glm-5.3 ", `${role}/${provider}`);
     }
     for (const [provider, [upper, lower]] of Object.entries(qwen)) {
-      if (!preferences[provider]?.includes(qwen[provider][1])) continue;
+      // Code Reviewer uses a separate Vercel ladder without these tiers.
+      if (role === "code-reviewer" && provider === "vercel-ai-gateway") continue;
+      assert.ok(preferences[provider]?.includes(lower), `${role}/${provider} is missing ${lower}`);
       above(preferences[provider], upper, lower, `${role}/${provider}`);
     }
     above(preferences.together, "zai-org/GLM-5.3 ", "zai-org/GLM-5.3-Flash", `${role}/together`);
@@ -1214,20 +1216,20 @@ test("specific frontier spellings precede ambiguous generations in every affecte
   }
 
   for (const [file, patterns] of Object.entries(frontierByRole)) {
-    const astra = patterns.indexOf("gpt-6-astra");
-    const sol = patterns.indexOf("gpt-6-sol");
-    const luna = patterns.indexOf("gpt-6-luna");
-    assert.ok(
-      astra >= 0 && astra < sol && astra < luna,
-      `${file} violated cross-provider Astra tier precedence`,
-    );
-    assert.ok(sol < luna, `${file} placed cross-provider Sol below Luna`);
-    assert.ok(
-      patterns.indexOf("grok-4.7") < patterns.indexOf("grok-4.6"),
-      `${file} placed cross-provider Grok 4.7 after Grok 4.6`,
-    );
-    assert.ok(patterns.indexOf("claude-opus-5-5") < patterns.indexOf("claude-opus-5"));
-    assert.ok(patterns.indexOf("claude-opus-5.5") < patterns.indexOf("claude-opus-5"));
+    const rank = (name) => {
+      const index = patterns.indexOf(name);
+      assert.notEqual(index, -1, `${file} is missing ${name}`);
+      return index;
+    };
+    for (const [upper, lower] of [
+      ["gpt-6-astra", "gpt-6-sol"],
+      ["gpt-6-sol", "gpt-6-luna"],
+      ["grok-4.7", "grok-4.6"],
+      ["claude-opus-5-5", "claude-opus-5"],
+      ["claude-opus-5.5", "claude-opus-5"],
+    ]) {
+      assert.ok(rank(upper) < rank(lower), `${file} must rank ${upper} above ${lower}`);
+    }
   }
 });
 
@@ -1339,17 +1341,18 @@ test("Pi 1.5.0 ranks exact GPT-6.1 Terra below every Sol and above GPT-5.6 Terra
         );
       }
     }
-    // Exact-ID patterns must not select :batch / -fast aliases.
-    for (const [provider, id] of [
-      ["openrouter", "openai/gpt-6.1-terra:batch"],
-      ["openrouter", "openai/gpt-6.1-terra-pro:batch"],
-      ["vercel-ai-gateway", "openai/gpt-6.1-terra-fast"],
-    ]) {
-      const model = getBuiltinModels(provider).find((entry) => entry.id === id);
-      assert.ok(model, `${provider}/${id} missing from catalog`);
-      for (const pattern of TERRA_61_PATTERNS[provider]) {
-        assert.equal(matchesPreferencePattern(model, pattern), false, `${pattern} matched ${id}`);
-      }
+  }
+
+  // Exact-ID patterns must not select :batch / -fast aliases.
+  for (const [provider, id] of [
+    ["openrouter", "openai/gpt-6.1-terra:batch"],
+    ["openrouter", "openai/gpt-6.1-terra-pro:batch"],
+    ["vercel-ai-gateway", "openai/gpt-6.1-terra-fast"],
+  ]) {
+    const model = getBuiltinModels(provider).find((entry) => entry.id === id);
+    assert.ok(model, `${provider}/${id} missing from catalog`);
+    for (const pattern of TERRA_61_PATTERNS[provider]) {
+      assert.equal(matchesPreferencePattern(model, pattern), false, `${pattern} matched ${id}`);
     }
   }
 });

@@ -48,6 +48,18 @@ test("extension helper commands pass an explicit timeout", async () => {
   );
 });
 
+test("timeout scanner distinguishes disabled literals from explicit limits", () => {
+  for (const timeout of ["0", "(0)", "-1", "undefined", "null", "5000", "COMMAND_TIMEOUT_MS"]) {
+    const call = `spawnSync(command, args, { timeout: ${timeout} })`;
+    const missing = findHelperCommandsMissingTimeout("fixture.ts", call);
+    assert.deepEqual(
+      missing.map((entry) => entry.call),
+      ["5000", "COMMAND_TIMEOUT_MS"].includes(timeout) ? [] : [call],
+      timeout,
+    );
+  }
+});
+
 test("timeout scanner catches helper calls that omit timeout", () => {
   const missing = findHelperCommandsMissingTimeout(
     "fixture.ts",

@@ -63,6 +63,17 @@ function propertyNameText(name) {
   return null;
 }
 
+function isDisabledTimeout(value) {
+  if (ts.isParenthesizedExpression(value)) return isDisabledTimeout(value.expression);
+  if (ts.isNumericLiteral(value)) return Number(value.text) <= 0;
+  if (ts.isPrefixUnaryExpression(value) && ts.isNumericLiteral(value.operand))
+    return value.operator === ts.SyntaxKind.MinusToken || Number(value.operand.text) === 0;
+  return (
+    value.kind === ts.SyntaxKind.NullKeyword ||
+    (ts.isIdentifier(value) && value.text === "undefined")
+  );
+}
+
 function optionsHaveTimeout(node) {
   if (!node) return false;
   if (ts.isParenthesizedExpression(node)) return optionsHaveTimeout(node.expression);
@@ -73,7 +84,10 @@ function optionsHaveTimeout(node) {
 
   return node.properties.some((property) => {
     if (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) {
-      return propertyNameText(property.name) === "timeout";
+      return (
+        propertyNameText(property.name) === "timeout" &&
+        (ts.isShorthandPropertyAssignment(property) || !isDisabledTimeout(property.initializer))
+      );
     }
     return false;
   });

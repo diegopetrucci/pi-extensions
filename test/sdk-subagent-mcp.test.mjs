@@ -21,13 +21,16 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import os from "node:os";
 import path from "node:path";
 import { realpathSync } from "node:fs";
 import test from "node:test";
 
-import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
+import {
+  copyExtensionSiblingRuntimeFiles,
+  extensionRuntimeLoader,
+} from "./support/transpile-extension.mjs";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -540,12 +543,26 @@ for (const ext of EXTENSIONS) {
 }
 
 // ============================================================================
-// E. absent-factories fallback (older-host simulation)
+// E. compatible host without factory exports
 // ============================================================================
 
 test("absent-factories fallback: session builds cleanly when namespace lacks MCP factories", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "sdk-mcp-no-factories-"));
   t.after(() => rm(root, { recursive: true, force: true }));
+  const sdk = path.join(root, "node_modules", "@earendil-works", "pi-coding-agent");
+  await mkdir(sdk, { recursive: true });
+  await writeFile(
+    path.join(sdk, "package.json"),
+    JSON.stringify({ type: "module", exports: "./index.js" }),
+  );
+  await writeFile(path.join(sdk, "index.js"), 'export const VERSION = "1.0.4";');
+  await copyExtensionSiblingRuntimeFiles(
+    path.join(repoRoot, "extensions", "code-reviewer", "index.ts"),
+    root,
+  );
+  const helper = await import(pathToFileURL(path.join(root, "subagent-mcp.ts")).href);
+  const extensionFactories = helper.createMcpSubagentFactories();
+  assert.deepEqual(extensionFactories, []);
 
   const agentDir = path.join(root, "agent");
   await mkdir(agentDir, { recursive: true });
@@ -561,7 +578,7 @@ test("absent-factories fallback: session builds cleanly when namespace lacks MCP
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
-    extensionFactories: [], // no MCP factories — older host simulation
+    extensionFactories,
     systemPromptOverride: () => "Test subagent.",
     skillsOverride: () => ({ skills: [], diagnostics: [] }),
     agentsFilesOverride: () => ({ agentsFiles: [] }),
@@ -594,12 +611,10 @@ test("absent-factories fallback: session builds cleanly when namespace lacks MCP
     "no tool_search without tool-search extension",
   );
 
-  // Verify createMcpSubagentFactories is a correct Array-returning function on Pi 1.0.4.
   const mod = await codeReviewer.load();
-  const factories = mod.__test__.createMcpSubagentFactories();
-  assert.ok(Array.isArray(factories), "createMcpSubagentFactories must return an array");
-  // On Pi 1.0.4 both createMcpExtension and createToolSearchExtension are present.
-  assert.equal(factories.length, 2, "Pi 1.0.4 must provide 2 MCP factories");
+  const installed = mod.__test__.createMcpSubagentFactories();
+  assert.ok(Array.isArray(installed));
+  assert.equal(installed.length, 2, "installed SDK must provide both MCP factories");
 });
 
 // ============================================================================
