@@ -429,22 +429,54 @@ test("root README keeps grouped extension lists alphabetical and install docs al
   );
 });
 
-test("workspace READMEs that credit copied upstream sources include concrete attribution links", () => {
+test("workspace README attribution links identify the credited sources", () => {
+  const sources = new Map([
+    ["contrarian", "diegopetrucci/the-last-harness/blob/main/agents/subagents/contrarian.md"],
+    ["review", "mitsuhiko/agent-stuff/blob/main/extensions/review.ts"],
+    ["token-report", "diegopetrucci/the-last-harness"],
+  ]);
+  for (const name of [
+    "confirm-destructive",
+    "dirty-repo-guard",
+    "inline-bash",
+    "notify",
+    "permission-gate",
+    "todo",
+  ]) {
+    sources.set(
+      name,
+      "earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/" + name + ".ts",
+    );
+  }
   const upstreamCreditPattern =
     /\b(?:adapted from|copied from|ported from|started from the original)\b/i;
-  const githubUrlPattern = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/i;
 
   for (const packageDef of getWorkspacePackageDefs()) {
     const packageDir = path.basename(packageDef.packageRoot);
     const readme = readText(path.join(path.dirname(packageDef.manifestPath), "README.md"));
+    const credit = readme
+      .split(/\r?\n\r?\n/)
+      .find((paragraph) => upstreamCreditPattern.test(paragraph));
 
-    if (!upstreamCreditPattern.test(readme)) continue;
-
-    assert.match(
-      readme,
-      githubUrlPattern,
-      `${packageDir} README should link to the upstream source it credits`,
-    );
+    if (packageDir === "annotate-git-diff") {
+      // The adapted package is named in prose. The link credits its inspiration.
+      assert.match(
+        credit,
+        /adapts .*@ryan_nookpi\/pi-extension-diff-review.*Jonghakseo\/pi-extension/,
+      );
+      assert.match(
+        credit,
+        /inspiration credit to \[badlogic\/pi-diff-review\]\(https:\/\/github\.com\/badlogic\/pi-diff-review\)/,
+      );
+    } else {
+      const source = sources.get(packageDir);
+      if (!credit && !source) continue;
+      assert.ok(source, "register the source credited by " + packageDir);
+      assert.ok(
+        credit?.includes("](https://github.com/" + source + ")"),
+        packageDir + " should link its credit to " + source,
+      );
+    }
 
     if (readme.includes("[LICENSE](./LICENSE)")) {
       assert.ok(
