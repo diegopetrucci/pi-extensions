@@ -605,43 +605,38 @@ test("buildTokensReportHtml renders Cache misses section with cards and worst ta
   });
   const html = buildTokensReportHtml(analysis, { generatedAt: "2026-07-12T00:00:00Z" });
 
-  // Section heading present
-  assert.match(html, /<h2>Cache misses<\/h2>/);
+  const section = reportSection(html, "Cache misses");
+  assert.match(section, /A cache miss is prompt content/);
+  assert.match(section, /comparison baseline is the most recent provider request/);
+  assert.match(section, /may be an assistant turn or a Pi-native cache_warm refresh/);
+  assert.match(section, /Only misses above a small noise floor are counted\./);
 
-  // Explanatory note present
-  assert.match(html, /A cache miss is prompt content/);
-  assert.match(html, /comparison baseline is the most recent provider request/);
-  assert.match(html, /may be an assistant turn or a Pi-native cache_warm refresh/);
-  assert.match(html, /Only misses above a small noise floor are counted\./);
-
-  // Three metric cards
-  assert.match(html, /Missed tokens/);
-  assert.match(html, /Extra cost/);
-  assert.match(html, /Miss count/);
-  // Values: 12,500 tokens, 3 misses
-  assert.match(html, /12,500/);
-  assert.match(html, />3</);
-
-  // Worst-misses table column headers
-  assert.match(html, /<th>Turn<\/th>/);
-  assert.match(html, /<th>Idle gap<\/th>/);
-  assert.match(html, /<th>Model changed<\/th>/);
-  assert.match(html, /<th>Missed tokens<\/th>/);
-  assert.match(html, /<th>Extra cost<\/th>/);
-
-  // Turn indices are 1-based (turnIndex 4 → "5", turnIndex 9 → "10", turnIndex 1 → "2")
-  assert.match(html, /<td>5<\/td>/);
-  assert.match(html, /<td>10<\/td>/);
-  assert.match(html, /<td>2<\/td>/);
-
-  // Idle gap formatting: 420,000ms → 7 min; 25,000ms → 25s; 45,000ms → 45s
-  assert.match(html, /7 min/);
-  assert.match(html, /25s/);
-  assert.match(html, /45s/);
-
-  // modelChanged rendered as yes/no
-  assert.match(html, /<td>no<\/td>/);
-  assert.match(html, /<td>yes<\/td>/);
+  assert.equal(metricCard(section, "Missed tokens").value, "12,500");
+  assert.equal(metricCard(section, "Extra cost").value, "$0.0375");
+  assert.equal(metricCard(section, "Miss count").value, "3");
+  assert.deepEqual(tableRows(section), [
+    {
+      Turn: "5",
+      "Idle gap": "7 min",
+      "Model changed": "no",
+      "Missed tokens": "8,000",
+      "Extra cost": "$0.024",
+    },
+    {
+      Turn: "10",
+      "Idle gap": "25s",
+      "Model changed": "yes",
+      "Missed tokens": "3,000",
+      "Extra cost": "$0.009",
+    },
+    {
+      Turn: "2",
+      "Idle gap": "45s",
+      "Model changed": "no",
+      "Missed tokens": "1,500",
+      "Extra cost": "$0.0045",
+    },
+  ]);
 
   // Section is positioned after Tools/MCP and before Timeline
   const toolsMcpIdx = html.indexOf("<h2>Tools/MCP</h2>");
