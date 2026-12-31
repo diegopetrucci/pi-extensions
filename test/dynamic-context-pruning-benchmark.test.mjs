@@ -388,17 +388,25 @@ test("a later strategy can claim a previously rejected target but never claim an
   );
 });
 
-test("aggregateBySessionAndStrategy folds candidates into per-strategy totals", async () => {
-  const messages = await loadFixtureMessages("multi-turn.jsonl");
-  const result = replaySession("multi-turn.jsonl", messages, { ratios: [0.1] });
-  const byStrategy = aggregateBySessionAndStrategy(result, 0.1);
-  for (const strategyId of Object.keys(byStrategy)) {
-    const agg = byStrategy[strategyId];
-    const matching = result.candidates.filter((c) => c.strategyId === strategyId);
-    assert.equal(agg.candidateCount, matching.length);
-    const expectedTokens = matching.reduce((sum, c) => sum + c.tokensRemoved, 0);
-    assert.equal(agg.totalTokensRemoved, expectedTokens);
-  }
+test("aggregateBySessionAndStrategy folds both targets using the selected ratio's strategy and savings", () => {
+  const candidates = [
+    {
+      toolCallId: "first",
+      strategyId: "superseded-file-ops",
+      tokensRemoved: 75,
+      byRatio: { 0.1: { strategyId: "dedupe", tokensRemoved: 100, gatedAcceptedDefault: false } },
+    },
+    {
+      toolCallId: "second",
+      strategyId: "dedupe",
+      tokensRemoved: 40,
+      byRatio: { 0.1: { gatedAcceptedDefault: false } },
+    },
+  ];
+  const byStrategy = aggregateBySessionAndStrategy({ candidates }, 0.1);
+  assert.deepEqual(Object.keys(byStrategy), ["dedupe"]);
+  assert.equal(byStrategy.dedupe.candidateCount, 2);
+  assert.equal(byStrategy.dedupe.totalTokensRemoved, 100 + 40);
 });
 
 test("sweepThreshold is deterministic and picks the smallest T on ties", () => {
