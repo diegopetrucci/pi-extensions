@@ -287,8 +287,20 @@ test("evaluateNetBenefitGate: batch sharing — multiple pending prunes behind t
     estimateTailTokens(messages, candidateA.position),
   );
 
-  // Evaluated (and accepted/rejected) jointly: both accepted or both rejected, never split.
-  assert.ok(jointResult.accepted.length === 0 || jointResult.accepted.length === 2);
+  const decisions = [candidateA.decision, candidateB.decision];
+  assert.deepEqual(jointResult.accepted, decisions);
+  assert.deepEqual(jointResult.rejected, []);
+
+  const strict = evaluateNetBenefitGate(
+    [candidateA, candidateB],
+    messages,
+    gateConfig({ mode: "on", breakEvenThreshold: 0 }),
+  );
+  assert.deepEqual(strict.accepted, []);
+  assert.deepEqual(strict.rejected, decisions);
+  assert.equal(strict.earliestPosition, jointResult.earliestPosition);
+  assert.equal(strict.tailTokensAfterEarliestChange, jointResult.tailTokensAfterEarliestChange);
+  assert.equal(strict.totalTokensRemoved, jointResult.totalTokensRemoved);
 });
 
 test("evaluateNetBenefitGate: empty candidate list is a no-op", () => {
