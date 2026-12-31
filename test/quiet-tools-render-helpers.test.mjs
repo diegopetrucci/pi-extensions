@@ -460,8 +460,14 @@ test("MCP argument formatting remains bounded for circular, BigInt, and huge val
   const bigintLines = renderCollapsedLine({ n: 42n });
   assert.match(bigintLines[0], /\[…\]/, "BigInt args use a placeholder");
 
-  const hugeLines = renderCollapsedLine({ data: "x".repeat(1_000_000) });
-  assert.ok(hugeLines[0].length < 1000, "huge args are bounded before rendering");
+  const hugeArgs = { data: "x".repeat(1_000_000) };
+  const formatted = formatMcpCallLine("mcp__s__t", hugeArgs, theme);
+  const output = formatted.match(/<toolOutput>(.*)<\/toolOutput>/);
+  assert.ok(output);
+  assert.equal(output[1].length, 2_000, "the JSON argument is capped before rendering");
+  assert.equal(output[1], JSON.stringify(hugeArgs).slice(0, 2_000));
+  const hugeLines = renderCollapsedLine(hugeArgs);
+  assert.ok(visibleWidth(hugeLines[0]) <= 200, "the rendered call fits its terminal width");
 });
 
 test("timing state follows native bash ownership and supports live partial-to-done/error", (t) => {
