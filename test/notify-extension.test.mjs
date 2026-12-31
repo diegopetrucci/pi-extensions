@@ -243,6 +243,19 @@ test("notify respects enabled and onlyWhenInteractive gating", async (t) => {
 
   assert.deepEqual(writes, []);
   assert.equal(execCalls.length, 0);
+
+  writeNotifyConfig(configPath, {
+    enabled: true,
+    onlyWhenInteractive: false,
+    channels: { terminal: false, desktop: true, bell: false, sound: false },
+    desktop: { backend: "linux" },
+  });
+  await handler({}, { cwd: projectDir, hasUI: false });
+  assert.deepEqual(
+    execCalls.map((call) => call.command),
+    ["notify-send"],
+  );
+  assert.deepEqual(writes, []);
 });
 
 test("notify skips none backends and swallows desktop and sound delivery failures", async (t) => {

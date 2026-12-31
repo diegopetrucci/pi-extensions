@@ -354,7 +354,7 @@ test("brrr resolves $ENV and ${ENV} webhook references when sending notification
   );
 });
 
-test("brrr skips disabled, non-interactive, and missing webhook configurations", async (t) => {
+test("brrr checks enabled state, webhook availability and headless opt-in", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
 
@@ -414,6 +414,22 @@ test("brrr skips disabled, non-interactive, and missing webhook configurations",
   );
 
   assert.equal(fetchCalls.length, 0);
+
+  const webhook = "https://api.brrr.now/v1/br_interactive";
+  writeBrrrConfig(configPath, {
+    enabled: true,
+    onlyWhenInteractive: false,
+    webhook,
+    idleSeconds: null,
+  });
+  await handler(
+    { type: "agent_settled", aborted: false },
+    createSettledContext({ cwd: projectDir, hasUI: false }),
+  );
+  assert.deepEqual(
+    fetchCalls.map((call) => call.url),
+    [webhook],
+  );
 });
 
 test("brrr requires HTTPS, a supported host and a valid webhook path independently", async (t) => {
