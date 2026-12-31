@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createExtensionHarness } from "./extension-test-helpers.mjs";
 import { getEventListeners } from "node:events";
 import os from "node:os";
 import path from "node:path";
@@ -463,6 +464,52 @@ test("esc: parentDetails sent to the session has no cancelHint", async () => {
   const { details } = await promise;
   assert.equal(details.cancelHint, true);
   assert.equal(utils.toParentDetails(details).cancelHint, undefined);
+});
+
+test("plan-only command sends a summary without child history, raw status or cancel hints", async (t) => {
+  const { default: register, __test__: utils } =
+    await import("../extensions/agent-workflow-audit/index.ts");
+  const session = fakeSession({
+    async onPrompt(s) {
+      s.emit({
+        type: "tool_execution_start",
+        toolCallId: "1",
+        toolName: "read",
+        args: { path: "private-tool-path" },
+      });
+      s.emit({ type: "tool_execution_end", toolCallId: "1", isError: false });
+      s.state.messages = [assistant("audit report")];
+    },
+  });
+  t.mock.method(utils.runtimeOverrides, "createAgentSession", async () => ({ session }));
+  const harness = createExtensionHarness({
+    execImpl: async () => ({ code: 0, stdout: " M private-git-path\n", stderr: "" }),
+  });
+  const messages = [];
+  Object.assign(harness.pi, {
+    registerMessageRenderer() {},
+    getThinkingLevel: () => "off",
+    appendUsage() {},
+    sendMessage: (message) => messages.push(message),
+  });
+  register(harness.pi);
+  await harness.commands.get("agent-workflow-audit").handler("--plan-only", {
+    ...createCtx(),
+    ui: fakeUi(),
+    hasUI: true,
+    isIdle: () => true,
+    async waitForIdle() {},
+  });
+  assert.equal(messages.length, 1);
+  const [{ content, details }] = messages;
+  assert.match(content, /audit report/);
+  assert.match(content, /1 dirty item\(s\) before, 1 dirty item\(s\) after/);
+  assert.equal(details.toolCallCount, 1);
+  assert.deepEqual(details.toolCalls, []);
+  assert.equal(details.initialGitStatus, undefined);
+  assert.equal(details.finalGitStatus, undefined);
+  assert.equal(details.cancelHint, undefined);
+  assert.doesNotMatch(JSON.stringify(messages), /private-tool-path|private-git-path/);
 });
 
 test("esc: ignored while the parent agent is streaming", async () => {
