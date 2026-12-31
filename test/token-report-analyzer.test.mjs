@@ -627,10 +627,9 @@ test("cacheMisses: analyzeCurrentSessionUsage accepts optional priceSource and f
   // With priceSource (passed as third arg): discount applied
   const analysisWith = analyzeCurrentSessionUsage(sessionManager, [], registry);
   assert.equal(analysisWith.cacheMisses.missCount, 1);
-  assert.ok(
-    analysisWith.cacheMisses.missedCost <= analysisWithout.cacheMisses.missedCost,
-    "priceSource with non-zero cacheRead rate should not increase missedCost",
-  );
+  // The registry discounts 7,000 tokens at $0.30 per million.
+  assert.ok(Math.abs(analysisWithout.cacheMisses.missedCost - 0.021) < 1e-9);
+  assert.ok(Math.abs(analysisWith.cacheMisses.missedCost - 0.0189) < 1e-9);
 });
 
 // ---------------------------------------------------------------------------
