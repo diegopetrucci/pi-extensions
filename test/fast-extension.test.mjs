@@ -711,6 +711,23 @@ test("ultrafast configuration is ignored and status behavior remains session/UI 
   await ultrafastCommand.handler("", context.ctx);
   assert.deepEqual(context.statuses.at(-1), { key: "fast", value: "ultrafast" });
 
+  // Starting another session on the same extension must preserve the first override.
+  const second = createContext({ cwd: projectDir, model: ultrafastModel() });
+  await sessionStart({}, second.ctx);
+  assert.deepEqual(second.statuses.at(-1), { key: "fast", value: "fast" });
+  assert.deepEqual(await beforeRequest({ payload: { model: "gpt-6-astra" } }, second.ctx), {
+    model: "gpt-6-astra",
+    service_tier: "fast",
+  });
+  await getCommand(harness).handler("", second.ctx);
+  assert.deepEqual(await beforeRequest({ payload: { model: "gpt-6-astra" } }, context.ctx), {
+    model: "gpt-6-astra",
+    service_tier: "ultrafast",
+  });
+  assert.deepEqual(context.statuses.at(-1), { key: "fast", value: "ultrafast" });
+  assert.equal(await beforeRequest({ payload: { model: "gpt-6-astra" } }, second.ctx), undefined);
+  assert.deepEqual(second.statuses.at(-1), { key: "fast", value: undefined });
+
   const headlessHarness = createExtensionHarness();
   const headlessExtension = await loadExtension("extensions/fast/index.ts");
   headlessExtension(headlessHarness.pi);
