@@ -186,7 +186,7 @@ test("Pi 1.7.0 approved ladder additions keep their ordering", () => {
     "qwen-token-plan-individual-cn": ["qwen4-max", "qwen3.8-max"],
     "opencode-go": ["qwen4-max ", "qwen3.8-max "],
     "vercel-ai-gateway": ["alibaba/qwen4-max ", "alibaba/qwen3.8-max "],
-    together: ["Qwen/Qwen4-Max", "Qwen/Qwen3.7-Max"],
+    // Together does not offer this pair.
   };
   for (const role of ["oracle", "contrarian", "code-reviewer"]) {
     const preferences = providersByRole[role];
@@ -199,7 +199,9 @@ test("Pi 1.7.0 approved ladder additions keep their ordering", () => {
       above(preferences[provider], "glm-5.4 ", "glm-5.3 ", `${role}/${provider}`);
     }
     for (const [provider, [upper, lower]] of Object.entries(qwen)) {
-      if (!preferences[provider]?.includes(qwen[provider][1])) continue;
+      // Code Reviewer uses a separate Vercel ladder without these tiers.
+      if (role === "code-reviewer" && provider === "vercel-ai-gateway") continue;
+      assert.ok(preferences[provider]?.includes(lower), `${role}/${provider} is missing ${lower}`);
       above(preferences[provider], upper, lower, `${role}/${provider}`);
     }
     above(preferences.together, "zai-org/GLM-5.3 ", "zai-org/GLM-5.3-Flash", `${role}/together`);
