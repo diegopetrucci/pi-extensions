@@ -423,6 +423,15 @@ test("expanded delegation clears only quiet last components", () => {
     undefined,
     "quiet result state is not passed to native",
   );
+
+  const nativeResult = { type: "previous-native-result" };
+  renderers.renderResult(
+    { content: [], details: {} },
+    { expanded: true, isPartial: false },
+    theme,
+    context({ expanded: true, lastComponent: nativeResult }),
+  );
+  assert.equal(receivedContext.lastComponent, nativeResult, "native result state remains intact");
 });
 
 test("unregistered mcp__ expanded slots throw the Pi fallback sentinel", () => {
