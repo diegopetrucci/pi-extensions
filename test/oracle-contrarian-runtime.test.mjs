@@ -344,89 +344,56 @@ test("contrarian aggregates usage across fallback attempts, exposes parent tool 
   assert.equal(await toolResult({ toolName: "contrarian", details: { exitCode: 0 } }), undefined);
 });
 
-test("oracle and contrarian preserve discovered resources and keep explicit tool allowlists", async () => {
-  const selection = {
-    modelRef: "anthropic/claude-sonnet-5",
-    provider: "anthropic",
-    modelId: "claude-sonnet-5",
-    thinkingLevel: "high",
-    autoSelected: true,
-    selectionReason: "test",
-  };
-  const suppressedResourceFlags = [
-    "--no-extensions",
-    "--no-skills",
-    "--no-prompt-templates",
-    "--no-themes",
-    "--no-context-files",
-  ];
-
-  const oracle = await loadRoleTestUtils("oracle");
-  const oracleSpawn = createSpawnQueue([
-    {
-      start(proc) {
-        emitJsonLines(proc, [messageEndEvent({ text: "oracle" })]);
-      },
-    },
-  ]);
-  const oracleResult = await oracle.runOracle(
-    selection,
-    { task: "inspect" },
-    undefined,
-    undefined,
-    "/repo",
-    oracleSpawn.spawnImpl,
-  );
-  assert.equal(oracleResult.ok, true);
-  const oracleArgs = oracleSpawn.invocations[0].args;
-  assert.ok(oracleArgs.includes("--no-session"));
-  assert.ok(
-    suppressedResourceFlags.every((flag) => !oracleArgs.includes(flag)),
-    "oracle must not suppress discovered resources",
-  );
-  assert.deepEqual(
-    oracleArgs.slice(
-      oracleArgs.indexOf("--tools") + 1,
-      oracleArgs.indexOf("--append-system-prompt"),
-    ),
-    [
-      "read,grep,find,ls,mcp__*,tool_search,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource",
-    ],
-  );
-
-  const contrarian = await loadRoleTestUtils("contrarian");
-  const contrarianSpawn = createSpawnQueue([
-    {
-      start(proc) {
-        emitJsonLines(proc, [messageEndEvent({ text: "contrarian" })]);
-      },
-    },
-  ]);
-  const contrarianResult = await contrarian.runContrarian(
-    selection,
-    { task: "inspect", includeBash: true },
-    undefined,
-    undefined,
-    "/repo",
-    contrarianSpawn.spawnImpl,
-  );
-  assert.equal(contrarianResult.ok, true);
-  const contrarianArgs = contrarianSpawn.invocations[0].args;
-  assert.ok(contrarianArgs.includes("--no-session"));
-  assert.ok(
-    suppressedResourceFlags.every((flag) => !contrarianArgs.includes(flag)),
-    "contrarian must not suppress discovered resources",
-  );
-  assert.deepEqual(
-    contrarianArgs.slice(
-      contrarianArgs.indexOf("--tools") + 1,
-      contrarianArgs.indexOf("--append-system-prompt"),
-    ),
-    [
-      "read,grep,find,ls,bash,mcp__*,tool_search,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource",
-    ],
-  );
-});
+for (const role of ["oracle", "contrarian"]) {
+  test(`${role} preserves discovered resources and enables bash only on request`, async () => {
+    const utils = await loadRoleTestUtils(role);
+    const register =
+      role === "oracle" ? utils.createOracleExtension : utils.createContrarianExtension;
+    const suppressedResourceFlags = [
+      "--no-extensions",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-themes",
+      "--no-context-files",
+    ];
+    const mcpTools =
+      "mcp__*,tool_search,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource";
+    for (const [options, expectedTools] of [
+      [{}, "read,grep,find,ls," + mcpTools],
+      [{ includeBash: true }, "read,grep,find,ls,bash," + mcpTools],
+    ]) {
+      const { spawnImpl, invocations } = createSpawnQueue([
+        {
+          start(proc) {
+            emitJsonLines(proc, [messageEndEvent({ text: role })]);
+          },
+        },
+      ]);
+      const { pi, tools } = createExtensionHarness();
+      register(pi, { spawnImpl });
+      const result = await tools
+        .get(role)
+        .execute(
+          "inspect",
+          { task: "inspect", model: "anthropic/claude-sonnet-5", ...options },
+          undefined,
+          undefined,
+          createToolContext({ provider: "anthropic", id: "claude-sonnet-5", reasoning: true }),
+        );
+      assert.equal(result.content[0].text, role);
+      const { args } = invocations[0];
+      assert.ok(args.includes("--no-session"));
+      assert.ok(
+        suppressedResourceFlags.every((flag) => !args.includes(flag)),
+        role + " must not suppress discovered resources",
+      );
+      assert.deepEqual(
+        args.slice(args.indexOf("--tools") + 1, args.indexOf("--append-system-prompt")),
+        [expectedTools],
+      );
+    }
+  });
+}
 
 async function runAssistantTurns(role, events, { onUpdate, exitCode = 0 } = {}) {
   const utils = await loadRoleTestUtils(role);
