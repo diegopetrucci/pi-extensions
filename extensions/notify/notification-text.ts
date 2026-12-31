@@ -112,11 +112,17 @@ function inlineLinks(text: string, mode: "unwrap" | "label"): string {
   }
 
   const opening = /!?\[([^[\]\n]*)\]\( *(?:\n *)?/g;
+  const angleDestination = /<(?:\\[^\n]|[^<>\\\n])*>/y;
   const ending =
     /(?:(?: +| *\n *)(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\((?:\\[^\n]|[^()\\\n])*\)))? *(?:\n *)?\)/y;
 
   function linkEnd(start: number): number | undefined {
     if (mode === "unwrap" && (text[start] === ")" || text[start] === "\n")) return;
+    angleDestination.lastIndex = start;
+    if (angleDestination.test(text)) {
+      ending.lastIndex = angleDestination.lastIndex;
+      if (ending.test(text)) return ending.lastIndex;
+    }
     for (let i = start; i < text.length; i++) {
       const close = pairs.get(i);
       if (close !== undefined) i = close;
@@ -132,15 +138,27 @@ function inlineLinks(text: string, mode: "unwrap" | "label"): string {
     if (mode === "label") return text.length;
   }
 
+  const enclosingLink = /\]\( *(?:\n *)?/y;
   let result = "";
   let from = 0;
   let match;
   while ((match = opening.exec(text))) {
-    const end = linkEnd(opening.lastIndex);
+    let start = match.index;
+    let end = linkEnd(opening.lastIndex);
     if (end === undefined) continue;
-    const link = text.slice(match.index, end);
+    if (match[0].startsWith("!") && text[start - 1] === "[") {
+      enclosingLink.lastIndex = end;
+      if (enclosingLink.test(text)) {
+        const outerEnd = linkEnd(enclosingLink.lastIndex);
+        if (outerEnd !== undefined) {
+          start--;
+          end = outerEnd;
+        }
+      }
+    }
+    const link = text.slice(start, end);
     if (mode === "unwrap" && /\n *(?:~~~|```)/.test(link)) continue;
-    result += text.slice(from, match.index);
+    result += text.slice(from, start);
     result += mode === "unwrap" ? link.replaceAll("\n", " ") : match[1];
     from = opening.lastIndex = end;
   }
