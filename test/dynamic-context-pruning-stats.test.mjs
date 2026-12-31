@@ -185,27 +185,22 @@ test("rebuildStatsStateFromEntries tolerates duplicate/replayed entries (idempot
 });
 
 test("rebuildStatsStateFromEntries ignores unrelated custom entries and malformed data", () => {
-  const entries = [
-    {
-      type: "custom",
-      id: "e1",
-      parentId: null,
-      timestamp: "t",
-      customType: "some-other-extension:thing",
-      data: { x: 1 },
-    },
-    {
-      type: "custom",
-      id: "e2",
-      parentId: "e1",
-      timestamp: "t",
-      customType: "dynamic-context-pruning:stats",
-      data: { garbage: true },
-    },
-  ];
-  const { stats } = rebuildStatsStateFromEntries(entries);
-  assert.equal(stats.totalPruneCount, 0);
-  assert.equal(stats.totalTokensRemoved, 0);
+  const record = {
+    idempotencyKey: "other-key",
+    strategyId: "dedupe",
+    tokensRemoved: 100,
+    appliedAt: "t1",
+  };
+  const native = statsEntry(record, { id: "e1" });
+  const state = rebuildStatsStateFromEntries([
+    { ...native, customType: "some-other-extension:thing" },
+    statsEntry({ garbage: true }, { id: "e2", parentId: "e1" }),
+  ]);
+  assert.deepEqual(state.stats, emptyCumulativeStats());
+  assert.equal(state.seenKeys.size, 0);
+  const control = rebuildStatsStateFromEntries([native]);
+  assert.equal(control.stats.totalTokensRemoved, 100);
+  assert.ok(control.seenKeys.has(record.idempotencyKey));
 });
 
 test("rebuilding stats state twice from the same entries yields identical cumulative stats (rebuild is idempotent)", () => {

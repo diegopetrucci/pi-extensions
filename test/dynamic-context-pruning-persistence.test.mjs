@@ -149,26 +149,19 @@ test("resolvePruneTombstoneState tolerates duplicate/replayed entries (idempoten
 });
 
 test("resolvePruneTombstoneState ignores unrelated custom entries and malformed data", () => {
-  const entries = [
-    {
-      type: "custom",
-      id: "e1",
-      parentId: null,
-      timestamp: "t",
-      customType: "some-other-extension:thing",
-      data: { x: 1 },
-    },
-    {
-      type: "custom",
-      id: "e2",
-      parentId: "e1",
-      timestamp: "t",
-      customType: "dynamic-context-pruning:decision",
-      data: { garbage: true },
-    },
-  ];
-  const state = resolvePruneTombstoneState(entries);
-  assert.equal(state.activeDecisions.length, 0);
+  const decision = proposalToDecisionRecord({
+    strategyId: "dedupe",
+    toolCallId: "other-call",
+    kind: "tool_result_content",
+    reason: "duplicate",
+  });
+  const native = customEntry(decision, { id: "e1" });
+  const state = resolvePruneTombstoneState([
+    { ...native, customType: "some-other-extension:thing" },
+    customEntry({ garbage: true }, { id: "e2", parentId: "e1" }),
+  ]);
+  assert.deepEqual(state, resolvePruneTombstoneState([]));
+  assert.deepEqual(resolvePruneTombstoneState([native]).activeDecisions, [decision]);
 });
 
 test("rebuilt tombstone state feeds back into the pipeline and is not re-reported for appendEntry", () => {
