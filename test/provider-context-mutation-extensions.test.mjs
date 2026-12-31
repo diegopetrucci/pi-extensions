@@ -124,7 +124,8 @@ test("context-cap skips virtual and incompatible windows without fabricating a r
 
 test("context-cap restores the previous active model across selection and branch boundaries", async () => {
   const contextCapExtension = await loadExtension("extensions/context-cap/index.ts");
-  const harness = createExtensionHarness();
+  const secondOverrides = {};
+  const harness = createContextCapHarness({ compaction: { modelOverrides: secondOverrides } });
   contextCapExtension(harness.pi);
 
   const sessionStart = getHandler(harness, "session_start");
@@ -142,6 +143,10 @@ test("context-cap restores the previous active model across selection and branch
   assert.equal(first.contextWindow, 500_000);
   assert.equal(second.contextWindow, 350_000);
 
+  secondOverrides["openai/second"] = { keepRecentTokens: 20000 };
+  await sessionTree({}, secondCtx);
+  assert.equal(second.contextWindow, 400_000);
+  delete secondOverrides["openai/second"];
   await sessionTree({}, secondCtx);
   assert.equal(second.contextWindow, 350_000);
   await sessionShutdown({}, secondCtx);
@@ -315,7 +320,8 @@ test("context-cap leaves an outside write alone and duplicate releases are idemp
 
 test("context-cap branch restoration releases only this instance hold", async () => {
   const contextCapExtension = await loadExtension("extensions/context-cap/index.ts");
-  const firstHarness = createContextCapHarness();
+  const overrides = {};
+  const firstHarness = createContextCapHarness({ compaction: { modelOverrides: overrides } });
   const secondHarness = createContextCapHarness();
   contextCapExtension(firstHarness.pi);
   contextCapExtension(secondHarness.pi);
@@ -331,11 +337,12 @@ test("context-cap branch restoration releases only this instance hold", async ()
 
   await secondStart({}, secondContext);
   await firstStart({}, firstContext);
+  overrides["anthropic/tree-shared"] = { keepRecentTokens: 20000 };
   await firstTree({}, firstContext);
   assert.equal(sharedPhysical.contextWindow, 350_000);
-  await firstShutdown({}, firstContext);
-  assert.equal(sharedPhysical.contextWindow, 350_000);
   await secondShutdown({}, secondContext);
+  assert.equal(sharedPhysical.contextWindow, 500_000);
+  await firstShutdown({}, firstContext);
   assert.equal(sharedPhysical.contextWindow, 500_000);
 });
 
