@@ -1255,8 +1255,12 @@ test("runBenchmark --simulate-compression finds simulated ranges on the range-co
   const session = result.sessionResults.find((s) =>
     s.sessionFile.endsWith("range-compression.jsonl"),
   );
-  assert.ok(session.simulatedRanges.length > 0);
-  assert.ok(result.simulated.rangeCount === session.simulatedRanges.length);
+  // The .env call and result occupy indices 9 and 10. Range ends are exclusive.
+  const ranges = session.simulatedRanges;
+  assert.ok(ranges.some(({ rangeEnd }) => rangeEnd <= 9));
+  assert.ok(ranges.some(({ rangeStart }) => rangeStart >= 11));
+  assert.ok(ranges.every(({ rangeStart, rangeEnd }) => rangeEnd <= 9 || rangeStart >= 11));
+  assert.equal(result.simulated.rangeCount, ranges.length);
 });
 
 test("branch traversal stops at missing parents and cycles", async () => {
