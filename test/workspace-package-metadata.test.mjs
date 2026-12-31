@@ -80,13 +80,14 @@ function getRootReadmeExtensionSections() {
       continue;
     }
 
-    const entryMatch = line.match(/^- +\[`([^`]+)`\]\(\.\/extensions\/[^)]+\):/);
+    const entryMatch = line.match(/^- +\[`([^`]+)`\]\(\.\/extensions\/([^)]+)\):/);
     if (!entryMatch) continue;
 
     assert.ok(
       currentSection,
       `README extension entry should appear under a section heading: ${entryMatch[1]}`,
     );
+    assert.equal(entryMatch[2], entryMatch[1], "README extension link should match its label");
     currentSection.entries.push(entryMatch[1]);
   }
 
@@ -359,15 +360,18 @@ test("root collection manifest includes every non-standalone workspace runtime d
   }
 });
 
+function installTargets(readme) {
+  return Array.from(readme.matchAll(/pi install npm:([^\s`]+)/g), (match) => match[1]);
+}
+
 test("workspace package READMEs include matching standalone install instructions and reload guidance", () => {
   for (const packageDef of getWorkspacePackageDefs()) {
     const manifest = readJson(packageDef.manifestPath);
     const packageDir = path.basename(packageDef.packageRoot);
     const readme = readText(path.join(path.dirname(packageDef.manifestPath), "README.md"));
 
-    assert.match(
-      readme,
-      new RegExp(`pi install npm:${manifest.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+    assert.ok(
+      installTargets(readme).includes(manifest.name),
       `${packageDir} README should document its standalone npm package install command`,
     );
     assert.match(
@@ -382,12 +386,13 @@ test("root README keeps grouped extension lists alphabetical and install docs al
   const rootReadme = readText("README.md");
   const readmeSections = getRootReadmeExtensionSections();
   const listedExtensions = readmeSections.flatMap((section) => section.entries);
-  const workspaceDirs = getWorkspacePackageDefs()
+  const workspaces = getWorkspacePackageDefs();
+  const workspaceDirs = workspaces
     .map((packageDef) => path.basename(packageDef.packageRoot))
     .sort();
-  const documentedInstallTargets = [
-    ...rootReadme.matchAll(/pi install npm:(@diegopetrucci\/pi[-a-z]+)/g),
-  ].map((match) => match[1]);
+  const workspaceNames = new Set(workspaces.map((pkg) => readJson(pkg.manifestPath).name));
+  const rootName = readJson("package.json").name;
+  const documentedInstallTargets = installTargets(rootReadme);
 
   assert.ok(listedExtensions.length > 0, "expected README to list workspace extensions");
 
@@ -405,12 +410,15 @@ test("root README keeps grouped extension lists alphabetical and install docs al
     "expected README extension entries to be unique",
   );
   assert.deepEqual([...listedExtensions].sort(), workspaceDirs);
-  assert.ok(documentedInstallTargets.includes("@diegopetrucci/pi-extensions"));
+  assert.ok(documentedInstallTargets.includes(rootName));
+  for (const target of documentedInstallTargets) {
+    assert.ok(
+      target === rootName || workspaceNames.has(target),
+      "unknown npm install target " + target,
+    );
+  }
   assert.ok(
-    documentedInstallTargets.some(
-      (target) =>
-        target !== "@diegopetrucci/pi-extensions" && target.startsWith("@diegopetrucci/pi-"),
-    ),
+    documentedInstallTargets.some((target) => workspaceNames.has(target)),
     "expected README to show at least one standalone package install command",
   );
   assert.match(rootReadme, /Then reload pi:\s*```text\s*\/reload/is);
