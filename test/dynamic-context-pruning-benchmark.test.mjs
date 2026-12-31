@@ -232,7 +232,10 @@ test("replaySession records each distinct opportunity exactly once, at its earli
     );
     byKey.set(key, candidate);
   }
-  assert.ok(byKey.size > 0);
+  const first = byKey.get("dedupe:call_m1");
+  assert.ok(first);
+  assert.equal(first.boundaryMessageIndex, 15);
+  assert.equal(first.actualRemainingCalls, 6);
 });
 
 test("replaySession is deterministic across repeated runs on the same fixture", async () => {
