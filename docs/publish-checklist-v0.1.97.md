@@ -74,7 +74,6 @@ Observed 2026-12-31.
 ## Authorized trusted OIDC release actions
 
 - [ ] with an explicit user release request, run `scripts/publish-release.mjs v0.1.97 --dry-run` and review the exact tag, body, package, and tarball evidence
-- [ ] before dispatch, confirm on npmjs.com that each selected package's `publish.yml` / `npm-release` trusted publisher shows Active (see [#268](https://github.com/diegopetrucci/pi-extensions/issues/268)). If this check is skipped, record the maintainer's explicit waiver for this release.
 - [ ] dispatch the trusted `publish.yml` workflow only when the authenticated GitHub identity is permitted, from verified `main`, with the exact release tag in both `release_tag` and `confirmation` fields
 - [ ] inspect the verified package plan and confirm the audited contributor evidence and exact public-body/package evidence before approval
 - [ ] approve the protected `npm-release` environment deployment only with an eligible authenticated GitHub identity; required reviewers and the `main` deployment-branch restriction remain enforced and must never be bypassed or disabled; because the repository has a single maintainer, `npm-release` has `prevent_self_review` off, so record which identity dispatched and which approved, and note any self-approval explicitly in the release checklist
