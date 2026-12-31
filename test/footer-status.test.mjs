@@ -1058,116 +1058,86 @@ test("minimal-footer cache clears stale snapshots on non-repo git exits", async 
   cache.dispose();
 });
 
-test(
-  "minimal-footer cache clears stale PR state when branch changes and gh times out",
-  { concurrency: false },
-  async () => {
-    const fakeClock = createFakeClock();
-    const fakeTimeouts = installFakeTimeouts();
-    let cache;
-    let changes = 0;
-    let pendingGhSignal;
-    let notifyGhStarted;
-    const ghStarted = new Promise((resolve) => {
-      notifyGhStarted = resolve;
-    });
-    const { calls, runner, queue } = createScriptedRunner([
-      {
-        command: "git",
-        result: {
-          stdout: createStatusOutput({ branch: "feature/branch-one", ahead: 1 }),
-          stderr: "",
-          exitCode: 0,
-        },
-      },
-      {
-        command: "gh",
-        result: {
-          stdout: '{"number":31,"state":"OPEN"}',
-          stderr: "",
-          exitCode: 0,
-        },
-      },
-      {
-        command: "git",
-        result: {
-          stdout: createStatusOutput({ branch: "feature/branch-two", ahead: 1 }),
-          stderr: "",
-          exitCode: 0,
-        },
-      },
-      {
-        command: "gh",
-        result: ({ options }) => {
-          pendingGhSignal = options.signal;
-          notifyGhStarted();
-          return new Promise((resolve) => {
-            options.signal.addEventListener(
-              "abort",
-              () => resolve({ stdout: "", stderr: "timed out", exitCode: null }),
-              { once: true },
-            );
-          });
-        },
-      },
-    ]);
+test("footer caches retain a timed-out PR only on the same branch", async (t) => {
+  for (const { name, testing } of suites) {
+    for (const branch of ["feature/branch-one", "feature/branch-two"]) {
+      await t.test(`${name} refreshes ${branch}`, async (t) => {
+        const fakeTimeouts = installFakeTimeouts();
+        t.after(() => fakeTimeouts.restore());
+        const ghStarted = Promise.withResolvers();
+        let changes = 0;
+        const git = (branch) => ({
+          command: "git",
+          result: { stdout: createStatusOutput({ branch, ahead: 1 }), stderr: "", exitCode: 0 },
+        });
+        const { calls, runner, queue } = createScriptedRunner([
+          git("feature/branch-one"),
+          { command: "gh", result: { stdout: '{"number":31}', stderr: "", exitCode: 0 } },
+          git(branch),
+          {
+            command: "gh",
+            result: ({ options: { signal } }) => {
+              ghStarted.resolve(signal);
+              return new Promise((_resolve, reject) => {
+                signal.addEventListener("abort", () => reject(new Error("aborted")), {
+                  once: true,
+                });
+              });
+            },
+          },
+          git(branch),
+          { command: "gh", result: { stdout: '{"number":42}', stderr: "", exitCode: 0 } },
+        ]);
 
-    try {
-      cache = new minimalFooterTesting.GitFooterCache({
-        cwd: () => "/tmp/minimal-footer",
-        runner,
-        clock: fakeClock.clock,
-        ghTimeoutMs: 17,
-        onChange: () => {
-          changes += 1;
-        },
+        const cache = new testing.GitFooterCache({
+          cwd: () => `/tmp/${name}`,
+          runner,
+          clock: createFakeClock().clock,
+          ghTimeoutMs: 17,
+          onChange: () => {
+            changes += 1;
+          },
+        });
+        t.after(() => cache.dispose());
+        await cache.refresh();
+        const initial = {
+          branch: "feature/branch-one",
+          staged: 0,
+          unstaged: 0,
+          untracked: 0,
+          conflict: 0,
+          ahead: 1,
+          behind: 0,
+        };
+        assert.deepEqual(cache.getStatusSnapshot(), initial);
+        assert.deepEqual(cache.getPullRequestSnapshot(), { number: 31 });
+        assert.equal(changes, 1);
+
+        const refresh = cache.refresh();
+        const signal = await ghStarted.promise;
+        assert.equal(signal.aborted, false);
+        assert.equal(fakeTimeouts.handles.at(-1)?.ms, 17);
+        fakeTimeouts.firePending();
+        await refresh;
+
+        const sameBranch = branch === initial.branch;
+        assert.equal(signal.aborted, true);
+        assert.deepEqual(cache.getStatusSnapshot(), { ...initial, branch });
+        assert.deepEqual(cache.getPullRequestSnapshot(), sameBranch ? { number: 31 } : undefined);
+        assert.equal(changes, sameBranch ? 1 : 2);
+
+        await cache.refresh();
+        assert.deepEqual(cache.getPullRequestSnapshot(), { number: 42 });
+        assert.equal(changes, sameBranch ? 2 : 3);
+        assert.deepEqual(
+          calls.map(({ command }) => command),
+          ["git", "gh", "git", "gh", "git", "gh"],
+        );
+        assert.equal(queue.length, 0);
       });
-
-      await cache.refresh();
-      assert.deepEqual(cache.getStatusSnapshot(), {
-        branch: "feature/branch-one",
-        staged: 0,
-        unstaged: 0,
-        untracked: 0,
-        conflict: 0,
-        ahead: 1,
-        behind: 0,
-      });
-      assert.deepEqual(cache.getPullRequestSnapshot(), { number: 31 });
-      assert.equal(changes, 1);
-
-      const refreshPromise = cache.refresh();
-      await ghStarted;
-      assert.ok(pendingGhSignal, "Expected gh runner to receive an abort signal");
-      assert.equal(pendingGhSignal.aborted, false);
-      assert.equal(fakeTimeouts.handles.at(-1)?.ms, 17);
-
-      fakeTimeouts.firePending();
-      await refreshPromise;
-
-      assert.equal(pendingGhSignal.aborted, true);
-      assert.deepEqual(cache.getStatusSnapshot(), {
-        branch: "feature/branch-two",
-        staged: 0,
-        unstaged: 0,
-        untracked: 0,
-        conflict: 0,
-        ahead: 1,
-        behind: 0,
-      });
-      assert.equal(cache.getPullRequestSnapshot(), undefined);
-      assert.equal(changes, 2);
-      assert.deepEqual(
-        calls.map(({ command }) => command),
-        ["git", "gh", "git", "gh"],
-      );
-      assert.equal(queue.length, 0);
-    } finally {
-      cache?.dispose();
-      fakeTimeouts.restore();
     }
-  },
-);
+  }
+});
 
 test("minimal-footer cache swallows render callback errors", async () => {
   const fakeClock = createFakeClock();
