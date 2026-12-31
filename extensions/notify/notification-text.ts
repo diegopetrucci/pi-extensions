@@ -132,15 +132,27 @@ function inlineLinks(text: string, mode: "unwrap" | "label"): string {
     if (mode === "label") return text.length;
   }
 
+  const enclosingLink = /\]\( *(?:\n *)?/y;
   let result = "";
   let from = 0;
   let match;
   while ((match = opening.exec(text))) {
-    const end = linkEnd(opening.lastIndex);
+    let start = match.index;
+    let end = linkEnd(opening.lastIndex);
     if (end === undefined) continue;
-    const link = text.slice(match.index, end);
+    if (match[0].startsWith("!") && text[start - 1] === "[") {
+      enclosingLink.lastIndex = end;
+      if (enclosingLink.test(text)) {
+        const outerEnd = linkEnd(enclosingLink.lastIndex);
+        if (outerEnd !== undefined) {
+          start--;
+          end = outerEnd;
+        }
+      }
+    }
+    const link = text.slice(start, end);
     if (mode === "unwrap" && /\n *(?:~~~|```)/.test(link)) continue;
-    result += text.slice(from, match.index);
+    result += text.slice(from, start);
     result += mode === "unwrap" ? link.replaceAll("\n", " ") : match[1];
     from = opening.lastIndex = end;
   }
