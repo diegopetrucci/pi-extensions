@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -19,13 +21,20 @@ function setupTempDirs(t) {
   return { agentDir, projectDir };
 }
 
-function stubIdleDetection(t) {
-  const binDir = mkdtempSync(path.join(os.tmpdir(), "brrr-ioreg-"));
-  t.after(() => rmSync(binDir, { recursive: true, force: true }));
-  const ioregPath = path.join(binDir, "ioreg");
-  writeFileSync(ioregPath, "#!/bin/sh\necho '\"HIDIdleTime\" = 3600000000000'\n");
-  chmodSync(ioregPath, 0o755);
-  setEnvVar(t, "PATH", `${binDir}${path.delimiter}${process.env.PATH ?? ""}`);
+function stubIdleDetection(t, readIdleSeconds = () => 3600) {
+  const original = childProcess.execFile;
+  childProcess.execFile = (command, args, options, callback) => {
+    assert.equal(command, "ioreg");
+    const seconds = readIdleSeconds();
+    const stdout = seconds === null ? "" : `"HIDIdleTime" = ${seconds * 1_000_000_000}`;
+    // The extension awaits promisify(execFile), which returns both output streams.
+    callback(null, { stdout, stderr: "" });
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    childProcess.execFile = original;
+    syncBuiltinESMExports();
+  });
 }
 
 function writeBrrrConfig(filePath, config) {
@@ -433,6 +442,41 @@ test("brrr requires HTTPS, a supported host and a valid webhook path independent
       valid ? [webhook] : [],
       webhook,
     );
+  }
+});
+
+test("brrr skips only available macOS idle readings below the configured threshold", async (t) => {
+  const { agentDir, projectDir } = setupTempDirs(t);
+  setAgentDirEnv(t, agentDir);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  let reading;
+  stubIdleDetection(t, () => reading);
+  const fetchCalls = patchFetch(t, async () => ({ status: 202 }));
+  const brrrExtension = await loadFreshExtension("extensions/brrr/index.ts");
+  const { pi, handlers } = createExtensionHarness();
+  brrrExtension(pi);
+
+  for (const [seconds, idleSeconds, expected] of [
+    [19, 20, 0],
+    [20, 20, 1],
+    [21, 20, 1],
+    [null, 20, 1],
+    [19, null, 1],
+  ]) {
+    reading = seconds;
+    writeBrrrConfig(path.join(agentDir, "extensions", "brrr.json"), {
+      enabled: true,
+      webhook: "https://api.brrr.now/v1/br_idle",
+      idleSeconds,
+    });
+    const before = fetchCalls.length;
+    await handlers.get("agent_settled")(
+      { type: "agent_settled", aborted: false },
+      createSettledContext({ cwd: projectDir }),
+    );
+    assert.equal(fetchCalls.length - before, expected, `idle=${seconds}, threshold=${idleSeconds}`);
   }
 });
 
