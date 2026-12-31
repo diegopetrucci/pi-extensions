@@ -142,7 +142,8 @@ for (const [name, source] of [
         lines.on('line', (line) => {
           const message = JSON.parse(line);
           if (message.type === 'html') {
-            process.stdout.write(JSON.stringify({ type: 'message', data: { type: 'fixture-terminal' } }) + '\\n');
+            const html = Buffer.from(message.html, 'base64').toString('utf8');
+            process.stdout.write(JSON.stringify({ type: 'message', data: { type: 'fixture-terminal', html } }) + '\\n');
             setTimeout(() => process.stdout.write('malformed protocol output\\n'), 10);
             setTimeout(() => {
               process.stdout.write(JSON.stringify({ type: 'closed' }) + '\\n');
@@ -155,7 +156,8 @@ for (const [name, source] of [
       await writeFile(nonExecutableHostPath, "not executable\n");
 
       const { openQuietGlimpse } = await compileQuietGlimpse(source, name, fakeHostPath);
-      const window = await openQuietGlimpse("<html>fixture</html>");
+      const html = "<html>café • 日本語 • 🚀</html>";
+      const window = await openQuietGlimpse(html);
       let terminalMessage = null;
       let observedErrors = 0;
       const onError = () => {
@@ -171,7 +173,7 @@ for (const [name, source] of [
       await waitFor(() => terminalMessage != null);
       await waitFor(() => window.failure != null && window.closed);
 
-      assert.deepEqual(terminalMessage, { type: "fixture-terminal" });
+      assert.deepEqual(terminalMessage, { type: "fixture-terminal", html });
       assert.match(window.failure.message, /Malformed glimpse protocol line/);
       assert.equal(
         observedErrors,
