@@ -323,7 +323,7 @@ test("full-message fence metadata preserves rows, coordinates, and section conte
     "const other = 1;",
     "```",
     "",
-    "- [unsafe](javascript:alert)",
+    "- [unsafe **link**](javascript:alert)",
     "<img src=x onerror=alert(1)>",
   ];
   const data = {
@@ -434,6 +434,10 @@ test("full-message fence metadata preserves rows, coordinates, and section conte
   );
   const link = linkText._children.find((child) => child._tag === "a");
   assert.ok(link, "link labels render as text-bearing anchors");
+  assert.equal(link._children.length, 2);
+  assert.deepEqual(link._children[0], { _type: "text", _text: "unsafe " });
+  assert.equal(link._children[1]._tag, "strong");
+  assert.deepEqual(link._children[1]._children, [{ _type: "text", _text: "link" }]);
   assert.equal("href" in link, false, "untrusted URLs remain inert and are never assigned to href");
   const url = linkText._children.find((child) => child.className === "md-link-url");
   assert.equal(url.textContent, " (javascript:alert)");
