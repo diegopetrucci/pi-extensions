@@ -100,6 +100,16 @@ function withFakeTimers(t, run) {
   return run(timers);
 }
 
+function assertFallbackModels(invocations, result) {
+  const models = invocations.map(({ args }) => {
+    const index = args.indexOf("--model");
+    assert.notEqual(index, -1);
+    return args[index + 1];
+  });
+  assert.deepEqual(models, ["openai/ghost", "anthropic/claude-sonnet-5"]);
+  assert.equal(result.details.modelRef, "anthropic/claude-sonnet-5");
+}
+
 test("oracle aggregates usage across fallback attempts, exposes parent tool usage, and marks terminal errors", async () => {
   const { createOracleExtension } = await loadRoleTestUtils("oracle");
   const firstUsage = {
@@ -132,7 +142,7 @@ test("oracle aggregates usage across fallback attempts, exposes parent tool usag
     totalTokens: 32,
     cost: { input: 0.3, output: 0.4, cacheRead: 0.03, cacheWrite: 0.04, total: 0.77 },
   };
-  const { spawnImpl } = createSpawnQueue([
+  const { spawnImpl, invocations } = createSpawnQueue([
     {
       start(proc) {
         emitJsonLines(proc, [
@@ -175,6 +185,7 @@ test("oracle aggregates usage across fallback attempts, exposes parent tool usag
   );
 
   assert.equal(result.content[0].text, "oracle success");
+  assertFallbackModels(invocations, result);
   assert.deepEqual(result.usage, {
     input: 34,
     output: 9,
@@ -242,7 +253,7 @@ test("contrarian aggregates usage across fallback attempts, exposes parent tool 
     totalTokens: 18,
     cost: { input: 0.11, output: 0.12, cacheRead: 0.01, cacheWrite: 0.02, total: 0.26 },
   };
-  const { spawnImpl } = createSpawnQueue([
+  const { spawnImpl, invocations } = createSpawnQueue([
     {
       start(proc) {
         emitJsonLines(proc, [
@@ -285,6 +296,7 @@ test("contrarian aggregates usage across fallback attempts, exposes parent tool 
   );
 
   assert.equal(result.content[0].text, "contrarian success");
+  assertFallbackModels(invocations, result);
   assert.deepEqual(result.usage, {
     input: 20,
     output: 7,
