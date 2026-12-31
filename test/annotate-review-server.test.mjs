@@ -188,38 +188,25 @@ test("review asset discovery walks from extension packages to independently inst
 });
 
 test("Tailwind and Monaco discovery failures remain independent and actionable", async () => {
-  const missingTailwindDir = path.join(tempRoot, "missing-tailwind", "package");
-  const missingMonacoDir = path.join(tempRoot, "missing-monaco", "package");
-  await mkdir(missingTailwindDir, { recursive: true });
-  await mkdir(
-    path.join(tempRoot, "missing-tailwind", "node_modules", "monaco-editor", "min", "vs"),
-    { recursive: true },
+  const noTailwind = await createPackageLayout("missing-tailwind");
+  await rm(path.dirname(noTailwind.tailwindPackagePath), { recursive: true });
+  assert.equal(
+    resolveMonacoVsDirectory(noTailwind.extensionDir),
+    await realpath(noTailwind.monacoVsDirectory),
   );
-  await mkdir(
-    path.join(tempRoot, "missing-monaco", "node_modules", "@tailwindcss", "browser", "dist"),
-    { recursive: true },
-  );
-  await writeFile(
-    path.join(
-      tempRoot,
-      "missing-monaco",
-      "node_modules",
-      "@tailwindcss",
-      "browser",
-      "dist",
-      "index.global.js",
-    ),
-    "tailwind",
-  );
+  const tailwindError = /Unable to locate packaged @tailwindcss\/browser runtime/;
+  assert.throws(() => resolveTailwindBrowserPath(noTailwind.extensionDir), tailwindError);
+  assert.throws(() => resolveReviewUiAssetPaths(noTailwind.extensionDir), tailwindError);
 
-  assert.throws(
-    () => resolveTailwindBrowserPath(missingTailwindDir),
-    /Unable to locate packaged @tailwindcss\/browser runtime/,
+  const noMonaco = await createPackageLayout("missing-monaco");
+  await rm(path.dirname(noMonaco.monacoPackagePath), { recursive: true });
+  assert.equal(
+    resolveTailwindBrowserPath(noMonaco.extensionDir),
+    await realpath(noMonaco.tailwindPath),
   );
-  assert.throws(
-    () => resolveMonacoVsDirectory(missingMonacoDir),
-    /Unable to locate packaged monaco-editor runtime/,
-  );
+  const monacoError = /Unable to locate packaged monaco-editor runtime/;
+  assert.throws(() => resolveMonacoVsDirectory(noMonaco.extensionDir), monacoError);
+  assert.throws(() => resolveReviewUiAssetPaths(noMonaco.extensionDir), monacoError);
 });
 
 test("asset discovery rejects incompatible dependency versions", async () => {
