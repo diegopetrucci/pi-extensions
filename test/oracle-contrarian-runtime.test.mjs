@@ -650,6 +650,45 @@ for (const role of ["oracle", "contrarian"]) {
     assert.match(result.error, /without returning any text/);
   });
 
+  test(`${role} clears an armed escalation timer on exit before close`, async (t) => {
+    const utils = await loadRoleTestUtils(role);
+    const run = role === "oracle" ? utils.runOracle : utils.runContrarian;
+    const selection = {
+      modelRef: "anthropic/claude-sonnet-5",
+      provider: "anthropic",
+      modelId: "claude-sonnet-5",
+      thinkingLevel: "high",
+      autoSelected: true,
+      selectionReason: "test",
+    };
+    await withFakeTimers(t, async (timers) => {
+      const controller = new AbortController();
+      const { calls, spawnImpl } = createSpawnQueue([{ start() {} }]);
+      const pending = run(
+        selection,
+        { task: "cancel" },
+        controller.signal,
+        undefined,
+        "/repo",
+        spawnImpl,
+      );
+      controller.abort();
+      const [proc] = calls;
+      assert.deepEqual(proc.killSignals, ["SIGTERM"]);
+      assert.equal(timers.length, 1);
+      assert.equal(timers[0].cleared, false);
+
+      proc.signalCode = "SIGTERM";
+      proc.emit("exit", null, proc.signalCode);
+      assert.equal(timers[0].cleared, true);
+      proc.emit("close", null, proc.signalCode);
+      const result = await pending;
+      assert.equal(result.ok, false);
+      assert.match(result.error, /was aborted/);
+      assert.deepEqual(proc.killSignals, ["SIGTERM"]);
+    });
+  });
+
   test(`${role} reports signal termination instead of returning an intermediate answer`, async () => {
     const utils = await loadRoleTestUtils(role);
     const register =
