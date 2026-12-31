@@ -100,14 +100,15 @@ test("computeCacheCostModel: no tail and no removal is a trivial (already break-
   assert.equal(result.breakEvenCalls, 0);
 });
 
-test("computeCacheCostModel clamps an out-of-range cachedPriceRatio to a safe default", () => {
+test("computeCacheCostModel clamps a finite negative cachedPriceRatio to zero", () => {
   const result = computeCacheCostModel({
     tailTokensAfterEarliestChange: 100,
     tokensRemoved: 100,
     cachedPriceRatio: -5,
   });
-  assert.ok(Number.isFinite(result.penalty));
-  assert.ok(result.penalty >= 0);
+  assert.equal(result.penalty, 100);
+  assert.equal(result.recurringSaving, 0);
+  assert.equal(result.breakEvenCalls, Infinity);
 });
 
 // ---------------------------------------------------------------------------
