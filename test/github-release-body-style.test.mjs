@@ -108,9 +108,8 @@ test("stripHtmlComments never leaves a comment opener", () => {
 });
 
 test("current and newer release docs follow the public body style", () => {
-  const current = parseVersion(
-    JSON.parse(readFileSync(new URL("package.json", root), "utf8")).version,
-  );
+  const version = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).version;
+  const current = parseVersion(version);
   assert.ok(current, "root package.json version must be plain semver");
   const checked = [];
   for (const name of readdirSync(new URL("docs/", root))) {
@@ -120,5 +119,6 @@ test("current and newer release docs follow the public body style", () => {
     const problems = checkReleaseBodyStyle(readFileSync(new URL(`docs/${name}`, root), "utf8"));
     assert.deepEqual(problems, [], `${name}: ${problems.join("; ")}`);
   }
-  assert.ok(checked.length > 0, "expected a release body for the current version");
+  const expected = "github-release-v" + version + ".md";
+  assert.ok(checked.includes(expected), "missing current release body " + expected);
 });
