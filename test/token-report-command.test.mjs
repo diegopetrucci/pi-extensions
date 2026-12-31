@@ -550,28 +550,16 @@ test("buildTokensReportHtml section order is: Overview, Tools/MCP, Cache misses,
   const analysis = makeMinimalAnalysis();
   const html = buildTokensReportHtml(analysis, { generatedAt: "2026-07-12T00:00:00Z" });
 
-  const overviewIdx = html.indexOf("<h2>Overview</h2>");
-  const toolsMcpIdx = html.indexOf("<h2>Tools/MCP</h2>");
-  const cacheMissesIdx = html.indexOf("<h2>Cache misses</h2>");
-  const timelineIdx = html.indexOf("<h2>Timeline</h2>");
-  const agentsIdx = html.indexOf("<h2>Models</h2>");
-  const cacheIdx = html.indexOf("<h2>Cache</h2>");
-  const caveatsIdx = html.indexOf("<h2>Caveats</h2>");
-
-  assert.ok(overviewIdx !== -1, "Overview section present");
-  assert.ok(toolsMcpIdx !== -1, "Tools/MCP section present");
-  assert.ok(cacheMissesIdx !== -1, "Cache misses section present");
-  assert.ok(timelineIdx !== -1, "Timeline section present");
-  assert.ok(agentsIdx !== -1, "Models section present");
-  assert.ok(cacheIdx !== -1, "Cache section present");
-  assert.ok(caveatsIdx !== -1, "Caveats section present");
-
-  assert.ok(overviewIdx < toolsMcpIdx, "Overview before Tools/MCP");
-  assert.ok(toolsMcpIdx < cacheMissesIdx, "Tools/MCP before Cache misses");
-  assert.ok(cacheMissesIdx < timelineIdx, "Cache misses before Timeline");
-  assert.ok(timelineIdx < agentsIdx, "Timeline before Models");
-  assert.ok(agentsIdx < cacheIdx, "Models before Cache");
-  assert.ok(cacheIdx < caveatsIdx, "Cache before Caveats");
+  const headings = Array.from(html.matchAll(/<h2>([^<]*)<\/h2>/g), (match) => match[1]);
+  assert.deepEqual(headings, [
+    "Overview",
+    "Tools/MCP",
+    "Cache misses",
+    "Timeline",
+    "Models",
+    "Cache",
+    "Caveats",
+  ]);
 });
 
 // ---------------------------------------------------------------------------
@@ -637,13 +625,6 @@ test("buildTokensReportHtml renders Cache misses section with cards and worst ta
       "Extra cost": "$0.0045",
     },
   ]);
-
-  // Section is positioned after Tools/MCP and before Timeline
-  const toolsMcpIdx = html.indexOf("<h2>Tools/MCP</h2>");
-  const cacheMissesIdx = html.indexOf("<h2>Cache misses</h2>");
-  const timelineIdx = html.indexOf("<h2>Timeline</h2>");
-  assert.ok(toolsMcpIdx < cacheMissesIdx, "Cache misses after Tools/MCP");
-  assert.ok(cacheMissesIdx < timelineIdx, "Cache misses before Timeline");
 });
 
 for (const [previous, current, idleMs, rendered] of [
