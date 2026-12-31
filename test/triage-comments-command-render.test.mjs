@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { initTheme } from "@earendil-works/pi-coding-agent";
+import { createRuntimeFixture } from "./support/subagent-runtime.mjs";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import { DefaultResourceLoader, initTheme } from "@earendil-works/pi-coding-agent";
 import { createExtensionHarness, getCommand, completionValues } from "./extension-test-helpers.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -256,7 +258,9 @@ test("triage-comments filters late REST replies by thread and keeps unmatched re
   assert.doesNotMatch(message, /Late resolved reply|Late outdated reply/);
 });
 
-test("triage_comments tool rejects missing model and invalid input before launching triage work", async () => {
+test("triage_comments tool rejects missing model and invalid input before launching triage work", async (t) => {
+  const { run, faux } = await createRuntimeFixture(t);
+  const reload = t.mock.method(DefaultResourceLoader.prototype, "reload");
   const harness = createTriageHarness();
   triageCommentsExtension(harness.pi);
 
@@ -277,7 +281,10 @@ test("triage_comments tool rejects missing model and invalid input before launch
     /expected comments to include at least one non-empty comment body/,
   );
 
-  assert.deepEqual(harness.execCalls, []);
+  assert.equal(reload.mock.callCount(), 0);
+  faux.setResponses([() => fauxAssistantMessage("triaged")]);
+  assert.equal((await run("triage-comments")).details.status, "done");
+  assert.ok(reload.mock.callCount() > 0);
 });
 
 test("triage_comments renderCall summarizes selected comments and PR context", async () => {
