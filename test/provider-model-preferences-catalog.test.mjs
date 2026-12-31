@@ -1216,20 +1216,20 @@ test("specific frontier spellings precede ambiguous generations in every affecte
   }
 
   for (const [file, patterns] of Object.entries(frontierByRole)) {
-    const astra = patterns.indexOf("gpt-6-astra");
-    const sol = patterns.indexOf("gpt-6-sol");
-    const luna = patterns.indexOf("gpt-6-luna");
-    assert.ok(
-      astra >= 0 && astra < sol && astra < luna,
-      `${file} violated cross-provider Astra tier precedence`,
-    );
-    assert.ok(sol < luna, `${file} placed cross-provider Sol below Luna`);
-    assert.ok(
-      patterns.indexOf("grok-4.7") < patterns.indexOf("grok-4.6"),
-      `${file} placed cross-provider Grok 4.7 after Grok 4.6`,
-    );
-    assert.ok(patterns.indexOf("claude-opus-5-5") < patterns.indexOf("claude-opus-5"));
-    assert.ok(patterns.indexOf("claude-opus-5.5") < patterns.indexOf("claude-opus-5"));
+    const rank = (name) => {
+      const index = patterns.indexOf(name);
+      assert.notEqual(index, -1, `${file} is missing ${name}`);
+      return index;
+    };
+    for (const [upper, lower] of [
+      ["gpt-6-astra", "gpt-6-sol"],
+      ["gpt-6-sol", "gpt-6-luna"],
+      ["grok-4.7", "grok-4.6"],
+      ["claude-opus-5-5", "claude-opus-5"],
+      ["claude-opus-5.5", "claude-opus-5"],
+    ]) {
+      assert.ok(rank(upper) < rank(lower), `${file} must rank ${upper} above ${lower}`);
+    }
   }
 });
 
