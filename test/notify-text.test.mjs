@@ -212,6 +212,9 @@ for (const [kind, link] of [
   ["a wrapped escaped opening parenthesis", "[notes](\n  https://example.test/a\\(b\n)"],
   ["a wrapped escaped closing parenthesis and title", "[notes](\n  /a\\)b\n  (Read me)\n)"],
   ["a nested image destination and title", '![notes](/a_(b_(c\\)d)) "Read ) here")'],
+  ["a linked image", "[![notes](badge.svg)](https://ci.test/run)"],
+  ["a wrapped linked image", "[![notes](\n  badge.svg\n)](\n  /run_(a_(b))\n  'Title'\n)"],
+  ["a linked image with a title", '[![notes](badge.svg "status")](/run "Result")'],
   ["a wrapped nested destination and title", "[notes](/a_(b_(c))\n  'Read ( here')"],
 ]) {
   test(`notify keeps ${kind} out of both previews`, async (t) => {
