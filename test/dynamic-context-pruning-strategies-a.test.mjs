@@ -288,7 +288,7 @@ test("pipeline applies error-input purge: args replaced, error output text prese
       m.content.some((b) => b.type === "toolCall" && b.id === "err1"),
   );
   const toolCallBlock = assistantMsg.content.find((b) => b.id === "err1");
-  assert.notDeepEqual(toolCallBlock.arguments, { stderr: "x".repeat(5000) });
+  assert.equal(Object.hasOwn(toolCallBlock.arguments, "stderr"), false);
   assert.equal(toolCallBlock.arguments.pruned, true);
 
   const resultMsg = result.messages.find((m) => m.role === "toolResult" && m.toolCallId === "err1");
@@ -354,7 +354,7 @@ test("pipeline never purges an error input whose args match a protected path glo
       m.content.some((b) => b.type === "toolCall" && b.id === "err1"),
   );
   const toolCallBlock = assistantMsg.content.find((b) => b.id === "err1");
-  assert.equal(toolCallBlock.arguments.path, "/repo/.env");
+  assert.deepEqual(toolCallBlock.arguments, { path: "/repo/.env", extra: "x".repeat(5000) });
 });
 
 test("pipeline never purges an error input still inside the recency window", () => {
