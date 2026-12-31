@@ -1,6 +1,6 @@
 {
   "name": "@diegopetrucci/pi-oracle",
-  "version": "0.1.46",
+  "version": "0.1.47",
   "description": "An Amp-style oracle extension for pi that consults the strongest reasoning model on your current provider.",
   "keywords": [
     "pi-package",
@@ -16,6 +16,7 @@
     "directory": "extensions/oracle"
   },
   "files": [
+    "preference-completions.ts",
     "string-enum.ts",
     "duration.ts",
     "cli-role.ts",

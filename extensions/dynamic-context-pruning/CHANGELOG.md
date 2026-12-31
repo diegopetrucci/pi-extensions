@@ -2,6 +2,14 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.21] - 2026-12-31
+
+- A successful read is now pruned as a duplicate only when a later identical read succeeded and delivered at least as much of the file. A newer failed or shorter read doesn't undo an earlier one that did.
+- A saved automatic duplicate or superseded-file decision applies only while a replacement is still in the current context. Otherwise the original result is sent again. Its placeholder stays unchanged while the call it names is in context, and is rewritten only once that call has left.
+- A read whose `offset` or `limit` isn't a positive whole number no longer counts towards one read covering another, so identical successful reads with such a range (for example `offset: 0`) are no longer treated as duplicates.
+- File operations that spell the same path differently, such as with `~` or a `file://` URL, are matched as Pi's tools resolve them.
+- The offline benchmark no longer needs the Pi SDK installed.
+
 ## [0.1.20] - 2026-12-27
 
 - Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).

@@ -1,6 +1,6 @@
 {
   "name": "@diegopetrucci/pi-test-runner",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "A standalone pi extension that adds a test_runner subagent tool that runs exact validation steps in an isolated child agent.",
   "keywords": [
     "pi-package",
@@ -19,6 +19,7 @@
     "read-range.ts",
     "duration.ts",
     "isolated-session.ts",
+    "single-model.ts",
     "version.ts",
     "mcp-names.ts",
     "index.ts",

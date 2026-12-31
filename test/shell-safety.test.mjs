@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -85,7 +85,7 @@ function createNestedChainTool() {
       const text = outcome.result.content
         .filter((block) => block.type === "text")
         .map((block) => block.text)
-        .join("\\n");
+        .join("\n");
       return {
         content: [{ type: "text", text }],
         details: { childIsError: outcome.isError },
@@ -97,7 +97,7 @@ function createNestedChainTool() {
 async function createPi99HostFixture(t, { responses, tools, customTools = [] }) {
   const cwd = mkdtempSync(path.join(os.tmpdir(), "pi-0-99-permission-fixture-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(path.join(cwd, "fixture.txt"), "nested-safe\\n");
+  writeFileSync(path.join(cwd, "fixture.txt"), "nested-safe\n");
   const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
   const settingsManager = SettingsManager.create(cwd, cwd);
   const modelRuntime = await ModelRuntime.create({
@@ -664,7 +664,6 @@ test("permission-gate blocks destructive rm variants and shell wrappers when no 
 
 test("permission-gate keeps wrapper handling shallow with explicit expected outcomes", async () => {
   const permissionGate = await loadExtension("extensions/permission-gate/index.ts");
-  let prompted = false;
   const { pi, handlers } = createPi();
   permissionGate(pi);
 
@@ -733,27 +732,27 @@ test("permission-gate keeps wrapper handling shallow with explicit expected outc
   ];
 
   for (const { command, blocked } of expectedOutcomes) {
+    let selectCalls = 0;
     const result = await toolCallHandler(
       { toolName: "bash", input: { command } },
       {
         hasUI: true,
         ui: {
           async select() {
-            prompted = true;
+            selectCalls += 1;
             return "No";
           },
         },
       },
     );
 
+    assert.equal(selectCalls, blocked ? 1 : 0, `select calls for ${command}`);
     if (blocked) {
       assert.deepEqual(result, { block: true, reason: "Blocked by user" }, command);
     } else {
       assert.equal(result, undefined, command);
     }
   }
-
-  assert.equal(prompted, true);
 });
 
 test("permission-gate blocks malformed shell inputs without prompting", async () => {
@@ -1396,6 +1395,8 @@ return results.map((entry) => entry.status === "fulfilled" ? entry.value : Strin
 
   try {
     mkdirSync(path.join(fixture.cwd, ".git"));
+    const editPath = path.join(fixture.cwd, ".git", "pi-dzb7-no-edit");
+    writeFileSync(editPath, "x");
     await fixture.session.agent.prompt("run nested fixture");
 
     const parentResult = fixture.session.agent.state.messages.find(
@@ -1420,7 +1421,7 @@ return results.map((entry) => entry.status === "fulfilled" ? entry.value : Strin
     assert.match(nestedCalls.get("codemode-root/3").error, /Protected path blocked/);
     assert.match(nestedCalls.get("codemode-root/7").error, /Unsupported powershell tool blocked/);
     assert.equal(existsSync(path.join(fixture.cwd, ".git", "pi-dzb7-no-write")), false);
-    assert.equal(existsSync(path.join(fixture.cwd, ".git", "pi-dzb7-no-edit")), false);
+    assert.equal(readFileSync(editPath, "utf8"), "x");
 
     const nestedToolCalls = fixture.events.filter(
       (event) => event.type === "tool_call" && event.parentToolCallId,
@@ -1454,6 +1455,8 @@ return results.map((entry) => entry.status === "fulfilled" ? entry.value : Strin
       (event) => event.toolCallId === "codemode-root/4",
     );
     assert.equal(safeBashResult.structuredContent.output, "nested-safe");
+    const chainResult = nestedToolResults.find((event) => event.toolCallId === "codemode-root/6");
+    assert.deepEqual(chainResult.content, ["chain-safe"]);
     const executionEnds = fixture.events.filter(
       (event) => event.type === "tool_execution_end" && event.parentToolCallId,
     );

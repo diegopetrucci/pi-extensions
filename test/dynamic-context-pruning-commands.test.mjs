@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import os from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { setupAgentDir } from "./support/environment.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const modulePath = path.join(repoRoot, "extensions/dynamic-context-pruning/index.ts");
@@ -36,25 +36,6 @@ const {
   computeCacheCostModel,
   default: dynamicContextPruningExtension,
 } = dcp;
-
-function setEnv(t, key, value) {
-  const original = process.env[key];
-  if (value === undefined) delete process.env[key];
-  else process.env[key] = value;
-  t.after(() => {
-    if (original === undefined) delete process.env[key];
-    else process.env[key] = original;
-  });
-}
-
-function setupAgentDir(t) {
-  const rootDir = mkdtempSync(path.join(os.tmpdir(), "dynamic-context-pruning-commands-test-"));
-  const agentDir = path.join(rootDir, "agent");
-  mkdirSync(path.join(agentDir, "extensions"), { recursive: true });
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  return agentDir;
-}
 
 function decisionEntry(decision, overrides = {}) {
   return {
@@ -334,7 +315,7 @@ test("applyContextPruningConfigMutation is pure (does not mutate the input confi
 // ---------------------------------------------------------------------------
 
 test("a /context-pruning config mutation round-trips through writeConfig/readConfig", async (t) => {
-  setupAgentDir(t);
+  const { configPath } = setupAgentDir(t, "dynamic-context-pruning");
   const base = await dcp.__testing.readConfig();
   const { config: afterOff } = applyContextPruningConfigMutation(base, {
     kind: "enabled",
@@ -342,7 +323,7 @@ test("a /context-pruning config mutation round-trips through writeConfig/readCon
   });
   await dcp.__testing.writeConfig(afterOff);
 
-  const raw = JSON.parse(readFileSync(dcp.__testing.getConfigPath(), "utf8"));
+  const raw = JSON.parse(readFileSync(configPath, "utf8"));
   assert.equal(raw.enabled, false);
 
   const reloaded = await dcp.__testing.readConfig();

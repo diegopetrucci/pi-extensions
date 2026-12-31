@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   closeSync,
@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
+import { execFileSync } from "./support/fixture-process.mjs";
 
 const options = {
   timeout: 20_000,
@@ -73,6 +74,8 @@ function fixture(t) {
     const child = spawn(process.execPath, args, {
       cwd,
       detached,
+      timeout: options.timeout,
+      killSignal: "SIGKILL",
       env: {
         ...process.env,
         JOB: job,

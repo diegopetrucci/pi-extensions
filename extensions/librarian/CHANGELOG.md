@@ -2,6 +2,14 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.28] - 2026-12-31
+
+- Your global `APPEND_SYSTEM.md` is no longer added to the Librarian's instructions.
+- A model id in your catalog that ends like a thinking level, such as `model:high`, is now used as that model instead of being split, when you name its provider or it is on your current provider.
+- A model id containing `/`, such as `openrouter/free` or a gateway model id given without its provider, is now found. If the name starts with an available provider, that provider's models are tried first. If only other providers list the id, it must be listed by just one of them or by your current provider.
+- Usage totals now include prompt-cache refresh requests made during a run.
+- A reply still marked as pending or deferred is now an error instead of a finished answer.
+
 ## [0.1.27] - 2026-12-27
 
 - **Security:** its `gh api` check missed write methods in grouped flags (`-iXDELETE`), flags placed before `api`, and commands with a redirection.

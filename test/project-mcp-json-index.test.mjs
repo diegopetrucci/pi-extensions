@@ -17,11 +17,12 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import extension from "../extensions/project-mcp-json/index.ts";
+import { setAgentDirEnv } from "./support/environment.mjs";
 
 // ---------------------------------------------------------------------------
 // Temp directory + environment helpers
@@ -35,18 +36,6 @@ function setupTempDirs(t) {
   mkdirSync(projectDir, { recursive: true });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return { root, agentDir, projectDir };
-}
-
-function setAgentDirEnv(t, agentDir) {
-  const original = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  t.after(() => {
-    if (original === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
-    } else {
-      process.env.PI_CODING_AGENT_DIR = original;
-    }
-  });
 }
 
 /**
@@ -134,7 +123,7 @@ async function fireSessionStart(handlers, ctx) {
   await handler({ type: "session_start", reason: "startup" }, ctx);
 }
 
-async function startWithServers(t, mcpServers) {
+async function startWithServers(t, mcpServers, { hasUI = true } = {}) {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
   createPiResources(projectDir);
@@ -142,7 +131,7 @@ async function startWithServers(t, mcpServers) {
 
   const { pi, handlers, registered } = makePi();
   extension(pi);
-  const { ctx, notifications } = makeCtx({ cwd: projectDir });
+  const { ctx, notifications } = makeCtx({ cwd: projectDir, hasUI });
   await fireSessionStart(handlers, ctx);
   return { registered, notifications };
 }
@@ -165,20 +154,33 @@ const STDIO_MCP_JSON = JSON.stringify({
 // Tests: basic trust gate
 // ---------------------------------------------------------------------------
 
-test("untrusted project: does not read or register any server", async (t) => {
-  const { agentDir, projectDir } = setupTempDirs(t);
-  setAgentDirEnv(t, agentDir);
+function watchProjectConfig(t, projectDir) {
+  const target = path.join(projectDir, ".mcp.json");
+  const read = t.mock.method(fs, "readFileSync");
+  return () => read.mock.calls.some(({ arguments: [file] }) => file === target);
+}
 
-  writeFileSync(path.join(projectDir, ".mcp.json"), STDIO_MCP_JSON);
+for (const trusted of [false, true]) {
+  test(`Pi resources present: project trust ${trusted ? "allows" : "prevents"} reading and registering .mcp.json`, async (t) => {
+    const { agentDir, projectDir } = setupTempDirs(t);
+    setAgentDirEnv(t, agentDir);
+    createPiResources(projectDir);
+    writeFileSync(path.join(projectDir, ".mcp.json"), STDIO_MCP_JSON);
+    const wasRead = watchProjectConfig(t, projectDir);
 
-  const { pi, handlers, registered } = makePi();
-  extension(pi);
+    const { pi, handlers, registered } = makePi();
+    extension(pi);
+    const { ctx, notifications } = makeCtx({ cwd: projectDir, isProjectTrusted: () => trusted });
+    await fireSessionStart(handlers, ctx);
 
-  const { ctx } = makeCtx({ cwd: projectDir, isProjectTrusted: () => false });
-  await fireSessionStart(handlers, ctx);
-
-  assert.equal(registered.length, 0, "should not register any server for untrusted project");
-});
+    assert.equal(wasRead(), trusted);
+    assert.deepEqual(
+      registered.map((server) => server.name),
+      trusted ? ["myserver"] : [],
+    );
+    assert.deepEqual(notifications, []);
+  });
+}
 
 test("trusted project + no .mcp.json: does nothing", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
@@ -197,27 +199,8 @@ test("trusted project + no .mcp.json: does nothing", async (t) => {
 });
 
 // ---------------------------------------------------------------------------
-// Tests: Pi resource branch (step 2a)
+// Tests: configuration validation before registration
 // ---------------------------------------------------------------------------
-
-test("hasTrustRequiringProjectResources=true: loads .mcp.json without checking trust store", async (t) => {
-  const { agentDir, projectDir } = setupTempDirs(t);
-  setAgentDirEnv(t, agentDir);
-
-  // Create Pi resource so hasTrustRequiringProjectResources returns true
-  createPiResources(projectDir);
-  writeFileSync(path.join(projectDir, ".mcp.json"), STDIO_MCP_JSON);
-  // No trust.json, no settings.json — should still load
-
-  const { pi, handlers, registered } = makePi();
-  extension(pi);
-
-  const { ctx } = makeCtx({ cwd: projectDir });
-  await fireSessionStart(handlers, ctx);
-
-  assert.equal(registered.length, 1, "should register server when Pi resources exist");
-  assert.equal(registered[0].name, "myserver");
-});
 
 test("empty defaults skip only servers with an empty expanded command or url", async (t) => {
   const saved = process.env.PI_TEST_MCP_UNSET;
@@ -319,7 +302,7 @@ test("savedTrust=true (ancestor path): loads .mcp.json", async (t) => {
   assert.equal(registered[0].name, "myserver");
 });
 
-test("savedTrust=false: skips .mcp.json without notification", async (t) => {
+test("savedTrust=false: does not read .mcp.json, register or notify", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
 
@@ -331,7 +314,10 @@ test("savedTrust=false: skips .mcp.json without notification", async (t) => {
   extension(pi);
 
   const { ctx, notifications } = makeCtx({ cwd: projectDir });
+  const wasRead = watchProjectConfig(t, projectDir);
   await fireSessionStart(handlers, ctx);
+
+  assert.equal(wasRead(), false);
 
   assert.equal(registered.length, 0, "should not register when saved trust is false");
   assert.equal(notifications.length, 0, "should not notify when explicitly untrusted");
@@ -359,7 +345,7 @@ test("defaultProjectTrust=always: loads .mcp.json when no resources, no saved tr
   assert.equal(registered[0].name, "myserver");
 });
 
-test("defaultProjectTrust=never: skips .mcp.json without notification", async (t) => {
+test("defaultProjectTrust=never: does not read .mcp.json, register or notify", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
 
@@ -370,7 +356,10 @@ test("defaultProjectTrust=never: skips .mcp.json without notification", async (t
   extension(pi);
 
   const { ctx, notifications } = makeCtx({ cwd: projectDir });
+  const wasRead = watchProjectConfig(t, projectDir);
   await fireSessionStart(handlers, ctx);
+
+  assert.equal(wasRead(), false);
 
   assert.equal(registered.length, 0, "should not register when defaultProjectTrust=never");
   assert.equal(notifications.length, 0, "should not notify when defaultProjectTrust=never");
@@ -436,42 +425,6 @@ test("no settings.json: defaults to ask behaviour (skips with UI notify)", async
     notifications.some((n) => n.message.includes("/trust")),
     "should emit /trust notification when no settings (defaulting to ask)",
   );
-});
-
-// ---------------------------------------------------------------------------
-// Tests: no read when skipped
-// ---------------------------------------------------------------------------
-
-test("savedTrust=false: does not attempt to read .mcp.json (no error on absent file)", async (t) => {
-  const { agentDir, projectDir } = setupTempDirs(t);
-  setAgentDirEnv(t, agentDir);
-
-  // No .mcp.json file — if we tried to read it and it were absent, no error should occur
-  writeTrustStore(agentDir, { [projectDir]: false });
-
-  const { pi, handlers, registered } = makePi();
-  extension(pi);
-
-  const { ctx, notifications } = makeCtx({ cwd: projectDir });
-  // Should not throw even without .mcp.json, since we skip before reading
-  await assert.doesNotReject(() => fireSessionStart(handlers, ctx));
-  assert.equal(registered.length, 0);
-  assert.equal(notifications.length, 0);
-});
-
-test("defaultProjectTrust=never: does not attempt to read .mcp.json", async (t) => {
-  const { agentDir, projectDir } = setupTempDirs(t);
-  setAgentDirEnv(t, agentDir);
-
-  // No .mcp.json — if we tried to read it, it would throw; no error expected
-  writeGlobalSettings(agentDir, "never");
-
-  const { pi, handlers, registered } = makePi();
-  extension(pi);
-
-  const { ctx } = makeCtx({ cwd: projectDir });
-  await assert.doesNotReject(() => fireSessionStart(handlers, ctx));
-  assert.equal(registered.length, 0);
 });
 
 // ---------------------------------------------------------------------------
@@ -570,6 +523,19 @@ test("parse warning + no UI: does not notify", async (t) => {
   assert.equal(notifications.length, 0, "parse warnings must not notify without UI");
 });
 
+test("headless startup skips an invalid server and registers its valid peer silently", async (t) => {
+  const { registered, notifications } = await startWithServers(
+    t,
+    { invalid: { command: "" }, valid: { command: "node" } },
+    { hasUI: false },
+  );
+  assert.deepEqual(
+    registered.map((server) => server.name),
+    ["valid"],
+  );
+  assert.deepEqual(notifications, []);
+});
+
 test("registration failure + no UI: does not notify", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   setAgentDirEnv(t, agentDir);
@@ -577,16 +543,17 @@ test("registration failure + no UI: does not notify", async (t) => {
   writeFileSync(path.join(projectDir, ".mcp.json"), STDIO_MCP_JSON);
   createPiResources(projectDir);
 
-  const { pi, handlers, registered } = makePi();
-  pi.registerMcpServer = () => {
+  const { pi, handlers } = makePi();
+  pi.registerMcpServer = t.mock.fn(() => {
     throw new Error("internal-pi-error-detail-xyz");
-  };
+  });
   extension(pi);
 
   const { ctx, notifications } = makeCtx({ cwd: projectDir, hasUI: false });
   await fireSessionStart(handlers, ctx);
 
-  assert.equal(registered.length, 0);
+  assert.equal(pi.registerMcpServer.mock.callCount(), 1);
+  assert.equal(pi.registerMcpServer.mock.calls[0].arguments[0], "myserver");
   assert.equal(notifications.length, 0, "registration failures must not notify without UI");
 });
 
@@ -613,24 +580,10 @@ test("registration-failure warning: very long server name is truncated, not emit
   const { ctx, notifications } = makeCtx({ cwd: projectDir });
   await fireSessionStart(handlers, ctx);
 
-  assert.ok(
-    notifications.some((n) => n.type === "warning"),
-    "should emit a warning on registration failure",
-  );
-  for (const n of notifications) {
-    if (n.type === "warning") {
-      assert.ok(
-        !n.message.includes(longName),
-        "full 100-char name must not appear verbatim in warning",
-      );
-      // The truncated prefix (80 chars + \u2026) must appear
-      assert.ok(
-        n.message.includes("a".repeat(80)),
-        "truncated 80-char prefix should appear in warning",
-      );
-      assert.ok(n.message.includes("\u2026"), "ellipsis must follow the truncated name");
-    }
-  }
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].type, "warning");
+  assert.match(notifications[0].message, /"a{80}…"/);
+  assert.ok(!notifications[0].message.includes(longName));
 });
 
 // ---------------------------------------------------------------------------
@@ -715,12 +668,7 @@ test("pi.registerMcpServer absent + UI: emits one Pi >=1.0 required notice, regi
   await handler({ type: "session_start", reason: "startup" }, ctx);
 
   assert.equal(notifications.length, 1, "should emit exactly one notice");
-  assert.ok(
-    notifications[0].message.toLowerCase().includes("pi >=1.0") ||
-      notifications[0].message.toLowerCase().includes("pi >= 1.0") ||
-      notifications[0].message.toLowerCase().includes("1.0"),
-    "notice should mention Pi 1.0 requirement",
-  );
+  assert.match(notifications[0].message, /\bPi\s*>=\s*1\.0(?=\s|$)/);
   assert.equal(notifications[0].type, "info", "notice should use info level");
 });
 

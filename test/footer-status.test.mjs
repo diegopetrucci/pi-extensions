@@ -7,6 +7,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
+import { setAgentDirEnv } from "./support/environment.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -291,14 +292,6 @@ test("footer status helpers parse PR JSON and ignore invalid payloads", async (t
           number: 17,
         },
       );
-      assert.equal(
-        testing.parsePullRequestJson('{"number":42,"headRefName":"other"}', "feature"),
-        undefined,
-      );
-      assert.equal(
-        testing.parsePullRequestJson('{"number":42,"headRefName":"other"}', "42"),
-        undefined,
-      );
       assert.deepEqual(testing.parsePullRequestJson('{"number":"44"}'), { number: "44" });
       assert.equal(testing.parsePullRequestJson(""), undefined);
       assert.equal(testing.parsePullRequestJson("not json"), undefined);
@@ -457,11 +450,7 @@ test("footer status caches use fake runners and clocks without invoking real git
         calls.map(({ command, args, cwd }) => ({ command, args, cwd })),
         [
           { command: "git", args: [...testing.GIT_STATUS_ARGS], cwd: "/tmp/footer-status" },
-          {
-            command: "gh",
-            args: [...testing.GH_PR_VIEW_ARGS, "feature/footer-tests"],
-            cwd: "/tmp/footer-status",
-          },
+          { command: "gh", args: ["pr", "view", "--json", "number"], cwd: "/tmp/footer-status" },
         ],
       );
 
@@ -486,6 +475,34 @@ test("footer status caches use fake runners and clocks without invoking real git
 
       cache.dispose();
       assert.equal(fakeClock.handles[0].cleared, true);
+    });
+  }
+});
+
+test("footer caches show a PR whose head name differs from the local branch", async (t) => {
+  for (const { name, testing } of suites) {
+    await t.test(name, async (t) => {
+      // Fork checkouts can rename the branch; gh resolves the PR from its upstream settings.
+      const { calls, runner } = createScriptedRunner([
+        {
+          command: "git",
+          result: { stdout: createStatusOutput({ branch: "pr-42" }), stderr: "", exitCode: 0 },
+        },
+        {
+          command: "gh",
+          result: { stdout: '{"number":42,"headRefName":"patch-1"}', stderr: "", exitCode: 0 },
+        },
+      ]);
+      const cache = new testing.GitFooterCache({
+        cwd: () => "/tmp/footer-status",
+        clock: createFakeClock().clock,
+        runner,
+      });
+      t.after(() => cache.dispose());
+
+      await cache.refresh();
+      assert.deepEqual(calls[1].args, ["pr", "view", "--json", "number"]);
+      assert.deepEqual(cache.getPullRequestSnapshot(), { number: 42 });
     });
   }
 });
@@ -1376,14 +1393,9 @@ test("minimal-footer stays stopped after disposal without detaching a replacemen
   minimalFooterModule.default({ on: (event, handler) => handlers.set(event, handler) });
   const calls = installSpawnSpy(t);
   const timers = installIntervalSpy(t);
-  const agentDir = process.env.PI_CODING_AGENT_DIR;
   const workspace = await mkdtemp(join(tmpdir(), "footer-status-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
-  process.env.PI_CODING_AGENT_DIR = workspace;
-  t.after(() => {
-    if (agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = agentDir;
-  });
+  setAgentDirEnv(t, workspace);
   let footer;
   const ctx = {
     cwd: workspace,
@@ -1505,7 +1517,7 @@ test(
         },
         {
           command: "gh",
-          args: [...gitFooterTesting.GH_PR_VIEW_ARGS, "main"],
+          args: [...gitFooterTesting.GH_PR_VIEW_ARGS],
           cwd: "/tmp/git-footer-trust",
         },
       ],

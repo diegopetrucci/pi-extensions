@@ -1,6 +1,6 @@
 {
   "name": "@diegopetrucci/pi-triage-comments",
-  "version": "0.1.24",
+  "version": "0.1.25",
   "description": "A pi extension that adds /triage-comments and a read-only triage_comments subagent tool for review-comment triage.",
   "keywords": [
     "pi-package",
@@ -17,6 +17,9 @@
     "directory": "extensions/triage-comments"
   },
   "files": [
+    "object-guards.ts",
+    "notify-command.ts",
+    "tool-history.ts",
     "duration.ts",
     "isolated-session.ts",
     "version.ts",

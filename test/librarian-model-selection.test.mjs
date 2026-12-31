@@ -43,3 +43,24 @@ test("Librarian ranks preferred families once and preserves provider exclusions 
     "standard",
   ]);
 });
+
+test("Librarian prefers the named provider's partial match over another provider's literal ID", async () => {
+  const { buildLibrarianCandidates } = await loadLibrarianTestUtils();
+  const named = { provider: "openai", id: "gpt-5.1", reasoning: true };
+  const openrouter = { provider: "openrouter", id: "openai/gpt-5", reasoning: true };
+  const vercel = { provider: "vercel-ai-gateway", id: "openai/gpt-5", reasoning: true };
+  const haiku = { provider: "anthropic", id: "claude-haiku-4-5", reasoning: true };
+  for (const available of [
+    [openrouter, haiku, named],
+    [openrouter, vercel, haiku, named],
+  ]) {
+    const [first] = await buildLibrarianCandidates(
+      createModelSelectionContext({ model: haiku, available }),
+      "openai/gpt-5",
+      "high",
+    );
+    assert.equal(first.model, named);
+    assert.equal(first.details.autoSelected, false);
+    assert.equal(first.details.thinkingLevel, "high");
+  }
+});

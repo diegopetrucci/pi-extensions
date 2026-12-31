@@ -6,20 +6,11 @@ import path from "node:path";
 import test from "node:test";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
+import { setAgentDirEnv, setEnv } from "./support/environment.mjs";
 
 const minimalFooterModule = await extensionRuntimeLoader("minimal-footer")();
 const minimalFooterExtension = minimalFooterModule.default;
 const { loadConfig, renderFooterLines } = minimalFooterModule.__testing;
-
-function setEnv(t, key, value) {
-  const original = process.env[key];
-  if (value === undefined) delete process.env[key];
-  else process.env[key] = value;
-  t.after(() => {
-    if (original === undefined) delete process.env[key];
-    else process.env[key] = original;
-  });
-}
 
 function setupTempDirs(t) {
   const rootDir = mkdtempSync(path.join(os.tmpdir(), "minimal-footer-test-"));
@@ -31,7 +22,7 @@ function setupTempDirs(t) {
   mkdirSync(path.join(projectDir, CONFIG_DIR_NAME), { recursive: true });
   mkdirSync(nestedDir, { recursive: true });
 
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
+  setAgentDirEnv(t, agentDir);
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
 
   return { agentDir, projectDir, nestedDir };

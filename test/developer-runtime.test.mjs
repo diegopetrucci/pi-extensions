@@ -5,18 +5,9 @@ import os from "node:os";
 import path from "node:path";
 
 import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
+import { createGuardHandlers } from "./extension-test-helpers.mjs";
 
 const loadRuntime = extensionRuntimeLoader("developer");
-
-function createGuardHandlers(factory) {
-  const handlers = new Map();
-  factory({
-    on(eventName, handler) {
-      handlers.set(eventName, handler);
-    },
-  });
-  return handlers;
-}
 
 test("registers the developer tool with the expected params", async () => {
   const mod = await loadRuntime();

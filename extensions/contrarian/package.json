@@ -1,6 +1,6 @@
 {
   "name": "@diegopetrucci/pi-contrarian",
-  "version": "0.1.30",
+  "version": "0.1.31",
   "description": "A read-only contrarian subagent extension for pi that stress-tests plans, designs, assumptions, and conclusions.",
   "keywords": [
     "pi-package",
@@ -16,6 +16,7 @@
     "directory": "extensions/contrarian"
   },
   "files": [
+    "preference-completions.ts",
     "string-enum.ts",
     "duration.ts",
     "cli-role.ts",

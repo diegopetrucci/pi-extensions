@@ -4,6 +4,23 @@ A pi extension that sends notifications when the agent has fully settled and is 
 
 This started from the original `notify.ts` example in [`earendil-works/pi`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/notify.ts), but now supports multiple notification channels and JSON configuration.
 
+## What a notification says
+
+- **Title:** the session's name. A session without a name uses the project folder's name.
+- **Body:** the start of the agent's last answer, as plain text on one line of at most 240 characters. Markdown marks, link addresses and code blocks are left out. An answer that is only a code block shows the start of that code.
+
+For example:
+
+| | Before | Now |
+| --- | --- | --- |
+| Title | Pi | Genealogy |
+| Body | Ready for input | The A-numbers are gone from the whole tree. They stay only in the files behind it, which need them to link people together. |
+
+The body is `Stopped before finishing` when the run was aborted, `Stopped by an error` when it failed, and `Ready for input` when the last answer has no text. The model's thinking and tool output are never included.
+
+> [!IMPORTANT]
+> The start of the agent's answer is visible on your screen in every notification. Depending on your system settings, that includes the lock screen and the notification history. To keep answers out, see [Hide the answer](#hide-the-answer).
+
 ## Supported notification channels
 
 ### Terminal notifications
@@ -65,12 +82,13 @@ Then reload pi:
 
 ## Configuration
 
-Config files are merged, with project config overriding global config:
+Config is global only. The extension reads one file and merges it over the defaults:
 
 - `~/<pi-config-dir>/agent/extensions/notify.json`
-- `<project>/<pi-config-dir>/notify.json`
 
-Here `<pi-config-dir>` is Pi's runtime config directory name (`CONFIG_DIR_NAME`; `.pi` by default). Project config is only read after Pi reports that the project is trusted.
+Here `<pi-config-dir>` is Pi's runtime config directory name (`CONFIG_DIR_NAME`; `.pi` by default).
+
+Project config (`<project>/<pi-config-dir>/notify.json`) is no longer read. Pi trusts a folder without asking when it has no protected resources of its own and no saved decision, so a repository containing only this file could run shell commands through `sound.command`. Move any project settings you want to keep to the global file.
 
 A ready-to-copy sample file is included at [`notify.example.json`](./notify.example.json).
 
@@ -80,8 +98,7 @@ Example:
 {
   "enabled": true,
   "onlyWhenInteractive": true,
-  "title": "Pi",
-  "body": "Ready for input",
+  "includeLastAssistantMessage": true,
   "channels": {
     "terminal": true,
     "desktop": true,
@@ -105,6 +122,31 @@ Example:
   }
 }
 ```
+
+### Hide the answer
+
+To show `Ready for input` instead of the answer:
+
+```json
+{
+  "includeLastAssistantMessage": false
+}
+```
+
+The title still names the session or the project folder.
+
+### Set your own title or body
+
+`title` and `body` replace the automatic texts. They are shown exactly as written, however the run ended:
+
+```json
+{
+  "title": "Pi",
+  "body": "Ready for input"
+}
+```
+
+Earlier versions of `notify.example.json` contained these two lines. If you copied that file, remove them to get the session's name and the answer.
 
 ### Running inside tmux
 
@@ -157,8 +199,9 @@ You can also customize the sound backend and options if needed.
 
 - `enabled`: master on/off switch
 - `onlyWhenInteractive`: skip notifications in print / non-UI mode
-- `title`: notification title
-- `body`: notification body
+- `title`: your own notification title; leave it out for the session's name or the project folder's name
+- `body`: your own notification body; leave it out for the automatic text
+- `includeLastAssistantMessage`: use the start of the last answer as the automatic body (default `true`)
 - `channels.terminal`: enable terminal notification output
 - `channels.desktop`: enable OS desktop notifications
 - `channels.bell`: enable terminal bell
@@ -177,6 +220,6 @@ You can also customize the sound backend and options if needed.
 
 - Hooks the `agent_settled` event so automatic retries, compaction retries, and queued follow-ups do not trigger intermediate notifications.
 - Terminal notifications are wrapped for tmux when `$TMUX` is set, which also requires `set -g allow-passthrough all` in `tmux.conf`.
-- Default message is `Pi` / `Ready for input`.
+- Control characters and terminal sequences are removed from the automatic texts, and each channel escapes what it would otherwise interpret. OSC 777 cannot carry a semicolon, so it shows a comma instead.
 - Terminal, desktop, bell, and sound channels can be enabled independently.
 - To opt into sound playback, set `channels.sound` to `true`.

@@ -2,6 +2,13 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.97] - 2026-12-31
+
+- **Security:** bundles a fix for `notify` and `brrr`. A repository that Pi trusted without asking could run a shell command through a project `notify.json`, or use a project `brrr.json` to send your notifications, including the agent's answer, to another webhook. Please update.
+- **Breaking:** project `notify.json` and `brrr.json` are no longer read. Move any settings you want to keep to the global files, `~/.pi/agent/extensions/notify.json` and `brrr.json` by default.
+- Bundles changes in other extensions, listed in their own changelogs. Among them: `oracle` and `contrarian` keep untrusted projects untrusted in their child `pi`, `dirty-repo-guard` no longer runs a repository's `fsmonitor` and `post-index-change` hooks (Git clean filters can still run), and notifications now show the session's name and the start of the answer. The answer can appear on your lock screen; set `includeLastAssistantMessage` to `false` to keep it out.
+- The development baseline stays at Pi 1.12.0 (automated checks only; no fleet certification is claimed).
+
 ## [0.1.96] - 2026-12-27
 
 - **Security:** bundles a fix for the read-only bash guard in `code-reviewer`, `diff-summarizer`, `repo-scout` and `triage-comments`: a crafted `gh` command could get a second command past it, which then ran. Related gaps are closed there and in `librarian` and `agent-workflow-audit`. Please update.

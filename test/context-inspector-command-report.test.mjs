@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import { createExtensionHarness } from "./extension-test-helpers.mjs";
+import { createExtensionHarness, getCommand, completionValues } from "./extension-test-helpers.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -112,16 +112,6 @@ function createCommandContext(
       },
     },
   };
-}
-
-function getCommand(harness, name) {
-  const command = harness.commands.get(name);
-  assert.ok(command, `expected ${name} command to be registered`);
-  return command;
-}
-
-function completionValues(result) {
-  return result?.map((entry) => entry.value) ?? [];
 }
 
 function extractReportPath(message) {

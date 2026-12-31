@@ -6,7 +6,9 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentSession } from "@earendil-works/pi-coding-agent";
 import { createRuntimeFixture } from "./support/subagent-runtime.mjs";
+import { checkBranchGuard } from "./support/inspection-runtime.mjs";
 import { accumulateAssistantMessages } from "./support/usage-accumulator.mjs";
+import { createGuardHandlers } from "./extension-test-helpers.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -15,16 +17,6 @@ async function loadTriageTestUtils() {
   const moduleUrl = pathToFileURL(path.join(repoRoot, "extensions/triage-comments/index.ts")).href;
   const extensionModule = await import(moduleUrl);
   return extensionModule.__test__;
-}
-
-function createGuardHandlers(factory) {
-  const handlers = new Map();
-  factory({
-    on(eventName, handler) {
-      handlers.set(eventName, handler);
-    },
-  });
-  return handlers;
 }
 
 test("triage-comments aggregates usage across assistant and compaction session events", async () => {
@@ -596,27 +588,9 @@ test("triage-comments runtime guard enforces read-only tools, default timeout, a
   });
 });
 
-test("triage-comments git branch guard uses a strict read-only flag allowlist", async () => {
-  const { getBlockedBashReason } = await loadTriageTestUtils();
-  for (const command of [
-    "git branch -v -dv x",
-    "git branch -dv x",
-    "git branch --del x",
-    "git branch -Mv a b",
-    "git branch --mov a b",
-  ]) {
-    assert.notEqual(getBlockedBashReason(command), undefined, command);
-  }
-  for (const command of [
-    "git branch",
-    "git branch -a",
-    "git branch -vv",
-    "git branch --show-current",
-    "git branch --contains HEAD",
-    "git branch --list 'feat/*'",
-  ]) {
-    assert.equal(getBlockedBashReason(command), undefined, command);
-  }
+test("triage-comments git branch guard uses a strict read-only flag allowlist", async (t) => {
+  const utils = await loadTriageTestUtils();
+  await checkBranchGuard(t, utils, utils.createTriageRuntimeGuardExtension);
 });
 
 test("triage accepts enterprise hosts and # references but rejects invalid PR numbers", async () => {

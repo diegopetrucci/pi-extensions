@@ -1,6 +1,6 @@
 {
   "name": "@diegopetrucci/pi-minimal-footer",
-  "version": "0.1.30",
+  "version": "0.1.31",
   "description": "A minimal custom footer for pi.",
   "keywords": [
     "pi-package",
@@ -15,6 +15,7 @@
     "directory": "extensions/minimal-footer"
   },
   "files": [
+    "object-guards.ts",
     "project-trust.ts",
     "git-references.ts",
     "config-layers.ts",

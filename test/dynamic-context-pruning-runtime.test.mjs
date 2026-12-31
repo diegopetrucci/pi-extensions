@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import register, * as dcp from "../extensions/dynamic-context-pruning/index.ts";
+import { setAgentDirEnv } from "./support/environment.mjs";
 
 const user = () => ({ role: "user", content: "next" });
 const age = (n = 4) => Array.from({ length: n }, user);
@@ -38,13 +39,8 @@ function configureSession(t) {
   if (configured.has(t)) return;
   configured.add(t);
   const agentDir = mkdtempSync(path.join(os.tmpdir(), "pruning-"));
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  t.after(() => {
-    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previous;
-    rmSync(agentDir, { recursive: true, force: true });
-  });
+  setAgentDirEnv(t, agentDir);
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
 }
 async function session(t, branch, projected = branch) {
   configureSession(t);
@@ -747,5 +743,107 @@ test("stats replay accepts own strategy labels and skips invalid savings before 
       assert.deepEqual(stats.byStrategy[label], { tokensRemoved: i, pruneCount: 1 });
       assert.ok(report.includes(label + ": " + i + " tok saved across 1 prune"));
     }
+  }
+});
+
+const file = { path: "a.txt" };
+const fileRead = (id, args = file) => tool(id, "read", args);
+// Append calls (followed by enough turns to leave the recency window) and
+// return the request's version of the first read result.
+async function extend(s, branch, ...messages) {
+  branch.push(...entries([...messages, ...age()], "n" + branch.length + "-"));
+  return (await s.context())[2].content;
+}
+
+test("a sent placeholder stays byte-identical when a third duplicate arrives", async (t) => {
+  for (const [name, args] of [
+    ["read", file],
+    ["bash", { command: "npm test" }],
+  ]) {
+    const branch = entries([user()]);
+    const s = await session(t, branch);
+    const sent = await extend(s, branch, ...tool("a", name, args), ...tool("b", name, args));
+    assert.match(sent[0].text, /call b\)/);
+    assert.deepEqual(await extend(s, branch, ...tool("c", name, args)), sent);
+  }
+});
+
+test("a named call id containing parentheses is recognised as still present", async (t) => {
+  const branch = entries([user()]);
+  const s = await session(t, branch);
+  const id = "b (call 1)";
+  const sent = await extend(s, branch, ...fileRead("a"), ...fileRead(id));
+  assert.ok(sent[0].text.endsWith(`(call ${id})]`));
+  assert.deepEqual(await extend(s, branch, ...fileRead("c")), sent);
+});
+
+test("a sent placeholder survives an edit after the superseding read", async (t) => {
+  for (const first of [file, { ...file, limit: 5 }]) {
+    const branch = entries([user()]);
+    const s = await session(t, branch);
+    const sent = await extend(s, branch, ...fileRead("a", first), ...fileRead("b"));
+    assert.match(sent[0].text, /call b\)/);
+    assert.deepEqual(await extend(s, branch, ...tool("e", "edit", file)), sent);
+  }
+});
+
+test("a failed or shorter third read keeps the first read pruned", async (t) => {
+  const failed = fileRead("c");
+  failed[1].isError = true;
+  const shorter = fileRead("c");
+  shorter[1].details = { truncation: { truncated: true, outputLines: 1 } };
+  for (const third of [failed, shorter]) {
+    // Both with the prune already sent and with all three reads arriving at once.
+    for (const sentEarlier of [true, false]) {
+      const branch = entries([user()]);
+      const s = await session(t, branch);
+      await s.command("gate off");
+      const reads = [...fileRead("a"), ...fileRead("b")];
+      // The delivered range of the earlier reads must exceed the shorter third one.
+      for (const message of reads)
+        if (message.role === "toolResult")
+          message.details = { truncation: { truncated: true, outputLines: 2 } };
+      const sent = sentEarlier ? await extend(s, branch, ...reads) : undefined;
+      const output = await extend(s, branch, ...(sentEarlier ? [] : reads), ...third);
+      assert.match(output[0].text, /duplicate read call result; .*\(call b\)/);
+      if (sent) assert.deepEqual(output, sent);
+    }
+  }
+});
+
+test("a placeholder is rebuilt once when its named call leaves the context", async (t) => {
+  for (const [failure, name, args] of [
+    [false, "read", file],
+    [true, "read", file],
+    [false, "bash", { command: "npm test" }],
+  ]) {
+    const branch = entries([user()]);
+    const s = await session(t, branch);
+    await extend(s, branch, ...tool("a", name, args), ...tool("b", name, args));
+    await extend(s, branch, ...tool("c", name, args));
+    // Compaction or a context edit drops b from the request.
+    const dropped = branch.findIndex((e) => e.message?.toolCallId === "b");
+    branch.splice(dropped - 1, 2);
+    if (failure) failOnce(s, "decision");
+    const rebuilt = (await s.context())[2].content;
+    assert.match(rebuilt[0].text, /call c\)/);
+    assert.deepEqual(await extend(s, branch, ...tool("d", name, args)), rebuilt);
+    if (name === "read")
+      assert.deepEqual(await extend(s, branch, ...tool("e", "edit", file)), rebuilt);
+    await s.reload();
+    assert.deepEqual((await s.context())[2].content, rebuilt);
+    // The rebuilt record is saved once and savings are not counted again.
+    const saved = branch.filter(
+      (e) =>
+        e.customType === "dynamic-context-pruning:decision" &&
+        e.data.correlation.toolCallId === "a",
+    );
+    assert.equal(saved.length, 2);
+    const credited = branch.filter(
+      (e) =>
+        e.customType === "dynamic-context-pruning:stats" &&
+        e.data.idempotencyKey === saved[0].data.idempotencyKey,
+    );
+    assert.equal(credited.length, 1);
   }
 });

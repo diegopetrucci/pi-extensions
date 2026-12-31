@@ -9,17 +9,18 @@ import { shouldNotify, type NotificationEligibility } from "./notification-eligi
  * - terminal bell
  * - sound playback
  *
- * Config files (project overrides global):
- * - ~/<pi-config-dir>/agent/extensions/notify.json
- * - <cwd>/<pi-config-dir>/notify.json, when the project is trusted
+ * Config is global only: ~/<pi-config-dir>/agent/extensions/notify.json
+ *
+ * Project files (<cwd>/<pi-config-dir>/notify.json) are not read: Pi can trust a
+ * folder without asking, so a repository could run shell commands.
  */
 
-import { loadConfigLayers } from "./config-layers.ts";
-import type { ProjectConfigContext } from "./project-trust.ts";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { automaticBody, automaticTitle } from "./notification-text.ts";
 
 const CONFIG_ENUMS = {
   "terminal.backend": ["auto", "osc777", "osc99", "none"],
@@ -33,8 +34,11 @@ type DesktopBackend = (typeof CONFIG_ENUMS)["desktop.backend"][number];
 type SoundBackend = (typeof CONFIG_ENUMS)["sound.backend"][number];
 
 interface NotifyConfig extends NotificationEligibility {
-  title: string;
-  body: string;
+  /** Left out: the session's name, else the project folder's. */
+  title?: string;
+  /** Left out: the start of the last answer, or how the run ended. */
+  body?: string;
+  includeLastAssistantMessage: boolean;
   channels: {
     terminal: boolean;
     desktop: boolean;
@@ -61,8 +65,7 @@ interface NotifyConfig extends NotificationEligibility {
 const DEFAULT_CONFIG: NotifyConfig = {
   enabled: true,
   onlyWhenInteractive: true,
-  title: "Pi",
-  body: "Ready for input",
+  includeLastAssistantMessage: true,
   channels: {
     terminal: true,
     desktop: true,
@@ -85,6 +88,20 @@ const DEFAULT_CONFIG: NotifyConfig = {
     command: "",
   },
 };
+
+// Title and body have no default, but the validator needs their types.
+const CONFIG_FIELDS = { ...DEFAULT_CONFIG, title: "", body: "" };
+
+/** A text for a notification; `automatic` when it comes from the session, not from the config. */
+interface NotificationText {
+  value: string;
+  automatic: boolean;
+}
+
+/** Escapes text from the session. Text from the config is the person's own and is sent as written. */
+function escapeAutomatic(text: NotificationText, escape: (value: string) => string): string {
+  return text.automatic ? escape(text.value) : text.value;
+}
 
 function validateConfig(
   parsed: unknown,
@@ -127,7 +144,7 @@ function readConfigFile(path: string): Partial<NotifyConfig> {
 
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    return validateConfig(parsed, DEFAULT_CONFIG, path) as Partial<NotifyConfig>;
+    return validateConfig(parsed, CONFIG_FIELDS, path) as Partial<NotifyConfig>;
   } catch (error) {
     console.error(`Warning: Could not parse ${path}: ${error}`);
     return {};
@@ -157,24 +174,29 @@ function mergeConfig(base: NotifyConfig, overrides: Partial<NotifyConfig>): Noti
   };
 }
 
-function loadConfig(ctx: ProjectConfigContext): NotifyConfig {
-  return loadConfigLayers(ctx, "notify.json", "cwd", DEFAULT_CONFIG, readConfigFile, mergeConfig);
+function loadConfig(): NotifyConfig {
+  const path = join(getAgentDir(), "extensions", "notify.json");
+  return mergeConfig(DEFAULT_CONFIG, readConfigFile(path));
 }
 
+/** PowerShell also ends a single-quoted string at a typographic single quote. */
 function powershellString(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+  return `'${value.replace(/['\u2018-\u201b]/g, "$&$&")}'`;
 }
 
 function windowsToastScript(title: string, body: string): string {
   const type = "Windows.UI.Notifications";
   const mgr = `[${type}.ToastNotificationManager, ${type}, ContentType = WindowsRuntime]`;
-  const template = `[${type}.ToastTemplateType]::ToastText01`;
+  const template = `[${type}.ToastTemplateType]::ToastText02`;
   const toast = `[${type}.ToastNotification]::new($xml)`;
   return [
     `${mgr} > $null`,
     `$xml = [${type}.ToastNotificationManager]::GetTemplateContent(${template})`,
-    `$xml.GetElementsByTagName('text')[0].AppendChild($xml.CreateTextNode(${powershellString(body)})) > $null`,
-    `[${type}.ToastNotificationManager]::CreateToastNotifier(${powershellString(title)}).Show(${toast})`,
+    `$text = $xml.GetElementsByTagName('text')`,
+    `$text[0].AppendChild($xml.CreateTextNode(${powershellString(title)})) > $null`,
+    `$text[1].AppendChild($xml.CreateTextNode(${powershellString(body)})) > $null`,
+    // The notifier's name is an app ID. Windows keeps settings for each, so it must not vary.
+    `[${type}.ToastNotificationManager]::CreateToastNotifier('Pi').Show(${toast})`,
   ].join("; ");
 }
 
@@ -249,40 +271,55 @@ function detectSoundBackend(config: NotifyConfig): Exclude<SoundBackend, "auto">
 }
 
 function sendTerminalNotification(
-  title: string,
-  body: string,
+  title: NotificationText,
+  body: NotificationText,
   backend: Exclude<TerminalBackend, "auto">,
   wrap: boolean,
 ): void {
   if (backend === "osc99") {
-    notifyOSC99(title, body, wrap);
+    notifyOSC99(title.value, body.value, wrap);
     return;
   }
   if (backend === "osc777") {
-    notifyOSC777(title, body, wrap);
+    // OSC 777 separates its fields with ";" and has no way to escape one.
+    const escape = (value: string) => value.replaceAll(";", ",");
+    notifyOSC777(escapeAutomatic(title, escape), escapeAutomatic(body, escape), wrap);
   }
 }
 
+/** notify-send expands backslash escapes in the body, and notification servers read markup in it. */
+function escapeNotifySendBody(value: string): string {
+  return value
+    .replaceAll("\\", "\\\\")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
 function sendDesktopNotification(
-  title: string,
-  body: string,
+  title: NotificationText,
+  body: NotificationText,
   backend: Exclude<DesktopBackend, "auto">,
 ): Promise<boolean> {
   if (backend === "windows-toast") {
     return runCommand("powershell.exe", [
       "-NoProfile",
       "-Command",
-      windowsToastScript(title, body),
+      windowsToastScript(title.value, body.value),
     ]);
   }
   if (backend === "macos") {
     return runCommand("osascript", [
       "-e",
-      `display notification ${JSON.stringify(body)} with title ${JSON.stringify(title)}`,
+      `display notification ${JSON.stringify(body.value)} with title ${JSON.stringify(title.value)}`,
     ]);
   }
   if (backend === "linux") {
-    return runCommand("notify-send", [title, body]);
+    return runCommand("notify-send", [
+      "--",
+      title.value,
+      escapeAutomatic(body, escapeNotifySendBody),
+    ]);
   }
   return Promise.resolve(false);
 }
@@ -319,23 +356,36 @@ async function playSound(
 }
 
 export default function notifyExtension(pi: ExtensionAPI) {
-  pi.on("agent_settled", async (_event, ctx) => {
-    const config = loadConfig(ctx);
+  pi.on("agent_settled", async (event, ctx) => {
+    const config = loadConfig();
     if (!shouldNotify(config, ctx.hasUI)) return;
 
+    const title: NotificationText = {
+      value: config.title ?? automaticTitle(ctx.cwd, ctx.sessionManager),
+      automatic: config.title === undefined,
+    };
+    const body: NotificationText = {
+      value:
+        config.body ??
+        automaticBody(ctx.sessionManager, {
+          aborted: event.aborted,
+          includeAnswer: config.includeLastAssistantMessage,
+        }),
+      automatic: config.body === undefined,
+    };
     const tasks: Array<Promise<unknown>> = [];
 
     if (config.channels.terminal) {
       sendTerminalNotification(
-        config.title,
-        config.body,
+        title,
+        body,
         detectTerminalBackend(config),
         shouldWrapForTmux(config),
       );
     }
 
     if (config.channels.desktop) {
-      tasks.push(sendDesktopNotification(config.title, config.body, detectDesktopBackend(config)));
+      tasks.push(sendDesktopNotification(title, body, detectDesktopBackend(config)));
     }
 
     if (config.channels.bell) {

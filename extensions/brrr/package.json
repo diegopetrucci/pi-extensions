@@ -1,6 +1,6 @@
 {
   "name": "@diegopetrucci/pi-brrr",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "A pi extension that sends brrr push notifications when pi is ready for input.",
   "keywords": [
     "pi-package",
@@ -16,8 +16,6 @@
     "directory": "extensions/brrr"
   },
   "files": [
-    "project-trust.ts",
-    "config-layers.ts",
     "notification-eligibility.ts",
     "index.ts",
     "assistant-message.ts",

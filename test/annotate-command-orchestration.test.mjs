@@ -1,23 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import test, { after } from "node:test";
+import test from "node:test";
 import { EventEmitter } from "node:events";
 import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 import { createExtensionHarness } from "./extension-test-helpers.mjs";
+import { createModuleFixture } from "./support/module-fixture.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
-const transpileRoot = await mkdtemp(path.join(repoRoot, ".tmp-annotate-command-orchestration-"));
+const transpileRoot = await createModuleFixture("annotate-command-orchestration");
 let importCounter = 0;
-
-await writeFile(path.join(transpileRoot, "package.json"), '{"type":"module"}\n');
-after(async () => {
-  await rm(transpileRoot, { recursive: true, force: true });
-});
 
 function flushAsyncWork() {
   return new Promise((resolve) => setImmediate(resolve));
@@ -1133,11 +1129,21 @@ test("packaged Tailwind generates the selected scope and popover colors", async 
     ".bg-review-success-emphasis ",
     ".bg-review-success-emphasis\\/15",
     ".border-review-success-emphasis\\/40",
-    ".hover\\:bg-review-success ",
-    ".hover\\:bg-review-panel-hover",
     ".text-review-subtle ",
   ])
     assert.ok(css.includes(rule), rule);
+
+  // Tailwind 4.3.2 nests &:hover around the media query. 4.3.3 flattens the selector.
+  const rules = css.replace(/\s+/g, " ");
+  for (const color of ["success", "panel-hover"]) {
+    const selector = `.hover\\:bg-review-${color}`;
+    const background = `background-color: var(--color-review-${color});`;
+    assert.ok(
+      rules.includes(`${selector}:hover { ${background}`) ||
+        rules.includes(`${selector} { &:hover { @media (hover: hover) { ${background}`),
+      `Expected ${selector} to apply ${background} on hover`,
+    );
+  }
 });
 
 async function loadClipboardReview(t) {

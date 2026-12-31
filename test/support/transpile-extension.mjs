@@ -1,8 +1,8 @@
-import { after } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import { copyFile, readdir, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
+import { copyFile, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createModuleFixture } from "./module-fixture.mjs";
 
 export async function copyExtensionSiblingRuntimeFiles(sourcePath, destDir) {
   const sourceDir = path.dirname(sourcePath);
@@ -23,19 +23,14 @@ export async function copyExtensionSiblingRuntimeFiles(sourcePath, destDir) {
 
 /** Each suite gets its own compiled entry point and package-local helpers. */
 export function extensionRuntimeLoader(role) {
-  const testDir = fileURLToPath(new URL("../", import.meta.url));
-  const sourcePath = path.resolve(testDir, "..", "extensions", role, "index.ts");
+  const sourcePath = path.resolve(import.meta.dirname, "../../extensions", role, "index.ts");
   let pending;
-  let tempDir;
-  after(async () => {
-    if (tempDir) await rm(tempDir, { recursive: true, force: true });
-  });
   async function load() {
     const source = await readFile(sourcePath, "utf8");
     const compiled = ts.transpileModule(source, {
       compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
     }).outputText;
-    tempDir = await mkdtemp(path.join(testDir, ".tmp-" + role + "-"));
+    const tempDir = await createModuleFixture(role);
     const entry = path.join(tempDir, "index.mjs");
     await writeFile(entry, compiled, "utf8");
     await copyExtensionSiblingRuntimeFiles(sourcePath, tempDir);

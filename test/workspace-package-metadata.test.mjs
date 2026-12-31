@@ -1,20 +1,18 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { getWorkspacePackageDefs, repoRoot } from "./workspace-package-helpers.mjs";
-
-function readJson(relativePath) {
-  return JSON.parse(readFileSync(path.join(repoRoot, relativePath), "utf8"));
-}
+import {
+  getWorkspacePackageDefs,
+  repoRoot,
+  getRuntimeDeclarations,
+  readJson,
+  toPosix,
+} from "./workspace-package-helpers.mjs";
+import { spawnSync } from "./support/fixture-process.mjs";
 
 function readText(relativePath) {
   return readFileSync(path.join(repoRoot, relativePath), "utf8");
-}
-
-function toPosix(filePath) {
-  return filePath.split(path.sep).join("/");
 }
 
 const minimumNode24 = "24.24.0";
@@ -24,21 +22,6 @@ const expectedCiNodeVersions = [minimumNode24, minimumNode26];
 const documentedNonExecutableWorkspacePackages = new Set(["illustrations-to-explain-things"]);
 // Packages skipped by the executable-entry import. Must stay exactly the non-executable workspace set.
 const executableEntryImportExclusions = documentedNonExecutableWorkspacePackages;
-
-function getRuntimeDeclarations(manifest) {
-  const declarations = [];
-  const pi = manifest.pi ?? {};
-
-  if (Array.isArray(pi.extensions)) {
-    declarations.push(...pi.extensions.map((entry) => ({ kind: "extension", entry })));
-  }
-
-  if (Array.isArray(pi.skills)) {
-    declarations.push(...pi.skills.map((entry) => ({ kind: "skill", entry })));
-  }
-
-  return declarations;
-}
 
 function resolvePackageEntry(packageDef, entry) {
   return path.join(packageDef.packageRoot, entry.replace(/^\.\//, ""));
@@ -175,6 +158,7 @@ test("root package uses the tracked strict tsconfig and the shared Node minimum"
 
   assert.equal(manifest.scripts?.typecheck, "tsc -p tsconfig.json");
   assert.deepEqual(manifest.engines, { node: expectedNodeEngine });
+  assert.equal(readText(".nvmrc").trim(), minimumNode24);
   assert.equal(tsconfig.compilerOptions?.target, "ES2022");
   assert.equal(tsconfig.compilerOptions?.module, "NodeNext");
   assert.equal(tsconfig.compilerOptions?.moduleResolution, "NodeNext");
@@ -183,6 +167,14 @@ test("root package uses the tracked strict tsconfig and the shared Node minimum"
   assert.equal(tsconfig.compilerOptions?.noEmit, true);
   assert.deepEqual(tsconfig.include, ["**/*.ts"]);
   assert.ok(Array.isArray(tsconfig.exclude) && tsconfig.exclude.includes(".tickets"));
+});
+
+test("generated module fixtures stay outside Git, formatter and TypeScript inputs", () => {
+  assert.ok(readText(".gitignore").split(/\r?\n/).includes("/.test-tmp/"));
+  assert.ok(readJson(".oxfmtrc.json").ignorePatterns.includes(".test-tmp/**"));
+  const tsconfig = readJson("tsconfig.json");
+  assert.ok(tsconfig.exclude.includes(".test-tmp"));
+  assert.ok(tsconfig.watchOptions.excludeDirectories.includes(".test-tmp"));
 });
 
 test("the lockfile records the shared Node requirement for every local package", () => {

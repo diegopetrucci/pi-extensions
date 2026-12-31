@@ -2,6 +2,11 @@
 
 Notable user-facing changes to this package are listed here, newest first.
 
+## [0.1.20] - 2026-12-31
+
+- **Security:** A repository that Pi trusted without asking could redirect the webhook in its project `brrr.json`, and so receive the agent's answer.
+- **Breaking:** Project `brrr.json` is no longer read. Move any settings you want to keep to the global file, `~/.pi/agent/extensions/brrr.json` by default.
+
 ## [0.1.19] - 2026-12-27
 
 - Requires Node.js `^24.24.0 || >=26.15.1`: Node 22 and 25 are no longer supported, and Node 24 must be 24.24.0 or later. After upgrading Node, fully restart Pi (`/reload` keeps the existing process's Node version).

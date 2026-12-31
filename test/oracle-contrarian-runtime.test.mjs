@@ -1103,7 +1103,7 @@ test("oracle and contrarian decode stderr correctly when multibyte UTF-8 is spli
 // Spawns a real node child that writes each chunk to stdout/stderr and waits for
 // an IPC ack from the parent (sent after the parent receives the previous chunk)
 // before writing the next, so chunk boundaries are delivered deterministically.
-function createRealChildSpawn(chunks) {
+async function runRealChild(runner, chunks, timeout = 5_000) {
   const script = `
     const chunks = JSON.parse(process.argv[1]).map((c) => [c[0], Buffer.from(c[1], "base64")]);
     let i = 0;
@@ -1116,11 +1116,16 @@ function createRealChildSpawn(chunks) {
     next();
   `;
   const encoded = JSON.stringify(chunks.map(([stream, buf]) => [stream, buf.toString("base64")]));
-  return (_command, _args, options) => {
-    const proc = spawn(process.execPath, ["-e", script, encoded], {
+  let proc;
+  let closed;
+  const spawnImpl = (_command, _args, options) => {
+    proc = spawn(process.execPath, ["-e", script, encoded], {
       ...options,
       stdio: ["ignore", "pipe", "pipe", "ipc"],
+      timeout,
+      killSignal: "SIGKILL",
     });
+    closed = new Promise((resolve) => proc.once("close", resolve));
     const ack = () => {
       if (proc.connected) proc.send("ack");
     };
@@ -1128,10 +1133,6 @@ function createRealChildSpawn(chunks) {
     proc.stderr.on("data", ack);
     return proc;
   };
-}
-
-test("oracle and contrarian decode split multibyte UTF-8 from a real child process", async () => {
-  const expected = "caf\u00e9 \u6771\u4eac \ud83d\udd2e";
   const selection = {
     modelRef: "fixture/test",
     provider: "fixture",
@@ -1140,6 +1141,34 @@ test("oracle and contrarian decode split multibyte UTF-8 from a real child proce
     autoSelected: false,
     selectionReason: "diagnostic",
   };
+  try {
+    const result = await runner(
+      selection,
+      { task: "test" },
+      undefined,
+      undefined,
+      process.cwd(),
+      spawnImpl,
+    );
+    if (proc?.killed) throw new Error(`IPC chunk/ACK exchange timed out after ${timeout}ms`);
+    return result;
+  } finally {
+    if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+    await closed;
+  }
+}
+
+test("a missing ACK terminates the real child and closes its IPC channel", async () => {
+  const { runOracle } = await loadRoleTestUtils("oracle");
+  // An empty write produces no data event, so the child waits forever for an ACK.
+  await assert.rejects(
+    runRealChild(runOracle, [["stdout", Buffer.alloc(0)]], 200),
+    /IPC chunk\/ACK exchange timed out after 200ms/,
+  );
+});
+
+test("oracle and contrarian decode split multibyte UTF-8 from a real child process", async () => {
+  const expected = "caf\u00e9 \u6771\u4eac \ud83d\udd2e";
   const messageEnd = (text) => ({
     type: "message_end",
     message: {
@@ -1195,16 +1224,11 @@ test("oracle and contrarian decode split multibyte UTF-8 from a real child proce
     const utils = await loadRoleTestUtils(role);
     const runner = role === "oracle" ? utils.runOracle : utils.runContrarian;
     for (const scenario of scenarios) {
-      const spawnImpl = createRealChildSpawn(scenario.chunks.map((c) => ["stdout", c]));
-      const result = await runner(
-        selection,
-        { task: "test" },
-        undefined,
-        undefined,
-        process.cwd(),
-        spawnImpl,
+      const result = await runRealChild(
+        runner,
+        scenario.chunks.map((c) => ["stdout", c]),
       );
-      assert.equal(result.ok, true, `${role} ${scenario.label}: ok`);
+      assert.equal(result.ok, true, `${role} ${scenario.label}: ${result.error}`);
       assert.equal(result.output, scenario.expected, `${role} ${scenario.label}: text`);
     }
 
@@ -1212,19 +1236,12 @@ test("oracle and contrarian decode split multibyte UTF-8 from a real child proce
     const stderrBuf = Buffer.from("error: \u00fcberfall");
     const [e1, e2] = splitInside(stderrBuf, [0xc3, 0xbc], 1);
     const okLine = Buffer.from(lines([messageEnd("ok")]) + "\n");
-    const result = await runner(
-      selection,
-      { task: "test" },
-      undefined,
-      undefined,
-      process.cwd(),
-      createRealChildSpawn([
-        ["stdout", okLine],
-        ["stderr", e1],
-        ["stderr", e2],
-      ]),
-    );
-    assert.equal(result.ok, true, `${role} real stderr: ok`);
+    const result = await runRealChild(runner, [
+      ["stdout", okLine],
+      ["stderr", e1],
+      ["stderr", e2],
+    ]);
+    assert.equal(result.ok, true, `${role} real stderr: ${result.error}`);
     assert.equal(result.details.stderr, "error: \u00fcberfall", `${role} real stderr: text`);
   }
 });
@@ -1275,3 +1292,63 @@ test("cache refreshes contribute CLI spend without changing context or turn coun
   assert.equal(result.details.usage.turns, 1);
   assert.equal(result.details.usage.contextTokens, 100);
 });
+
+for (const role of ["oracle", "contrarian"]) {
+  async function childArgs(trust, scripts = [{ text: "done" }]) {
+    const utils = await loadRoleTestUtils(role);
+    const register =
+      role === "oracle" ? utils.createOracleExtension : utils.createContrarianExtension;
+    const { spawnImpl, invocations } = createSpawnQueue(
+      scripts.map((event) => ({
+        start: (proc) => emitJsonLines(proc, [messageEndEvent(event)]),
+      })),
+    );
+    const { pi, tools } = createExtensionHarness();
+    register(pi, { spawnImpl });
+    const result = await tools
+      .get(role)
+      .execute(
+        "call",
+        { task: "inspect", model: "openai/first", cwd: "/elsewhere" },
+        undefined,
+        undefined,
+        { ...createToolContext({ provider: "openai", id: "fallback", reasoning: true }), ...trust },
+      );
+    assert.equal(result.content[0].text, "done");
+    return invocations.map(({ args }) => args);
+  }
+
+  function assertRefusesTrust(args) {
+    const index = args.indexOf("--no-approve");
+    assert.notEqual(index, -1, "child must receive --no-approve");
+    assert.match(args[index + 1], /^--/, "--no-approve must precede another flag");
+    assert.ok(!args.includes("--approve"));
+    assert.equal(args.at(-1), "inspect");
+  }
+
+  test(`${role} passes an untrusted host's refusal to the child`, async () => {
+    const [args] = await childArgs({ isProjectTrusted: () => false });
+    assertRefusesTrust(args);
+  });
+
+  test(`${role} passes the refusal to fallback attempts`, async () => {
+    const attempts = await childArgs({ isProjectTrusted: () => false }, [
+      { stopReason: "error", errorMessage: "404 model not found" },
+      { text: "done" },
+    ]);
+    assert.equal(attempts.length, 2);
+    attempts.forEach(assertRefusesTrust);
+  });
+
+  for (const [host, trust] of [
+    ["a trusted host", { isProjectTrusted: () => true }],
+    ["a host without the trust API", {}],
+  ]) {
+    test(`${role} leaves trust to the child for ${host}`, async () => {
+      const [args] = await childArgs(trust);
+      assert.ok(!args.includes("--approve"));
+      assert.ok(!args.includes("--no-approve"));
+      assert.equal(args.at(-1), "inspect");
+    });
+  }
+}

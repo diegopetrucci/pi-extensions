@@ -16,46 +16,27 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createExtensionHarness } from "./extension-test-helpers.mjs";
 import { accumulateAssistantMessages } from "./support/usage-accumulator.mjs";
+import { setEnv, setupAgentDir } from "./support/environment.mjs";
+import {
+  createExtensionHarness,
+  getCommand,
+  getHandler,
+  completionValues,
+  loadFreshExtension,
+  createGuardHandlers,
+} from "./extension-test-helpers.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-let importCounter = 0;
 
-async function loadFreshLibrarianExtension() {
-  const moduleUrl = pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts"));
-  moduleUrl.searchParams.set("test", `${Date.now()}-${importCounter++}`);
-  const extensionModule = await import(moduleUrl.href);
-  return extensionModule.default;
+function loadFreshLibrarianExtension() {
+  return loadFreshExtension("extensions/librarian/index.ts");
 }
 
-function setEnv(t, key, value) {
-  const original = process.env[key];
-  if (value === undefined) delete process.env[key];
-  else process.env[key] = value;
-  t.after(() => {
-    if (original === undefined) delete process.env[key];
-    else process.env[key] = original;
-  });
-}
-
-function setupLibrarianEnv(t, { extensionPathConflict = false } = {}) {
-  const rootDir = mkdtempSync(path.join(os.tmpdir(), "librarian-command-test-"));
-  const agentDir = path.join(rootDir, "agent");
+function setupLibrarianEnv(t, options) {
+  const { rootDir, agentDir, configPath } = setupAgentDir(t, "librarian", options);
   const cacheRoot = path.join(rootDir, "cache");
-  const configPath = path.join(agentDir, "extensions", "librarian.json");
-
-  mkdirSync(agentDir, { recursive: true });
-  if (extensionPathConflict) {
-    writeFileSync(path.join(agentDir, "extensions"), "conflict\n");
-  } else {
-    mkdirSync(path.join(agentDir, "extensions"), { recursive: true });
-  }
-
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
   setEnv(t, "PI_LIBRARIAN_CACHE_ROOT", cacheRoot);
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-
   return { agentDir, cacheRoot, configPath };
 }
 
@@ -74,34 +55,23 @@ function createCommandContext() {
   };
 }
 
-function getCommand(harness, name) {
-  const command = harness.commands.get(name);
-  assert.ok(command, `expected ${name} command to be registered`);
-  return command;
-}
-
-function getHandler(harness, name) {
-  const handler = harness.handlers.get(name);
-  assert.equal(typeof handler, "function", `expected ${name} handler to be registered`);
-  return handler;
-}
-
-function completionValues(result) {
-  return result?.map((entry) => entry.value) ?? [];
-}
-
-test("librarian bash blocks command substitution and unsafe command spellings", async () => {
+async function createLibrarianToolCall(cacheEnabled = false) {
   const { createLibrarianRuntimeGuardExtension } = (
     await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
   ).__test__;
-  const handlers = new Map();
-  createLibrarianRuntimeGuardExtension({
-    maxTurns: 5,
-    workspace: "/tmp/librarian-workspace",
-    cacheRoot: "/tmp/librarian-cache",
-    cacheEnabled: false,
-  })({ on: (name, handler) => handlers.set(name, handler) });
-  const toolCall = handlers.get("tool_call");
+  const handlers = createGuardHandlers(
+    createLibrarianRuntimeGuardExtension({
+      maxTurns: 5,
+      workspace: "/tmp/librarian-workspace",
+      cacheRoot: "/tmp/librarian-cache",
+      cacheEnabled,
+    }),
+  );
+  return handlers.get("tool_call");
+}
+
+test("librarian bash blocks command substitution and unsafe command spellings", async () => {
+  const toolCall = await createLibrarianToolCall();
 
   for (const command of [
     "gh search code q `rm -rf /tmp/x`",
@@ -249,18 +219,9 @@ test("librarian bash blocks command substitution and unsafe command spellings", 
 });
 
 test("librarian distinguishes quoted clone searches from checkouts", async () => {
-  const { createLibrarianRuntimeGuardExtension } = (
-    await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
-  ).__test__;
   for (const cacheEnabled of [false, true]) {
-    const { pi, handlers } = createExtensionHarness();
-    createLibrarianRuntimeGuardExtension({
-      maxTurns: 5,
-      workspace: "/tmp/librarian-workspace",
-      cacheRoot: "/tmp/librarian-cache",
-      cacheEnabled,
-    })(pi);
-    const bash = (command) => handlers.get("tool_call")({ toolName: "bash", input: { command } });
+    const toolCall = await createLibrarianToolCall(cacheEnabled);
+    const bash = (command) => toolCall({ toolName: "bash", input: { command } });
     for (const command of [
       "gh search code 'git status' --limit 5",
       "gh search code 'git clone' --limit 5",
@@ -299,17 +260,7 @@ test("librarian distinguishes quoted clone searches from checkouts", async () =>
 });
 
 test("librarian bash defaults and clamps timeouts", async () => {
-  const { createLibrarianRuntimeGuardExtension } = (
-    await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
-  ).__test__;
-  const handlers = new Map();
-  createLibrarianRuntimeGuardExtension({
-    maxTurns: 5,
-    workspace: "/tmp/librarian-workspace",
-    cacheRoot: "/tmp/librarian-cache",
-    cacheEnabled: false,
-  })({ on: (name, handler) => handlers.set(name, handler) });
-  const toolCall = handlers.get("tool_call");
+  const toolCall = await createLibrarianToolCall();
 
   for (const [timeout, expected] of [
     [undefined, 60],
@@ -784,7 +735,7 @@ test("librarian retries transient cache release failures and reports persistent 
   const rename = fsPromises.rename;
   let failures = 1;
   const hook = t.mock.method(fsPromises, "rename", async (from, to) => {
-    if (from === path.join(cacheRoot, CLEANUP_LOCK_FILE) && failures-- > 0) {
+    if (path.basename(from) === CLEANUP_LOCK_FILE && failures-- > 0) {
       throw Object.assign(new Error("locked by OS"), { code: "EBUSY" });
     }
     return rename(from, to);
@@ -793,6 +744,7 @@ test("librarian retries transient cache release failures and reports persistent 
   try {
     assert.deepEqual(await cleanupExpiredCache(cacheRoot), { deleted: 0, errors: [] });
     assert.equal(existsSync(path.join(cacheRoot, CLEANUP_LOCK_FILE)), false);
+    assert.ok(failures <= 0, "transient release failure was not injected");
     failures = Infinity;
     const result = await cleanupExpiredCache(cacheRoot);
     assert.match(result.errors[0], /release.*locked by OS/);
@@ -950,6 +902,7 @@ test("librarian-config reports status, mutates defaults, offers completions, and
   ]);
   assert.deepEqual(completionValues(command.getArgumentCompletions("thi")), ["thinking"]);
   const levels = command.getArgumentCompletions("thinking ");
+  assert.equal(levels.at(-1).value, "thinking auto");
   assert.ok(levels.some(({ label, value }) => label === "medium" && value === "thinking medium"));
   assert.deepEqual(completionValues(command.getArgumentCompletions("thinking m")), [
     "thinking minimal",

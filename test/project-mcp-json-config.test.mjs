@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { setEnv } from "./support/environment.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -159,6 +160,16 @@ test("expandVars: process.env used when env record does not have the key", () =>
   const result = expandVars(`\${${envKey}}`, {});
   assert.ok(result.ok);
   assert.equal(result.value, expected);
+});
+
+test("expandVars ignores inherited strings and prefers an own value", (t) => {
+  setEnv(t, "PI_TEST_MCP_VAR", undefined);
+  const env = Object.create({ PI_TEST_MCP_VAR: "inherited" });
+  const template = "${PI_TEST_MCP_VAR:-fallback}";
+  assert.deepEqual(expandVars(template, env), { ok: true, value: "fallback" });
+
+  env.PI_TEST_MCP_VAR = "own";
+  assert.deepEqual(expandVars(template, env), { ok: true, value: "own" });
 });
 
 test('expandVars: inherited prototype name "constructor" without default is treated as missing', () => {
@@ -310,23 +321,14 @@ test("parseMcpJson: stdio env value with leading ! is encoded as Pi literal", ()
   assert.equal(resolveConfigValue(encoded, {}), "!echo hi");
 });
 
-test("parseMcpJson: stdio env variable expansion then encode", () => {
-  const input = json({ s: { command: "sh", env: { COMPOSED: "${MY_VAR}" } } });
-  const { servers } = parseMcpJson(input, { MY_VAR: "actual-secret" });
+test("parseMcpJson: only the environment value needs Pi encoding after expansion", () => {
+  const input = json({ s: { command: "${MY_VAR}", env: { COMPOSED: "${MY_VAR}" } } });
+  const { servers } = parseMcpJson(input, { MY_VAR: "tool-$NAME" });
   const cfg = servers[0]?.config;
-  if (cfg?.type !== "stdio") throw new Error("expected stdio");
-  const encoded = cfg.env?.["COMPOSED"];
-  assert.ok(encoded !== undefined);
-  // Pi resolver should see the expanded-then-encoded value and return the expanded string
-  assert.equal(resolveConfigValue(encoded, {}), "actual-secret");
-});
-
-test("parseMcpJson: command variable expansion, not encoded", () => {
-  const input = json({ s: { command: "${MY_CMD}" } });
-  const { servers } = parseMcpJson(input, { MY_CMD: "node" });
-  const cfg = servers[0]?.config;
-  if (cfg?.type !== "stdio") throw new Error("expected stdio");
-  assert.equal(cfg.command, "node");
+  assert.equal(cfg?.type, "stdio");
+  assert.equal(cfg.command, "tool-$NAME");
+  assert.equal(cfg.env.COMPOSED, "tool-$$NAME");
+  assert.equal(resolveConfigValue(cfg.env.COMPOSED, {}), "tool-$NAME");
 });
 
 test("parseMcpJson: command and url must be non-empty after expansion", () => {
@@ -672,6 +674,7 @@ test('parseMcpJson: type "websocket" is rejected without echoing value', () => {
   const input = json({ s: { type: "websocket", url: "wss://x.com" } });
   const { servers, warnings } = parseMcpJson(input);
   assert.equal(servers.length, 0);
+  assert.equal(warnings.length, 1);
   assert.ok(
     !warnings.some((w) => w.includes("websocket")),
     "type value must not be echoed in warning",
@@ -717,7 +720,8 @@ test("parseMcpJson: adversarial variable name with injection chars is sanitized"
   const input = json({ s: { command: "${" + evilVar + "}" } });
   const { servers, warnings } = parseMcpJson(input);
   assert.equal(servers.length, 0);
-  assert.ok(warnings.length > 0);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /<invalid variable name>/);
   for (const w of warnings) {
     assert.ok(!w.includes("<script>"), "adversarial var name must not appear in warning");
     assert.ok(!w.includes("\u001b"), "escape sequences must not appear in warning");
@@ -855,13 +859,9 @@ test("parseMcpJson: long server name is capped in warning (no overflow)", () => 
   const longName = "a".repeat(100) + "!bad";
   const input = JSON.stringify({ mcpServers: { [longName]: { command: "x" } } });
   const { warnings } = parseMcpJson(input);
-  assert.ok(warnings.length > 0);
-  for (const w of warnings) {
-    // Warning must not contain the full 104-char name
-    assert.ok(!w.includes(longName), "long name must be truncated in warning");
-    // The truncated form (	at 80 chars + \u2026) should appear
-    assert.ok(w.includes("a".repeat(80)), "truncated prefix should appear");
-  }
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /"a{80}…"/);
+  assert.ok(!warnings[0].includes(longName));
 });
 
 // ---------------------------------------------------------------------------

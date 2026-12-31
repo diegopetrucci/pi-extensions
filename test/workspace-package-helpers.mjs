@@ -6,12 +6,27 @@ import { fileURLToPath } from "node:url";
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(testDir, "..");
 
-function toPosix(filePath) {
+export function toPosix(filePath) {
   return filePath.split(path.sep).join("/");
 }
 
-function readJson(jsonPath) {
-  return JSON.parse(readFileSync(jsonPath, "utf8"));
+export function readJson(jsonPath) {
+  return JSON.parse(readFileSync(path.resolve(repoRoot, jsonPath), "utf8"));
+}
+
+export function getRuntimeDeclarations(manifest) {
+  const declarations = [];
+  const pi = manifest.pi ?? {};
+
+  if (Array.isArray(pi.extensions)) {
+    declarations.push(...pi.extensions.map((entry) => ({ kind: "extension", entry })));
+  }
+
+  if (Array.isArray(pi.skills)) {
+    declarations.push(...pi.skills.map((entry) => ({ kind: "skill", entry })));
+  }
+
+  return declarations;
 }
 
 function getWorkspacePatterns(rootManifest) {

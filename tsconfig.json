@@ -10,5 +10,8 @@
     "types": ["node"]
   },
   "include": ["**/*.ts"],
-  "exclude": ["node_modules", ".tickets"]
+  "exclude": ["node_modules", ".tickets", ".test-tmp"],
+  "watchOptions": {
+    "excludeDirectories": [".test-tmp"]
+  }
 }

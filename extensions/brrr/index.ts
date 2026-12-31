@@ -5,18 +5,21 @@ import { shouldNotify, type NotificationEligibility } from "./notification-eligi
  * Sends a brrr push notification when pi finishes an agent turn and is ready
  * for more input.
  *
- * Config files (project overrides global):
- * - ~/<pi-config-dir>/agent/extensions/brrr.json
- * - <cwd>/<pi-config-dir>/brrr.json, when the project is trusted
+ * Config is global only: ~/<pi-config-dir>/agent/extensions/brrr.json
+ *
+ * Project files (<cwd>/<pi-config-dir>/brrr.json) are not read: Pi can trust a
+ * folder without asking, so a repository could redirect the webhook.
  */
 
-import { loadConfigLayers } from "./config-layers.ts";
-import type { ProjectConfigContext } from "./project-trust.ts";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { promisify } from "node:util";
-import { type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import {
+  getAgentDir,
+  type ExtensionAPI,
+  type ExtensionCommandContext,
+} from "@earendil-works/pi-coding-agent";
 import { latestAssistant, joinAssistantText } from "./assistant-message.ts";
 
 const execFileAsync = promisify(execFile);
@@ -88,8 +91,9 @@ function mergeConfig(base: BrrrConfig, overrides: Partial<BrrrConfig>): BrrrConf
   };
 }
 
-function loadConfig(ctx: ProjectConfigContext): BrrrConfig {
-  return loadConfigLayers(ctx, "brrr.json", "cwd", DEFAULT_CONFIG, readConfigFile, mergeConfig);
+function loadConfig(): BrrrConfig {
+  const path = join(getAgentDir(), "extensions", "brrr.json");
+  return mergeConfig(DEFAULT_CONFIG, readConfigFile(path));
 }
 
 function resolveWebhook(raw: string): string | undefined {
@@ -237,13 +241,13 @@ export default function brrrExtension(pi: ExtensionAPI) {
   pi.registerCommand("brrr", {
     description: "Show brrr notification status",
     handler: async (_args, ctx) => {
-      const config = loadConfig(ctx);
+      const config = loadConfig();
       notify(ctx, describeConfig(config, resolveWebhook(config.webhook)));
     },
   });
 
   pi.on("agent_settled", async (_event, ctx) => {
-    const config = loadConfig(ctx);
+    const config = loadConfig();
     if (!shouldNotify(config, ctx.hasUI)) return;
 
     const webhook = resolveWebhook(config.webhook);

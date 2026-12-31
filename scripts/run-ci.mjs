@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { isAbsolute, join } from "node:path";
 import { runValidation } from "./ci-queue.mjs";
 
-const steps = ["preflight:install-state", "sync:shared:check", "format:check", "typecheck", "test"];
+const steps = ["doctor", "sync:shared:check", "format:check", "typecheck", "test"];
 const checks = steps.map((step) => (step === "test" ? "npm test" : "npm run " + step)).join(" && ");
 
 function localLockPath() {

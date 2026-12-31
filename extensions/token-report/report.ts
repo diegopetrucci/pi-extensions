@@ -861,7 +861,10 @@ function formatWallClockMs(ms: number): string {
   return `${Math.round((ms / 3_600_000) * 10) / 10}h`;
 }
 
-function formatIdleMs(ms: number): string {
+function formatIdleMs(ms: CacheMissEvent["idleMs"]): string {
+  if (ms === undefined) {
+    return "\u2014";
+  }
   if (ms < 60_000) {
     return `${Math.round(ms / 1000)}s`;
   }

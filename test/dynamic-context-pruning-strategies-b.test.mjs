@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { createReadToolDefinition } from "@earendil-works/pi-coding-agent";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createPruningMessages } from "./support/pruning-messages.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const modulePath = path.join(repoRoot, "extensions/dynamic-context-pruning/index.ts");
@@ -20,47 +21,12 @@ const {
   readRangeCovers,
 } = dcp;
 
-// ---------------------------------------------------------------------------
-// Helpers to build minimal message fixtures
-// ---------------------------------------------------------------------------
-
-function userMsg(text, timestamp) {
-  return { role: "user", content: text, timestamp };
-}
-
-function assistantToolCall(id, name, args, timestamp) {
-  return {
-    role: "assistant",
-    content: [{ type: "toolCall", id, name, arguments: args }],
-    timestamp,
-  };
-}
-
-function assistantText(text, timestamp) {
-  return { role: "assistant", content: [{ type: "text", text }], timestamp };
-}
-
-function toolResultMsg(toolCallId, toolName, text, isError, timestamp) {
-  return {
-    role: "toolResult",
-    toolCallId,
-    toolName,
-    content: [{ type: "text", text }],
-    isError,
-    timestamp,
-  };
-}
-
-let ts = 0;
-function nextTs() {
-  ts += 1;
-  return ts;
-}
+const { userMsg, assistantToolCall, toolCallTurn, plainTurn } = createPruningMessages();
 
 function sdkReadMessages(earlierArgs, earlierResult, laterArgs, laterResult) {
   return [
-    userMsg("inspect the file", nextTs()),
-    assistantToolCall("earlier", "read", earlierArgs, nextTs()),
+    userMsg("inspect the file"),
+    assistantToolCall("earlier", "read", earlierArgs),
     {
       role: "toolResult",
       toolCallId: "earlier",
@@ -68,8 +34,8 @@ function sdkReadMessages(earlierArgs, earlierResult, laterArgs, laterResult) {
       isError: false,
       ...earlierResult,
     },
-    userMsg("continue", nextTs()),
-    assistantToolCall("later", "read", laterArgs, nextTs()),
+    userMsg("continue"),
+    assistantToolCall("later", "read", laterArgs),
     { role: "toolResult", toolCallId: "later", toolName: "read", isError: false, ...laterResult },
   ];
 }
@@ -120,20 +86,6 @@ function assertEarlierReadPreserved(
     result.newlyAppliedDecisions.some((decision) => decision.correlation.toolCallId === "earlier"),
     false,
   );
-}
-
-/** A single turn: user message, then an assistant tool call + its result. */
-function toolCallTurn(toolCallId, toolName, args, resultText, isError = false) {
-  return [
-    userMsg(`turn for ${toolCallId}`, nextTs()),
-    assistantToolCall(toolCallId, toolName, args, nextTs()),
-    toolResultMsg(toolCallId, toolName, resultText, isError, nextTs()),
-  ];
-}
-
-/** A single turn with just a user message + plain assistant text (no tool call). */
-function plainTurn(label) {
-  return [userMsg(`user says ${label}`, nextTs()), assistantText(`ok ${label}`, nextTs())];
 }
 
 function propose(messages, configOverrides = {}, cwd = undefined) {

@@ -1,15 +1,24 @@
 import { isReleaseVersion } from "./release-workspace.mjs";
 
+const markerOpening = "<!-- prepare-release:packages";
+
 export function packageEvidence(ordered, versions) {
   return JSON.stringify(ordered.map((pkg) => [pkg.name, versions[pkg.name]]));
 }
 
 export function evidenceMarker(ordered, versions) {
-  return `<!-- prepare-release:packages ${packageEvidence(ordered, versions)} -->`;
+  return `${markerOpening} ${packageEvidence(ordered, versions)} -->`;
 }
 
 export function readEvidenceMarker(content) {
-  const match = content.match(/<!-- prepare-release:packages (\[[^\n]*\]) -->/);
+  const start = content.indexOf(markerOpening);
+  if (start === -1) return undefined;
+  if (start !== content.lastIndexOf(markerOpening)) {
+    throw new Error(
+      "Release document has multiple prepare-release:packages markers. Keep exactly one.",
+    );
+  }
+  const match = content.slice(start + markerOpening.length).match(/^ (\[[^\n]*\]) -->/);
   return match?.[1];
 }
 

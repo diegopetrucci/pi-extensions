@@ -1,41 +1,43 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import os from "node:os";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { setupAgentDir } from "./support/environment.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const modulePath = path.join(repoRoot, "extensions/dynamic-context-pruning/index.ts");
 
-function setEnv(t, key, value) {
-  const original = process.env[key];
-  if (value === undefined) delete process.env[key];
-  else process.env[key] = value;
-  t.after(() => {
-    if (original === undefined) delete process.env[key];
-    else process.env[key] = original;
+test("the pruning pipeline runs without resolving the Pi SDK", async (t) => {
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      assert.notEqual(specifier, "@earendil-works/pi-coding-agent");
+      return nextResolve(specifier, context);
+    },
   });
-}
+  t.after(() => hooks.deregister());
 
-function setupAgentDir(t) {
-  const rootDir = mkdtempSync(path.join(os.tmpdir(), "dynamic-context-pruning-config-test-"));
-  const agentDir = path.join(rootDir, "agent");
-  mkdirSync(path.join(agentDir, "extensions"), { recursive: true });
-  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
-  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  return agentDir;
-}
+  // Use a fresh entry even if a config test already loaded it.
+  const dcp = await import(`${pathToFileURL(modulePath).href}?offline`);
+  const result = dcp.runDynamicContextPruningPipeline({
+    messages: [],
+    config: dcp.defaultConfig(),
+    persistedDecisions: [],
+    knownIdempotencyKeys: new Set(),
+  });
+  assert.deepEqual(result.messages, []);
+});
 
 test("config path follows the sibling-extension convention: <agentDir>/extensions/<name>.json", async (t) => {
-  const agentDir = setupAgentDir(t);
+  const { agentDir } = setupAgentDir(t, "dynamic-context-pruning");
   const dcp = await import(pathToFileURL(modulePath).href);
-  const configPath = dcp.__testing.getConfigPath();
+  const configPath = await dcp.__testing.getConfigPath();
   assert.equal(configPath, path.join(agentDir, "extensions", "dynamic-context-pruning.json"));
 });
 
 test("writeConfig then readConfig round-trips enabled/protections/thresholds", async (t) => {
-  setupAgentDir(t);
+  const { configPath } = setupAgentDir(t, "dynamic-context-pruning");
   const dcp = await import(pathToFileURL(modulePath).href);
   const custom = dcp.normalizeConfig({
     enabled: false,
@@ -44,7 +46,7 @@ test("writeConfig then readConfig round-trips enabled/protections/thresholds", a
   });
 
   await dcp.__testing.writeConfig(custom);
-  const raw = JSON.parse(readFileSync(dcp.__testing.getConfigPath(), "utf8"));
+  const raw = JSON.parse(readFileSync(configPath, "utf8"));
   assert.equal(raw.enabled, false);
   assert.equal(raw.protections.recentTurns, 7);
   assert.equal(raw.thresholds.minCharsSaved, 999);
@@ -55,7 +57,7 @@ test("writeConfig then readConfig round-trips enabled/protections/thresholds", a
 });
 
 test("readConfig falls back to defaults when no config file exists", async (t) => {
-  setupAgentDir(t);
+  setupAgentDir(t, "dynamic-context-pruning");
   const dcp = await import(pathToFileURL(modulePath).href);
   const config = await dcp.__testing.readConfig();
   assert.deepEqual(config, dcp.defaultConfig());

@@ -3,6 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { initTheme } from "@earendil-works/pi-coding-agent";
+import { getCommand, completionValues } from "./extension-test-helpers.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -88,20 +89,10 @@ function createCommandContext({ model, hasUI = true } = {}) {
   };
 }
 
-function getCommand(harness, name) {
-  const command = harness.commands.get(name);
-  assert.ok(command, `expected ${name} command to be registered`);
-  return command;
-}
-
 function getRenderer(harness, type) {
   const renderer = harness.messageRenderers.get(type);
   assert.equal(typeof renderer, "function", `expected ${type} message renderer to be registered`);
   return renderer;
-}
-
-function completionValues(result) {
-  return result?.map((entry) => entry.value) ?? [];
 }
 
 const theme = {
@@ -113,7 +104,7 @@ const theme = {
   },
 };
 
-test("agent-workflow-audit command provides flag completions and handles help/error/no-model cases without starting an audit", async () => {
+test("agent-workflow-audit command provides flag completions and handles help/error/no-model cases without starting an audit", async (t) => {
   const harness = createAuditHarness();
   agentWorkflowAuditExtension(harness.pi);
 
@@ -157,6 +148,10 @@ test("agent-workflow-audit command provides flag completions and handles help/er
   };
   try {
     const noUiContext = createCommandContext({ model: {}, hasUI: false });
+    const errors = t.mock.method(console, "error", () => {});
+    await command.handler("--bogus", noUiContext.ctx);
+    assert.match(errors.mock.calls[0].arguments[0], /--bogus/);
+    assert.equal(nonInteractiveWarnings.length, 0);
     await command.handler("focus notes", noUiContext.ctx);
     assert.equal(noUiContext.confirmCalls, 0);
     assert.equal(noUiContext.waitForIdleCalls, 0);
