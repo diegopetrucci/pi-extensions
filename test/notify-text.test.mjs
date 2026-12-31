@@ -207,6 +207,10 @@ test("notify keeps wrapped link destinations out of both previews", async (t) =>
 });
 
 for (const [kind, link] of [
+  ["an angle destination with an open parenthesis", "[notes](<docs/a(b> (Title))"],
+  ["an angle destination with a close parenthesis", "[notes](<docs/a)b>)"],
+  ["a wrapped angle destination with spaces", '[notes](\n  <docs/one two)>\n  "title"\n)'],
+  ["an escaped angle in a destination", "[notes](<docs/a\\>b(c> 'Title')"],
   ["a nested destination", "[notes](https://example.test/a_(b_(c_(d))))"],
   ["a wrapped nested destination", "[notes](\n  https://example.test/a_(b_(c))\n)"],
   ["a wrapped escaped opening parenthesis", "[notes](\n  https://example.test/a\\(b\n)"],
