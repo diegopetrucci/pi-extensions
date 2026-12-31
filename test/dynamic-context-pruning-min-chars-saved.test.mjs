@@ -52,11 +52,9 @@ function withFakeStrategy(t, proposals) {
 }
 
 test("minCharsSaved: a fresh automatic proposal below the floor is dropped before the gate runs", (t) => {
-  // Original content is short; the placeholder text is longer than the
-  // savings floor would ever allow through, so the real char delta here is
-  // small (or even ~0 after clamping) -- well under the default 200 floor.
+  // Save tokens even though the character saving falls below the default floor.
   const messages = [
-    ...toolCallTurn("call_1", "bash", { cmd: "ls" }, "x".repeat(30)),
+    ...toolCallTurn("call_1", "bash", { cmd: "ls" }, "x".repeat(120)),
     ...plainTurn("after"),
   ];
   withFakeStrategy(t, [
@@ -99,7 +97,7 @@ test("minCharsSaved: a fresh automatic proposal below the floor is dropped befor
   );
   assert.equal(
     c1Result.content[0].text,
-    "x".repeat(30),
+    "x".repeat(120),
     "unapplied proposal must leave content untouched",
   );
 });
@@ -270,14 +268,9 @@ test("minCharsSaved: an already-persisted decision stays applied regardless of t
   );
 });
 
-test("minCharsSaved: floor of 0 disables filtering entirely, even for a below-default-floor saving", (t) => {
-  // 'x'.repeat(120) yields a modest, clearly-positive char/token saving that
-  // still falls well under the default 200-char floor -- exactly the
-  // candidate the default config would drop, to prove floor:0 lets it through.
-  const messages = [
-    ...toolCallTurn("call_1", "bash", { cmd: "ls" }, "x".repeat(120)),
-    ...plainTurn("after"),
-  ];
+test("minCharsSaved: a positive saving passes at zero and at equality but fails one character above", (t) => {
+  const text = "x".repeat(120);
+  const messages = [...toolCallTurn("call_1", "bash", { cmd: "ls" }, text), ...plainTurn("after")];
   withFakeStrategy(t, [
     {
       strategyId: "test-strategy",
@@ -287,25 +280,37 @@ test("minCharsSaved: floor of 0 disables filtering entirely, even for a below-de
     },
   ]);
 
-  const config = {
-    ...defaultConfig(),
-    protections: { ...defaultConfig().protections, recentTurns: 0 },
-    thresholds: { ...defaultConfig().thresholds, minCharsSaved: 0 },
-    gate: { ...defaultConfig().gate, mode: "off" },
-  };
+  function run(minCharsSaved) {
+    const config = defaultConfig();
+    config.protections.recentTurns = 0;
+    config.thresholds.minCharsSaved = minCharsSaved;
+    config.gate.mode = "off";
+    return runDynamicContextPruningPipeline({
+      messages,
+      config,
+      persistedDecisions: [],
+      knownIdempotencyKeys: new Set(),
+    });
+  }
 
-  const result = runDynamicContextPruningPipeline({
-    messages,
-    config,
-    persistedDecisions: [],
-    knownIdempotencyKeys: new Set(),
-  });
+  const unfiltered = run(0);
+  assert.equal(unfiltered.newlyAppliedDecisions.length, 1);
+  assert.ok(unfiltered.gate.totalTokensRemoved > 0);
+  const placeholder = unfiltered.messages.find((m) => m.role === "toolResult").content[0].text;
+  const saved = text.length - placeholder.length;
+  assert.ok(saved > 0 && saved < defaultConfig().thresholds.minCharsSaved);
 
-  assert.equal(
-    result.newlyAppliedDecisions.length,
-    1,
-    "a floor of 0 must apply even a tiny/negative-saving proposal",
+  const equal = run(saved);
+  assert.deepEqual(
+    equal.gate.accepted.map((d) => d.correlation.toolCallId),
+    ["call_1"],
   );
+  assert.equal(equal.newlyAppliedDecisions.length, 1);
+
+  const above = run(saved + 1);
+  assert.deepEqual(above.gate.accepted, []);
+  assert.deepEqual(above.gate.rejected, []);
+  assert.deepEqual(above.newlyAppliedDecisions, []);
 });
 
 test("minCharsSaved: a below-floor candidate never contributes to the gate batch (earliest position / tail sizing)", (t) => {
@@ -316,7 +321,7 @@ test("minCharsSaved: a below-floor candidate never contributes to the gate batch
   // penalty) enough to make the whole batch look uneconomical.
   // call_2: a large, above-floor candidate placed LATE, with only a small
   // tail after it -- cheap on its own.
-  const messages = [...toolCallTurn("call_1", "bash", { cmd: "ls" }, "x".repeat(10))];
+  const messages = [...toolCallTurn("call_1", "bash", { cmd: "ls" }, "x".repeat(120))];
   for (let i = 0; i < 60; i++) messages.push(...plainTurn(`filler-${i}`));
   messages.push(...toolCallTurn("call_2", "bash", { cmd: "ls -la" }, "y".repeat(2000)));
   messages.push(...plainTurn("tail"));
@@ -372,7 +377,7 @@ test("minCharsSaved: a below-floor candidate never contributes to the gate batch
   );
   assert.equal(
     c1Result.content[0].text,
-    "x".repeat(10),
+    "x".repeat(120),
     "below-floor candidate must remain unpruned",
   );
 });
