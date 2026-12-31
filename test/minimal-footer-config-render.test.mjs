@@ -1321,7 +1321,7 @@ test("minimal-footer renderFooterLines renders branch, repo, context, thinking, 
     thinkingLevel: "off",
     theme: {
       fg(color, text) {
-        themedCalls.push(color);
+        themedCalls.push({ color, text });
         return `${String.fromCharCode(27)}[32m${text}${String.fromCharCode(27)}[39m`;
       },
     },
@@ -1333,7 +1333,13 @@ test("minimal-footer renderFooterLines renders branch, repo, context, thinking, 
     usageStatus: "unsupported",
   });
   assert.match(themedLines.join("\n"), /usage unsupported/);
-  assert.ok(themedCalls.includes("dim"));
+  assert.deepEqual(
+    themedCalls.find(({ text }) => text === "usage unsupported"),
+    {
+      color: "dim",
+      text: "usage unsupported",
+    },
+  );
 
   const narrowLines = renderFooterLines({
     width: 1,
