@@ -114,22 +114,13 @@ test("computeCacheCostModel clamps an out-of-range cachedPriceRatio to a safe de
 // estimateTailTokens: edge positions
 // ---------------------------------------------------------------------------
 
-test("estimateTailTokens at index 0 covers the whole conversation", () => {
+test("estimateTailTokens counts each suffix through the final message", () => {
   const messages = toolCallMessages();
-  const whole = estimateTailTokens(messages, 0);
-  const sumEachMessage = messages.reduce(
-    (sum, _m, i) => sum + (estimateTailTokens(messages, i) - estimateTailTokens(messages, i + 1)),
-    0,
+  // User, tool call, result and final reply contribute 3, 4, 500 and 1 tokens.
+  assert.deepEqual(
+    messages.map((_, i) => estimateTailTokens(messages, i)),
+    [508, 505, 501, 1],
   );
-  assert.equal(whole, sumEachMessage);
-  assert.ok(whole > 0);
-});
-
-test("estimateTailTokens at the last index only counts the final message", () => {
-  const messages = toolCallMessages();
-  const lastOnly = estimateTailTokens(messages, messages.length - 1);
-  assert.ok(lastOnly > 0);
-  assert.ok(lastOnly < estimateTailTokens(messages, 0));
 });
 
 test("estimateTailTokens beyond the array length is zero, not a crash", () => {
