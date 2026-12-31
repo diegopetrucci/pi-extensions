@@ -300,7 +300,7 @@ test("malformed installed read truncation metadata does not claim coverage", asy
     for (const truncation of [
       { truncated: true, outputLines: 0 },
       { truncated: true, outputLines: -1 },
-      { truncated: true, outputLines: "2000" },
+      { truncated: true, outputLines: "3000" },
     ]) {
       const later = { ...validLater, details: { truncation } };
       const result = runDynamicContextPruningPipeline({
