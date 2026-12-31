@@ -260,16 +260,16 @@ test("contextPruningUsage mentions every subcommand", () => {
 
 test("applyContextPruningConfigMutation: on/off/toggle", () => {
   const base = defaultConfig();
+  const disabled = { ...base, enabled: false };
   assert.equal(
     applyContextPruningConfigMutation(base, { kind: "enabled", value: false }).config.enabled,
     false,
   );
   assert.equal(
-    applyContextPruningConfigMutation(base, { kind: "enabled", value: true }).config.enabled,
+    applyContextPruningConfigMutation(disabled, { kind: "enabled", value: true }).config.enabled,
     true,
   );
 
-  const disabled = { ...base, enabled: false };
   assert.equal(
     applyContextPruningConfigMutation(disabled, { kind: "toggle" }).config.enabled,
     true,
@@ -294,7 +294,8 @@ test("applyContextPruningConfigMutation: strategy toggles only the targeted stra
 test("applyContextPruningConfigMutation: gate mode transitions", () => {
   const base = defaultConfig();
   for (const mode of ["on", "off", "always-apply"]) {
-    const { config, message } = applyContextPruningConfigMutation(base, { kind: "gate", mode });
+    const initial = mode === "on" ? { ...base, gate: { ...base.gate, mode: "off" } } : base;
+    const { config, message } = applyContextPruningConfigMutation(initial, { kind: "gate", mode });
     assert.equal(config.gate.mode, mode);
     assert.ok(message.includes(mode));
   }
@@ -397,21 +398,22 @@ test("formatStatusReport degrades gracefully with no snapshot/usage yet", () => 
 test("formatStatsReport reports totals and a sorted per-strategy breakdown", () => {
   let stats = emptyCumulativeStats();
   stats = foldStatsRecord(stats, {
-    idempotencyKey: "a",
-    strategyId: "dedupe",
-    tokensRemoved: 100,
-    appliedAt: "t1",
-  });
-  stats = foldStatsRecord(stats, {
     idempotencyKey: "b",
     strategyId: "error-purge",
     tokensRemoved: 30,
     appliedAt: "t2",
   });
-  const lines = formatStatsReport(stats);
-  assert.equal(lines[0], "Total tokens saved: 130 across 2 prune(s).");
-  assert.ok(lines.some((l) => l.includes("dedupe: 100 tok saved across 1 prune(s)")));
-  assert.ok(lines.some((l) => l.includes("error-purge: 30 tok saved across 1 prune(s)")));
+  stats = foldStatsRecord(stats, {
+    idempotencyKey: "a",
+    strategyId: "dedupe",
+    tokensRemoved: 100,
+    appliedAt: "t1",
+  });
+  assert.deepEqual(formatStatsReport(stats), [
+    "Total tokens saved: 130 across 2 prune(s).",
+    "  dedupe: 100 tok saved across 1 prune(s)",
+    "  error-purge: 30 tok saved across 1 prune(s)",
+  ]);
 });
 
 test('formatStatsReport reports "no prunes recorded yet" for empty stats', () => {
