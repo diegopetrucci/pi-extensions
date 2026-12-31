@@ -444,17 +444,24 @@ test("GitHub OIDC live mode skips exact published versions, publishes verified t
     createTagSnapshot: async () => cloneSnapshot(snapshot),
   });
 
-  const timeline = calls
-    .filter((c) => c.log || (c.file === "npm" && c.args[0] === "publish"))
-    .map((c) => c.log ?? "npm publish");
+  const timeline = calls.flatMap(({ log, file, args }) => {
+    if (log) return [log];
+    if (file !== "npm") return [];
+    if (args[0] === "publish") return ["npm publish"];
+    if (args[0] === "view" && args[2] === "dist-tags.latest") return ["latest " + args[1]];
+    return [];
+  });
   assert.deepEqual(timeline, [
+    "latest plain-addon",
     "publish-release: publishing @example/feature@1.2.3 (1/2)",
     "npm publish",
     "publish-release: npm accepted @example/feature@1.2.3; waiting for registry visibility",
+    "latest @example/feature",
     "publish-release: published @example/feature@1.2.3",
     "publish-release: publishing @example/umbrella@1.2.3 (2/2)",
     "npm publish",
     "publish-release: npm accepted @example/umbrella@1.2.3; waiting for registry visibility",
+    "latest @example/umbrella",
     "publish-release: published @example/umbrella@1.2.3",
   ]);
   assert.equal(result.authMode, "github-oidc");
@@ -701,6 +708,7 @@ test("stdout-only exact not-found still plans a publish", async (t) => {
 
 test("post-publish verification retries only exact not-found and fails immediately on integrity or registry errors", async (t) => {
   const { root, snapshot } = await fixture(t);
+  const logs = [];
   const mismatchSleeps = [];
   await assert.rejects(
     publishRelease({
@@ -708,6 +716,7 @@ test("post-publish verification retries only exact not-found and fails immediate
       version: "v1.2.3",
       githubActions: true,
       env: githubEnv(),
+      log: (line) => logs.push(line),
       run: mockRunner({
         root,
         snapshot,
@@ -723,6 +732,7 @@ test("post-publish verification retries only exact not-found and fails immediate
     /registry dist metadata mismatch for @example\/feature@1\.2\.3/,
   );
   assert.equal(mismatchSleeps.length, 0);
+  assert.doesNotMatch(logs.join("\n"), /publish-release: published /);
 
   const { root: errorRoot, snapshot: errorSnapshot } = await fixture(t);
   const errorSleeps = [];
@@ -732,6 +742,7 @@ test("post-publish verification retries only exact not-found and fails immediate
       version: "v1.2.3",
       githubActions: true,
       env: githubEnv(),
+      log: (line) => logs.push(line),
       run: mockRunner({
         root: errorRoot,
         snapshot: errorSnapshot,
@@ -746,6 +757,7 @@ test("post-publish verification retries only exact not-found and fails immediate
     /registry dist check for @example\/feature@1\.2\.3 failed \(1\): npm error code E500/,
   );
   assert.equal(errorSleeps.length, 0);
+  assert.doesNotMatch(logs.join("\n"), /publish-release: published /);
 });
 
 test("unsafe evidence order and dirty publishable paths hard-fail before publish", async (t) => {
@@ -1203,12 +1215,14 @@ test("a tag outside origin/main fails before any npm command", async (t) => {
 test("a successful upload with a stale latest tag stops the release", async (t) => {
   const { root, snapshot } = await fixture(t);
   const publishedSpecs = new Set();
+  const logs = [];
   await assert.rejects(
     publishRelease({
       cwd: root,
       version: "v1.2.3",
       githubActions: true,
       env: githubEnv(),
+      log: (line) => logs.push(line),
       run: mockRunner({
         root,
         snapshot,
@@ -1220,6 +1234,7 @@ test("a successful upload with a stale latest tag stops the release", async (t) 
     /latest dist-tag mismatch for plain-addon: expected 1\.2\.3, found 1\.2\.2/,
   );
   assert.deepEqual([...publishedSpecs], ["plain-addon@1.2.3"]);
+  assert.doesNotMatch(logs.join("\n"), /publish-release: published /);
 });
 
 test("remote tag, public GitHub release body, and repository npm config are fail-closed", async (t) => {
