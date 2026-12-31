@@ -726,9 +726,7 @@ test("analyzeSessionEntries populates observedLatency on byTool entries when too
 });
 
 test("analyzeSessionEntries computes median observedLatency correctly across multiple pairs for the same tool", () => {
-  // Three bash calls from the same assistant turn:
-  // tc1 result at +1s (1000ms), tc2 at +3s (3000ms), tc3 at +5s (5000ms).
-  // Sorted: [1000, 3000, 5000] → median at floor((3-1)/2)=1 → 3000ms.
+  // Unordered delays of 9, 1 and 3 seconds distinguish the median from the mean.
   const entries = [
     userEntry("u1", null, "2026-07-10T11:00:00.000Z", "user prompt"),
     {
@@ -753,7 +751,7 @@ test("analyzeSessionEntries computes median observedLatency correctly across mul
       type: "message",
       id: "tr1",
       parentId: "a1",
-      timestamp: "2026-07-10T11:00:01.000Z",
+      timestamp: "2026-07-10T11:00:09.000Z",
       message: {
         role: "toolResult",
         toolName: "bash",
@@ -766,7 +764,7 @@ test("analyzeSessionEntries computes median observedLatency correctly across mul
       type: "message",
       id: "tr2",
       parentId: "tr1",
-      timestamp: "2026-07-10T11:00:03.000Z",
+      timestamp: "2026-07-10T11:00:01.000Z",
       message: {
         role: "toolResult",
         toolName: "bash",
@@ -779,7 +777,7 @@ test("analyzeSessionEntries computes median observedLatency correctly across mul
       type: "message",
       id: "tr3",
       parentId: "tr2",
-      timestamp: "2026-07-10T11:00:05.000Z",
+      timestamp: "2026-07-10T11:00:03.000Z",
       message: {
         role: "toolResult",
         toolName: "bash",
@@ -799,7 +797,7 @@ test("analyzeSessionEntries computes median observedLatency correctly across mul
   assert.ok(bashTool?.observedLatency, "bash tool has observedLatency");
   assert.equal(bashTool.observedLatency.pairedCount, 3, "3 paired calls");
   assert.equal(bashTool.observedLatency.medianMs, 3000, "median is middle value (3000ms)");
-  assert.equal(bashTool.observedLatency.maxMs, 5000, "max is largest value (5000ms)");
+  assert.equal(bashTool.observedLatency.maxMs, 9000);
 });
 
 test("analyzeSessionEntries leaves observedLatency absent when no toolCallId pairs match", () => {
@@ -1377,6 +1375,7 @@ test("delayed tool results share one call owner even with reused IDs", () => {
   assert.deepEqual(errors(r), [1, 0, 1]);
   const read = r.tools.byTool.find((t) => t.toolName === "read");
   assert.equal(read.observedLatency.pairedCount, 2);
+  assert.equal(read.observedLatency.medianMs, 1500);
   assert.equal(read.nestedUsage.totalTokens, 14);
   assert.equal(read.resultCount, 2);
   assert.equal(r.tools.byTool.find((t) => t.toolName === "bash").errorCount, 0);
