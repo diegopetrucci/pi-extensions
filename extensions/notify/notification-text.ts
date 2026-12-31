@@ -178,7 +178,7 @@ function plainInline(markdown: string): string {
     .replace(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/g, (_, address: string) => keep(address))
     .replace(
       /<\/?(?:a|b|br|code|details|div|em|hr|i|img|kbd|li|ol|p|pre|span|strong|sub|summary|sup|u|ul)(?:\s[^<>]*)?\/?>/gi,
-      " ",
+      () => keep(" "),
     )
     .replace(/\[\^[^[\]]*\]/g, "");
 
