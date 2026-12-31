@@ -1174,8 +1174,11 @@ test("minimal-footer shows Codex usage unavailable without OAuth and does not fe
 
 test("minimal-footer clears stale usage after HTTP 429 and thrown fetch errors", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
+  const cacheTtlMs = 60_000;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   writeJson(path.join(agentDir, "extensions", "minimal-footer.json"), {
     gitStatus: { enabled: false },
+    codexUsage: { cacheTtlMs },
   });
   writeFakeCodexCredential(agentDir, "fixture-account");
 
@@ -1186,7 +1189,9 @@ test("minimal-footer clears stale usage after HTTP 429 and thrown fetch errors",
   const outcomes = [
     usageResponse(17),
     { ok: false, status: 429 },
+    usageResponse(24),
     new Error("fixture network failure"),
+    usageResponse(35),
   ];
   const originalFetch = globalThis.fetch;
   const fetchCalls = [];
@@ -1203,20 +1208,23 @@ test("minimal-footer clears stale usage after HTTP 429 and thrown fetch errors",
     await flushAsync();
     assert.match(harness.footerState.footer.render(80).join("\n"), /5h 17%/);
 
-    await harness.handlers.get("model_select")({}, harness.context);
-    await flushAsync();
-    await flushAsync();
-    const rateLimited = harness.footerState.footer.render(80).join("\n");
+    async function refreshAfterExpiry() {
+      t.mock.timers.tick(cacheTtlMs);
+      await harness.handlers.get("turn_start")({}, harness.context);
+      await flushAsync();
+      return harness.footerState.footer.render(80).join("\n");
+    }
+
+    const rateLimited = await refreshAfterExpiry();
     assert.match(rateLimited, /usage unavailable/);
     assert.doesNotMatch(rateLimited, /5h 17%/);
+    assert.match(await refreshAfterExpiry(), /5h 24%/);
 
-    await harness.handlers.get("model_select")({}, harness.context);
-    await flushAsync();
-    await flushAsync();
-    const failed = harness.footerState.footer.render(80).join("\n");
+    const failed = await refreshAfterExpiry();
     assert.match(failed, /usage unavailable/);
-    assert.doesNotMatch(failed, /5h 17%/);
-    assert.equal(fetchCalls.length, 3);
+    assert.doesNotMatch(failed, /5h 24%/);
+    assert.match(await refreshAfterExpiry(), /5h 35%/);
+    assert.equal(fetchCalls.length, 5);
   } finally {
     globalThis.fetch = originalFetch;
     harness.footerState.footer?.dispose();
