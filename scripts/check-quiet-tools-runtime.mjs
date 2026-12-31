@@ -477,20 +477,20 @@ function exerciseTransitions(runtime, nativeRenderers, cwd) {
     );
 
     const result = createResultForTool(toolName);
+    const hiddenText = [result.content[0].text];
+    if (toolName === "edit") hiddenText.push("+new line");
+    if (toolName === "write") hiddenText.push("runtime write content");
+    function checkCollapsed(stage) {
+      const { text } = renderedText(component, 80);
+      for (const marker of hiddenText) {
+        assertCondition(!text.includes(marker), `${toolName}: ${stage} result leaked ${marker}`);
+      }
+      return text;
+    }
     component.updateResult(result, true);
-    renderedText(component, 80);
+    checkCollapsed("partial");
     component.updateResult(result, false);
-    const collapsed = renderedText(component, 80);
-    const hiddenText =
-      toolName === "edit"
-        ? "+new line"
-        : toolName === "write"
-          ? "runtime write completed"
-          : `runtime ${toolName} output`;
-    assertCondition(
-      !collapsed.text.includes(hiddenText),
-      `${toolName}: collapsed result text leaked`,
-    );
+    checkCollapsed("final");
 
     component.setExpanded(true);
     const expanded = renderedText(component, 100);
@@ -518,8 +518,8 @@ function exerciseTransitions(runtime, nativeRenderers, cwd) {
     }
 
     component.setExpanded(false);
-    const recollapsed = renderedText(component, 80);
-    assertCondition(recollapsed.text.includes("to expand"), `${toolName}: row did not recollapse`);
+    const recollapsed = checkCollapsed("recollapsed");
+    assertCondition(recollapsed.includes("to expand"), `${toolName}: row did not recollapse`);
   }
 }
 
