@@ -479,13 +479,9 @@ test("cacheMisses: modelRegistry-absent means readPerToken falls back to 0 (cost
 });
 
 test("cacheMisses: worst list is sorted by missedTokens descending and capped at 10", () => {
-  // Create 12 assistant messages alternating between large cache and zero cache,
-  // so 11 misses of varying sizes occur. worst should show only top 10.
+  // The final 4,000-token miss ranks third and displaces one of the two 1,200-token misses.
   const entries = [];
-  const sizes = [10000, 5000, 9000, 3000, 8000, 2000, 7000, 1500, 6000, 1200, 4000];
-  // sizes[0] is the baseline (cacheRead > 0 → reportedCache=true), then each subsequent
-  // entry has cacheRead=0 creating a miss. The missedTokens for miss i is min(prev, curr).
-  // To get predictably different miss sizes, alternate: large context → zero cache.
+  const sizes = [10000, 5000, 9000, 3000, 8000, 2000, 7000, 1500, 6000, 1200, 4000, 8000];
   let parentId = null;
   let timestamp = Date.parse("2026-07-01T18:00:00.000Z");
   for (let i = 0; i < sizes.length; i++) {
@@ -513,24 +509,11 @@ test("cacheMisses: worst list is sorted by missedTokens descending and capped at
 
   const analysis = analyzeSessionEntries(entries);
 
-  // Should have detected misses for turns 1..10 (10 miss events), worst capped at 10
-  assert.ok(
-    analysis.cacheMisses.missCount >= 10,
-    `expected >=10 misses, got ${analysis.cacheMisses.missCount}`,
+  assert.equal(analysis.cacheMisses.missCount, 11);
+  assert.deepEqual(
+    analysis.cacheMisses.worst.map((event) => event.missedTokens),
+    [5000, 5000, 4000, 3000, 3000, 2000, 2000, 1500, 1500, 1200],
   );
-  assert.equal(
-    analysis.cacheMisses.worst.length,
-    Math.min(analysis.cacheMisses.missCount, 10),
-    "worst capped at 10",
-  );
-
-  // Verify descending order
-  for (let i = 1; i < analysis.cacheMisses.worst.length; i++) {
-    assert.ok(
-      analysis.cacheMisses.worst[i - 1].missedTokens >= analysis.cacheMisses.worst[i].missedTokens,
-      `worst[${i - 1}].missedTokens should be >= worst[${i}].missedTokens`,
-    );
-  }
 });
 
 test("cacheMisses: cacheReadInputTokens/cacheWriteInputTokens aliases produce same miss detection as cacheRead/cacheWrite", () => {
