@@ -632,8 +632,9 @@ test("notify selects sound commands and falls back from canberra to paplay on li
     },
   });
 
+  let canberraAvailable = false;
   const execCalls = patchExecFile(t, ({ command, callback }) => {
-    if (command === "canberra-gtk-play") {
+    if (!canberraAvailable && command === "canberra-gtk-play") {
       callback(new Error("missing canberra"));
       return;
     }
@@ -680,6 +681,16 @@ test("notify selects sound commands and falls back from canberra to paplay on li
     {
       command: "paplay",
       args: ["/usr/share/sounds/freedesktop/stereo/complete.oga"],
+      options: { timeout: 10_000 },
+    },
+  ]);
+
+  canberraAvailable = true;
+  await handler({}, { cwd: projectDir, hasUI: true });
+  assert.deepEqual(execCalls, [
+    {
+      command: "canberra-gtk-play",
+      args: ["-i", "complete"],
       options: { timeout: 10_000 },
     },
   ]);
