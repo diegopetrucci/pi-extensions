@@ -589,13 +589,27 @@ test("computeAggregate threads an explicit sweepMax down into every ratio/turn-s
   const candidates = [
     // Chosen so it is only accepted exactly at the --sweep-max ceiling (5), forcing a real
     // boundary-pinned result rather than a trivial tie at threshold=1.
-    { turnState: "idle", byRatio: { 0.1: { breakEvenCalls: 5, realizedNetBenefit: 1 } } },
+    {
+      turnState: "idle",
+      byRatio: {
+        0.1: { breakEvenCalls: 5, realizedNetBenefit: 1 },
+        0.25: { breakEvenCalls: 2, realizedNetBenefit: 3 },
+      },
+    },
   ];
   const sessionResult = { sessionFile: "synthetic", assistantCallCount: 1, candidates };
-  const aggregate = computeAggregate([sessionResult], [0.1], { sweepMax: 5 });
-  assert.equal(aggregate.thresholdSweepByRatio[0.1].overall.maxTested, 5);
+  const ratios = [0.1, 0.25];
+  const aggregate = computeAggregate([sessionResult], ratios, { sweepMax: 5 });
+  for (const ratio of ratios) {
+    for (const policy of ["overall", "idle", "mid_loop"]) {
+      assert.equal(
+        aggregate.thresholdSweepByRatio[ratio][policy].maxTested,
+        5,
+        `${ratio} ${policy}`,
+      );
+    }
+  }
   assert.equal(aggregate.thresholdSweepByRatio[0.1].overall.boundaryPinned, true);
-  assert.equal(aggregate.thresholdSweepByRatio[0.1].idle.maxTested, 5);
 });
 
 // ---------------------------------------------------------------------------
