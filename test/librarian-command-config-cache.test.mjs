@@ -910,13 +910,18 @@ test("librarian old lock handles cannot heartbeat or release a replacement lock"
     acquiredAt: new Date().toISOString(),
   });
   writeFileSync(lockPath, replacement);
+  const past = new Date(Date.now() - 60_000);
+  for (const file of [displacedPath, lockPath]) utimesSync(file, past, past);
+  const displacedBefore = statSync(displacedPath).mtimeMs;
   const replacementBefore = statSync(lockPath).mtimeMs;
 
   await heartbeatCleanupLock(oldLock);
+  assert.ok(statSync(displacedPath).mtimeMs > displacedBefore);
   assert.equal(readFileSync(lockPath, "utf8"), replacement);
   assert.equal(statSync(lockPath).mtimeMs, replacementBefore);
 
   await releaseCleanupLock(oldLock);
+  assert.equal(statSync(lockPath).mtimeMs, replacementBefore);
   assert.equal(readFileSync(lockPath, "utf8"), replacement);
   rmSync(displacedPath, { force: true });
 });
