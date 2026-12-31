@@ -94,6 +94,12 @@ test("librarian disposes a bind-failed session before the next model attempt", a
     order.push(`create:${id}`);
     const session = {
       state: { messages: [] },
+      extensionRunner: {
+        hasHandlers: (name) => name === "session_shutdown",
+        async emit(event) {
+          order.push(`${event.type}:${id}`);
+        },
+      },
       async bindExtensions() {
         order.push(`bind:${id}`);
         if (id === 1) throw new Error("sh: mcp-server: command not found");
@@ -146,17 +152,18 @@ test("librarian disposes a bind-failed session before the next model attempt", a
     },
   );
 
-  const disposeFirst = order.indexOf("dispose:1");
-  const createSecond = order.indexOf("create:2");
-  assert.ok(disposeFirst !== -1, `session 1 was disposed; order=${order.join(" ")}`);
-  assert.ok(createSecond !== -1, `attempt 2 started; order=${order.join(" ")}`);
-  assert.ok(
-    disposeFirst < createSecond,
-    `session 1 disposed before attempt 2; order=${order.join(" ")}`,
-  );
   assert.deepEqual(
-    order.filter((event) => event.startsWith("dispose:")),
-    ["dispose:1", "dispose:2"],
+    order.filter((event) => /^(create|bind|session_shutdown|dispose):/.test(event)),
+    [
+      "create:1",
+      "bind:1",
+      "session_shutdown:1",
+      "dispose:1",
+      "create:2",
+      "bind:2",
+      "session_shutdown:2",
+      "dispose:2",
+    ],
   );
   assert.equal(result.details.status, "done");
   assert.ok(existsSync(result.details.workspace));
