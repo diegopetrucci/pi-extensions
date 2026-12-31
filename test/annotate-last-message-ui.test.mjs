@@ -46,6 +46,7 @@ await cp(path.join(sourceExtensionDir, "web"), path.join(compiledExtensionDir, "
 const { buildAnnotateLastMessageHtml } = await import(
   pathToFileURL(path.join(compiledExtensionDir, "ui.js")).href
 );
+const rendererJs = await readFile(path.join(sourceExtensionDir, "web", "md-renderer.js"), "utf8");
 const appJs = await readFile(path.join(sourceExtensionDir, "web", "app.js"), "utf8");
 
 function extractEmbeddedData(html) {
@@ -106,7 +107,11 @@ test("annotation HTML replaces placeholders in one pass without corrupting inlin
     /<style id="tlh-theme-vars">__INLINE_THEME__<\/style>/,
     "the theme placeholder should be replaced",
   );
-  assert.ok(html.includes(appJs), "the inline application script should be embedded unchanged");
+  const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), (match) =>
+    match[1].trim(),
+  );
+  assert.ok(rendererJs.trim() && appJs.trim(), "both runtime scripts should have content");
+  assert.deepEqual(scripts, [rendererJs.trim(), appJs.trim()]);
 });
 
 test("annotation HTML injects the active theme without importing global runtime state", () => {
