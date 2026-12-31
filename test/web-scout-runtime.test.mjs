@@ -60,7 +60,12 @@ test("system prompt keeps untrusted-content, citation and blocker rules without 
     "fetch_url",
   ])
     assert.ok(prompt.includes(needle), needle);
-  assert.ok(!/contact_supervisor|architect|\btk\b/i.test(prompt));
+  assert.match(
+    prompt,
+    /If research is incomplete, return what you have plus an explicit gap statement/i,
+  );
+  assert.match(prompt, /Report blockers .*in your final result instead of asking questions/i);
+  assert.doesNotMatch(prompt, /supervisor|architect|\btk\b/i);
   assert.ok(buildUserPrompt({ task: "What is X?" }, "/x").includes("What is X?"));
 });
 
