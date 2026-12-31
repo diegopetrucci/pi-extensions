@@ -754,7 +754,7 @@ test("librarian retries transient cache release failures and reports persistent 
   }
 });
 
-test("librarian cleanup reclaims abandoned locks", async (t) => {
+test("librarian cleanup reclaims stale locks from dead owners before lease expiry", async (t) => {
   const { cleanupExpiredCache, CLEANUP_LOCK_FILE, CLEANUP_LOCK_STALE_MS } = (
     await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
   ).__test__;
@@ -772,7 +772,7 @@ test("librarian cleanup reclaims abandoned locks", async (t) => {
     pid: 2_147_483_647,
     hostname: os.hostname(),
     token: "abandoned-owner",
-    acquiredAt: new Date(0).toISOString(),
+    acquiredAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
   });
   writeFileSync(lockPath, abandonedOwner);
   const delayedHeartbeat = new Date(Date.now() - CLEANUP_LOCK_STALE_MS - 1_000);
