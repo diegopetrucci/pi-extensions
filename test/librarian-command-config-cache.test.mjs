@@ -1079,6 +1079,21 @@ test("librarian-cache reports status, toggles cache, offers completions, and per
   assert.match(reloadedContext.notifications.at(-1).message, /Librarian cache is off\./);
 });
 
+test("librarian-cache honors cacheMode alone on startup and toggle", async (t) => {
+  const { configPath } = setupLibrarianEnv(t);
+  writeFileSync(configPath, JSON.stringify({ cacheMode: "enabled" }));
+  const harness = createExtensionHarness();
+  (await loadFreshLibrarianExtension())(harness.pi);
+  const { ctx, notifications } = createCommandContext();
+  await getHandler(harness, "session_start")({}, ctx);
+  const command = getCommand(harness, "librarian-cache");
+  await command.handler("status", ctx);
+  assert.match(notifications.at(-1).message, /Librarian cache is on/);
+  await command.handler("toggle", ctx);
+  assert.match(notifications.at(-1).message, /Librarian cache disabled/);
+  assert.equal(JSON.parse(readFileSync(configPath, "utf8")).cacheMode, "disabled");
+});
+
 test("librarian-config warns when preferences cannot be saved but still updates the current process state", async (t) => {
   const { configPath } = setupLibrarianEnv(t, { extensionPathConflict: true });
   const librarianExtension = await loadFreshLibrarianExtension();
