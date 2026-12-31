@@ -922,6 +922,7 @@ test("minimal-footer uses a five-minute identity check without caching usage res
 test("minimal-footer clamps huge cache TTL identity scheduling to Node maximum without overflow", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   const hugeTtlMs = 2_147_483_648;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   writeJson(path.join(agentDir, "extensions", "minimal-footer.json"), {
     gitStatus: { enabled: false },
     codexUsage: { cacheTtlMs: hugeTtlMs },
@@ -947,9 +948,18 @@ test("minimal-footer clamps huge cache TTL identity scheduling to Node maximum w
       assert.equal(intervals[0].ms, 2_147_483_647);
       assert.equal(requests.length, 1);
 
+      t.mock.timers.tick(2_147_483_647);
       intervals[0].callback();
       await flushAsync();
       assert.equal(requests.length, 1, "the clamped timer still performs identity-only checks");
+      await harness.handlers.get("turn_start")({}, harness.context);
+      await flushAsync();
+      assert.equal(requests.length, 1, "the cache remains fresh at the timer limit");
+
+      t.mock.timers.tick(1);
+      await harness.handlers.get("turn_end")({}, harness.context);
+      await flushAsync();
+      assert.equal(requests.length, 2, "usage refreshes at the configured TTL");
     });
   } finally {
     globalThis.fetch = originalFetch;
