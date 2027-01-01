@@ -159,6 +159,7 @@ function createAnnotateLastMessageState(overrides = {}) {
     openGate: null,
     composeCalls: [],
     buildHtmlCalls: [],
+    lookupBranches: [],
     composePromptResult: "ANNOTATE LAST MESSAGE PROMPT",
     htmlResult: "<html>annotate-last-message</html>",
     hasFeedback(payload) {
@@ -262,7 +263,8 @@ function annotateLastMessageStubs(stateKey) {
     `,
     "./session.js": `
       const state = globalThis[${JSON.stringify(stateKey)}];
-      export function findLastAssistantMessage() {
+      export function findLastAssistantMessage(branch) {
+        state.lookupBranches.push(branch);
         return state.findResult;
       }
     `,
@@ -1449,9 +1451,8 @@ test(
       async () => {
         const firstWindow = createMockWindow("first-window");
         const secondWindow = createMockWindow("second-window");
-        const closedWindow = createMockWindow("closed-window");
         const state = createAnnotateLastMessageState({
-          windows: [firstWindow, secondWindow, closedWindow],
+          windows: [firstWindow, secondWindow],
         });
         const extension = await loadAnnotateLastMessageExtension(state);
         const { pi, commands, handlers, sentUserMessages } = createExtensionHarness();
@@ -1521,11 +1522,50 @@ test(
           { message: "Opened native annotation window.", level: "info" },
           { message: "Annotation cancelled.", level: "info" },
         ]);
+      },
+    );
+
+    await t.test(
+      "releases a closed window after 250 ms and accepts one final submission during grace",
+      async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        const closedWindow = createMockWindow("closed-window");
+        const reopened = createMockWindow("reopened-window");
+        const state = createAnnotateLastMessageState({ windows: [closedWindow, reopened] });
+        const { pi, commands, sentUserMessages } = createExtensionHarness();
+        (await loadAnnotateLastMessageExtension(state))(pi);
+        const handler = commands.get("annotate-last-message").handler;
+        const { ctx, pasted } = createCommandContext();
+        const feedback = {
+          type: "submit",
+          overallComment: "Final note",
+          inlineComments: [],
+          sectionComments: [],
+        };
 
         await handler({}, ctx);
         closedWindow.emit("closed");
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        t.mock.timers.tick(250);
+        await flushAsyncWork();
+        assert.equal(closedWindow.listenerCount("message"), 0);
+        assert.equal(closedWindow.listenerCount("closed"), 0);
+        closedWindow.emit("message", feedback);
+        await flushAsyncWork();
         assert.deepEqual(sentUserMessages, []);
+        assert.deepEqual(pasted, []);
+
+        await handler({}, ctx);
+        assert.equal(state.openCalls.length, 2);
+        reopened.emit("closed");
+        t.mock.timers.tick(249);
+        reopened.emit("message", feedback);
+        reopened.emit("message", feedback);
+        t.mock.timers.tick(1);
+        await flushAsyncWork();
+        assert.equal(reopened.listenerCount("message"), 0);
+        assert.deepEqual(sentUserMessages, [
+          { message: "ANNOTATE LAST MESSAGE PROMPT", options: { deliverAs: "followUp" } },
+        ]);
         assert.deepEqual(pasted, []);
       },
     );
@@ -1601,29 +1641,35 @@ test(
       const state = createAnnotateLastMessageState({ windows: [window] });
       const { pi, commands, sentUserMessages } = createExtensionHarness();
       (await loadAnnotateLastMessageExtension(state))(pi);
-      const { ctx } = createCommandContext();
-      await commands.get("annotate-last-message").handler({}, ctx);
       const source = state.findResult;
+      const originalBranch = [{ id: source.entryId }];
+      const otherBranch = [{ id: "reply-b" }];
+      const { ctx } = createCommandContext({ branch: originalBranch });
+      await commands.get("annotate-last-message").handler({}, ctx);
+      assert.deepEqual(state.lookupBranches, [originalBranch]);
       const submit = {
         type: "submit",
         overallComment: "Shorten it",
         inlineComments: [],
         sectionComments: [],
       };
-      for (const other of [
-        { ...source, entryId: "reply-b" },
-        { ok: false, code: "missing" },
+      for (const [branch, result] of [
+        [otherBranch, { ...source, entryId: "reply-b" }],
+        [[], { ok: false, code: "missing" }],
       ]) {
-        state.findResult = other;
+        ctx.sessionManager.getBranch = () => branch;
+        state.findResult = result;
         window.emit("message", submit);
         await flushAsyncWork();
         assert.equal(window.closeCalls, 0);
         assert.equal(sentUserMessages.length, 0);
         assert.match(window.sendCalls.at(-1), /original reply/);
       }
+      ctx.sessionManager.getBranch = () => originalBranch;
       state.findResult = source;
       window.emit("message", submit);
       await flushAsyncWork();
+      assert.deepEqual(state.lookupBranches, [originalBranch, otherBranch, [], originalBranch]);
       assert.equal(window.closeCalls, 1);
       assert.equal(sentUserMessages.length, 1);
       assert.equal(state.composeCalls[0].payload.overallComment, "Shorten it");
@@ -2019,6 +2065,7 @@ test(
       "handles mocked window messages and only appends prompts for meaningful submissions",
       async () => {
         const helperWindow = createMockWindow("helper-window");
+        const blankDraftWindow = createMockWindow("blank-draft-window");
         const blankSubmitWindow = createMockWindow("blank-submit-window");
         const initialReviewData = {
           repoRoot: "/repo",
@@ -2099,8 +2146,13 @@ test(
           repositoryHasHead: true,
         };
         const state = createAnnotateGitDiffState({
-          windows: [helperWindow, blankSubmitWindow],
-          getReviewWindowDataResults: [initialReviewData, refreshedReviewData, blankReviewData],
+          windows: [helperWindow, blankDraftWindow, blankSubmitWindow],
+          getReviewWindowDataResults: [
+            initialReviewData,
+            refreshedReviewData,
+            blankReviewData,
+            blankReviewData,
+          ],
           clipboardWriteError: new Error("clipboard unavailable"),
         });
         const extension = await loadAnnotateGitDiffExtension(state);
@@ -2184,20 +2236,27 @@ test(
           { message: "Appended review feedback to the editor.", level: "info" },
         ]);
 
-        await handler({}, ctx);
-        blankSubmitWindow.emit("message", {
-          type: "submit",
-          overallComment: "   ",
-          comments: [],
-        });
-        await flushAsyncWork();
+        for (const [window, draft] of [
+          [blankDraftWindow, true],
+          [blankSubmitWindow, false],
+        ]) {
+          await handler({}, ctx);
+          window.emit("message", {
+            type: "submit",
+            overallComment: "   ",
+            comments: [],
+            draft,
+          });
+          await flushAsyncWork();
 
-        assert.equal(blankSubmitWindow.closeCalls, 1);
-        assert.deepEqual(pasted, ["\n\nANNOTATE GIT DIFF PROMPT"]);
-        assert.equal(state.disposedUiServers, 2);
-        assert.deepEqual(notifications.slice(-1), [
-          { message: "Opened native review window.", level: "info" },
-        ]);
+          assert.equal(window.closeCalls, 1);
+          assert.deepEqual(sentUserMessages, []);
+          assert.deepEqual(pasted, ["\n\nANNOTATE GIT DIFF PROMPT"]);
+          assert.deepEqual(notifications.slice(-1), [
+            { message: "Opened native review window.", level: "info" },
+          ]);
+        }
+        assert.equal(state.disposedUiServers, 3);
 
         await shutdownHandler({}, ctx);
       },
@@ -3204,16 +3263,21 @@ test(
         window.emit("message", { type: "request-review-data", requestId: "remove-commit" });
         await flushAsyncWork();
         state.loadFileResults.set("branch::retry-file", replacementFileContents.promise);
-        window.emit("message", {
-          type: "request-file",
-          requestId: "replacement-file-retry",
-          fileId: refreshedFile.id,
-          scope: "branch",
-        });
+        const requestFile = (requestId) =>
+          window.emit("message", {
+            type: "request-file",
+            requestId,
+            fileId: refreshedFile.id,
+            scope: "branch",
+          });
+        requestFile("replacement-file-retry");
 
         oldFileContents.reject(new Error("old file rejection"));
         retainedCommitFailure.reject(new Error("retained commit rejection"));
         await flushAsyncWork();
+        requestFile("shared-replacement");
+        await flushAsyncWork();
+        assert.deepEqual(state.loadFileMergeBases, ["old-base", "refreshed-base"]);
         replacementFileContents.resolve(successfulFileContents);
         await flushAsyncWork();
 
@@ -3231,6 +3295,14 @@ test(
         replacementCommitFiles.resolve([commitFile]);
         await flushAsyncWork();
 
+        // A failure of the current read, in contrast, must allow an immediate retry.
+        state.loadFileResults.set("branch::retry-file", new Error("current read failed"));
+        requestFile("current-failure");
+        await flushAsyncWork();
+        state.loadFileResults.set("branch::retry-file", successfulFileContents);
+        requestFile("current-retry");
+        await flushAsyncWork();
+
         const messages = window.sendCalls.map(parseReviewWindowMessage);
         assert.equal(
           messages.some((message) => message.requestId === "old-file-retry"),
@@ -3240,15 +3312,20 @@ test(
           messages.some((message) => message.requestId === "removed-commit-old"),
           false,
         );
+        const fileResponse = { fileId: refreshedFile.id, scope: "branch", commitSha: null };
+        for (const requestId of ["replacement-file-retry", "shared-replacement", "current-retry"]) {
+          assert.deepEqual(
+            messages.filter((message) => message.requestId === requestId),
+            [{ type: "file-data", requestId, ...fileResponse, ...successfulFileContents }],
+          );
+        }
         assert.deepEqual(
-          messages.find((message) => message.requestId === "replacement-file-retry"),
+          messages.find((message) => message.requestId === "current-failure"),
           {
-            type: "file-data",
-            requestId: "replacement-file-retry",
-            fileId: refreshedFile.id,
-            scope: "branch",
-            commitSha: null,
-            ...successfulFileContents,
+            type: "file-error",
+            requestId: "current-failure",
+            ...fileResponse,
+            message: "current read failed",
           },
         );
         assert.deepEqual(

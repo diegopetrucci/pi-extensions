@@ -602,13 +602,18 @@ test("annotate-last-message session helper reports missing, incomplete, empty, a
     "normalizes line endings and builds per-section metadata for the latest completed assistant message",
     () => {
       const result = findLastAssistantMessage([
-        { type: "tool_call", name: "noop" },
+        {
+          ...createAssistantEntry({ content: [{ type: "text", text: "Earlier reply" }] }),
+          id: "earlier",
+        },
         createAssistantEntry({
           content: [
             { type: "text", text: "First line\r\n\r\nSecond line" },
             { type: "tool_result", text: "ignored non-text part" },
           ],
         }),
+        { type: "message", message: { role: "user", content: "Follow-up" } },
+        { type: "tool_call", name: "noop" },
       ]);
 
       assert.deepEqual(result, {

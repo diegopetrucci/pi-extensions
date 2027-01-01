@@ -46,6 +46,7 @@ await cp(path.join(sourceExtensionDir, "web"), path.join(compiledExtensionDir, "
 const { buildAnnotateLastMessageHtml } = await import(
   pathToFileURL(path.join(compiledExtensionDir, "ui.js")).href
 );
+const rendererJs = await readFile(path.join(sourceExtensionDir, "web", "md-renderer.js"), "utf8");
 const appJs = await readFile(path.join(sourceExtensionDir, "web", "app.js"), "utf8");
 
 function extractEmbeddedData(html) {
@@ -106,7 +107,11 @@ test("annotation HTML replaces placeholders in one pass without corrupting inlin
     /<style id="tlh-theme-vars">__INLINE_THEME__<\/style>/,
     "the theme placeholder should be replaced",
   );
-  assert.ok(html.includes(appJs), "the inline application script should be embedded unchanged");
+  const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/gi), (match) =>
+    match[1].trim(),
+  );
+  assert.ok(rendererJs.trim() && appJs.trim(), "both runtime scripts should have content");
+  assert.deepEqual(scripts, [rendererJs.trim(), appJs.trim()]);
 });
 
 test("annotation HTML injects the active theme without importing global runtime state", () => {
@@ -117,7 +122,7 @@ test("annotation HTML injects the active theme without importing global runtime 
   const html = buildAnnotateLastMessageHtml(data, {
     appearance: "light",
     colors: {
-      text: { kind: "rgb", r: 31, g: 35, b: 40 },
+      text: { kind: "rgb", r: 34, g: 51, b: 68 },
       mdHeading: { kind: "rgb", r: 18, g: 171, b: 52 },
     },
     fg() {
@@ -131,7 +136,10 @@ test("annotation HTML injects the active theme without importing global runtime 
   assert.ok(match, "theme variables should be embedded in a dedicated style block");
   assert.match(match[1], /--color-scheme: light;/);
   assert.match(match[1], /--mdHeading: #12ab34;/);
-  assert.match(match[1], /--text: #1f2328;/);
+  assert.match(match[1], /--text: #223344;/);
+
+  const fallback = buildAnnotateLastMessageHtml(data, { appearance: "light", colors: {} });
+  assert.match(fallback, /--text: #1f2328;/);
 });
 
 test("annotation HTML keeps the original page title", () => {

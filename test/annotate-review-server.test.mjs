@@ -188,38 +188,25 @@ test("review asset discovery walks from extension packages to independently inst
 });
 
 test("Tailwind and Monaco discovery failures remain independent and actionable", async () => {
-  const missingTailwindDir = path.join(tempRoot, "missing-tailwind", "package");
-  const missingMonacoDir = path.join(tempRoot, "missing-monaco", "package");
-  await mkdir(missingTailwindDir, { recursive: true });
-  await mkdir(
-    path.join(tempRoot, "missing-tailwind", "node_modules", "monaco-editor", "min", "vs"),
-    { recursive: true },
+  const noTailwind = await createPackageLayout("missing-tailwind");
+  await rm(path.dirname(noTailwind.tailwindPackagePath), { recursive: true });
+  assert.equal(
+    resolveMonacoVsDirectory(noTailwind.extensionDir),
+    await realpath(noTailwind.monacoVsDirectory),
   );
-  await mkdir(
-    path.join(tempRoot, "missing-monaco", "node_modules", "@tailwindcss", "browser", "dist"),
-    { recursive: true },
-  );
-  await writeFile(
-    path.join(
-      tempRoot,
-      "missing-monaco",
-      "node_modules",
-      "@tailwindcss",
-      "browser",
-      "dist",
-      "index.global.js",
-    ),
-    "tailwind",
-  );
+  const tailwindError = /Unable to locate packaged @tailwindcss\/browser runtime/;
+  assert.throws(() => resolveTailwindBrowserPath(noTailwind.extensionDir), tailwindError);
+  assert.throws(() => resolveReviewUiAssetPaths(noTailwind.extensionDir), tailwindError);
 
-  assert.throws(
-    () => resolveTailwindBrowserPath(missingTailwindDir),
-    /Unable to locate packaged @tailwindcss\/browser runtime/,
+  const noMonaco = await createPackageLayout("missing-monaco");
+  await rm(path.dirname(noMonaco.monacoPackagePath), { recursive: true });
+  assert.equal(
+    resolveTailwindBrowserPath(noMonaco.extensionDir),
+    await realpath(noMonaco.tailwindPath),
   );
-  assert.throws(
-    () => resolveMonacoVsDirectory(missingMonacoDir),
-    /Unable to locate packaged monaco-editor runtime/,
-  );
+  const monacoError = /Unable to locate packaged monaco-editor runtime/;
+  assert.throws(() => resolveMonacoVsDirectory(noMonaco.extensionDir), monacoError);
+  assert.throws(() => resolveReviewUiAssetPaths(noMonaco.extensionDir), monacoError);
 });
 
 test("asset discovery rejects incompatible dependency versions", async () => {
@@ -248,21 +235,16 @@ test("asset discovery rejects incompatible dependency versions", async () => {
   assert.throws(() => resolveMonacoVsDirectory(layout.extensionDir), /expected 0\.52\.2/);
 });
 
-test("review UI server uses a tokenized loopback origin, serves the Monaco graph, rejects unsafe requests, and disposes", async () => {
+test("review UI server uses a tokenized loopback origin, serves the Monaco graph, rejects unsafe requests, and disposes", async (t) => {
   const layout = await createPackageLayout("server-layout");
   const outsideAsset = path.join(layout.layoutRoot, "outside.js");
   await writeFile(outsideAsset, "outside secret\n");
-  try {
-    await symlink(outsideAsset, path.join(layout.monacoVsDirectory, "linked-outside.js"));
-  } catch {
-    // Traversal checks below remain portable when Windows does not permit symlinks.
-  }
-
   const token = "reviewtoken0123456789abcdef012345";
   const server = await startReviewUiServer(reviewData, {
     extensionDir: layout.extensionDir,
     token,
   });
+  t.after(() => server.dispose());
   assert.match(server.url, new RegExp(`^http://127\\.0\\.0\\.1:\\d+/${token}/$`));
   assert.ok(server.html.includes(`location.replace(${JSON.stringify(server.url)})`));
   assert.equal(
@@ -306,13 +288,29 @@ test("review UI server uses a tokenized loopback origin, serves the Monaco graph
   );
   const post = await rawRequest(server.url, { method: "POST" });
   const traversal = await rawRequest(`${server.url}vs/%2e%2e/outside.js`);
-  const linkedOutside = await rawRequest(`${server.url}vs/linked-outside.js`);
+  // Encode the slash so URL normalization leaves the dot segment for the asset decoder.
+  const alias = await rawRequest(`${server.url}vs/%2e%2Floader.js`);
   assert.equal(badHost.status, 403);
   assert.equal(wrongToken.status, 404);
   assert.equal(post.status, 405);
   assert.equal(post.headers.allow, "GET, HEAD");
   assert.equal(traversal.status, 404);
-  assert.equal(linkedOutside.status, 404);
+  assert.equal(alias.status, 404);
+
+  await t.test("rejects a symlink outside the asset root", async (t) => {
+    const link = path.join(layout.monacoVsDirectory, "linked-outside.js");
+    try {
+      await symlink(outsideAsset, link);
+    } catch (error) {
+      if (process.platform === "win32" && error.code === "EPERM") {
+        return t.skip("Windows requires symlink privileges or Developer Mode");
+      }
+      throw error;
+    }
+    assert.equal(await realpath(link), await realpath(outsideAsset));
+    const linkedOutside = await rawRequest(`${server.url}vs/linked-outside.js`);
+    assert.equal(linkedOutside.status, 404);
+  });
 
   server.dispose();
   server.dispose();

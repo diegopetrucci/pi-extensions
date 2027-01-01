@@ -873,7 +873,12 @@ test("returns the working tree for all file kinds in an unborn repository", asyn
   const branchFiles = data.files.filter((file) => file.gitDiff != null);
   const workingTreeFiles = await getCommitFiles(pi, repoDir, "__tlh_working_tree__");
 
-  for (const name of ["unstaged.txt", "staged.txt", "empty.txt", "photo.png"]) {
+  for (const [name, text, preview] of [
+    ["unstaged.txt", "unstaged content\n", null],
+    ["staged.txt", "staged content\n", null],
+    ["empty.txt", "", null],
+    ["photo.png", "", `data:image/png;base64,${MINIMAL_PNG.toString("base64")}`],
+  ]) {
     const branchFile = branchFiles.find((file) => file.path === name);
     const workingTreeFile = workingTreeFiles.find((file) => file.path === name);
     assert.ok(branchFile, `${name} missing from Branch scope`);
@@ -894,24 +899,14 @@ test("returns the working tree for all file kinds in an unborn repository", asyn
       "commits",
       "__tlh_working_tree__",
     );
-    assert.equal(branchContents.originalExists, false);
-    assert.equal(branchContents.originalContent, "");
-    assert.equal(branchContents.modifiedExists, true);
-    assert.equal(branchContents.modifiedContent, workingTreeContents.modifiedContent);
-    assert.equal(branchContents.modifiedExists, workingTreeContents.modifiedExists);
-    assert.equal(branchContents.modifiedPreviewUrl, workingTreeContents.modifiedPreviewUrl);
+    for (const contents of [branchContents, workingTreeContents]) {
+      assert.equal(contents.originalExists, false, name);
+      assert.equal(contents.originalContent, "", name);
+      assert.equal(contents.modifiedExists, true, name);
+      assert.equal(contents.modifiedContent, text, name);
+      assert.equal(contents.modifiedPreviewUrl, preview, name);
+    }
   }
-
-  const imageFile = branchFiles.find((file) => file.path === "photo.png");
-  const imageContents = await loadReviewFileContents(
-    pi,
-    repoDir,
-    imageFile,
-    "branch",
-    null,
-    data.branchMergeBaseSha,
-  );
-  assert.match(imageContents.modifiedPreviewUrl, /^data:image\/png;/);
 });
 
 test("compares a conflict-resolved merge with its first parent", async (t) => {

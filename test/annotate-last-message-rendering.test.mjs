@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
 const webDir = path.join(repoRoot, "extensions", "annotate-last-message", "web");
+const template = await readFile(path.join(webDir, "index.html"), "utf8");
 const rendererSource = await readFile(path.join(webDir, "md-renderer.js"), "utf8");
 const appSource = await readFile(path.join(webDir, "app.js"), "utf8");
 
@@ -55,23 +56,15 @@ function makeElement(tag) {
 
 function runApp(data) {
   const elements = new Map();
-  const dataElement = makeElement("script");
-  dataElement.textContent = JSON.stringify(data);
-  elements.set("annotate-last-message-data", dataElement);
-  for (const id of [
-    "message-lines",
-    "overall-comment",
-    "section-comments",
-    "status",
-    "submit-button",
-    "cancel-button",
-  ]) {
-    elements.set(id, makeElement("div"));
+  for (const [, tag, id] of template.matchAll(/<(\w+)\b[^>]*\sid="([^"]+)"/g)) {
+    elements.set(id, makeElement(tag));
   }
+  elements.get("annotate-last-message-data").textContent = JSON.stringify(data);
 
   const document = {
     getElementById(id) {
-      return elements.get(id) ?? makeElement("div");
+      assert.ok(elements.has(id), `Missing #${id} in annotation template`);
+      return elements.get(id);
     },
     createElement: (tag) => makeElement(tag),
     createTextNode: (text) => ({ _type: "text", _text: String(text) }),
@@ -97,6 +90,19 @@ function runApp(data) {
 function jsonValue(value) {
   return JSON.parse(JSON.stringify(value));
 }
+
+test("annotation status reflects feedback in the template controls", () => {
+  const { elements } = runApp({ lines: [], sections: [] });
+  const status = elements.get("status");
+  assert.equal(status.textContent, "Add any feedback you want to send to the agent.");
+  assert.equal(elements.get("submit-button").disabled, true);
+  const overall = elements.get("overall-comment");
+  overall.value = "Clarify the last example";
+  overall.emit("input");
+  assert.equal(status.textContent, "Ready to submit 1 feedback item.");
+  assert.equal(status.dataset.state, "ready");
+  assert.equal(elements.get("submit-button").disabled, false);
+});
 
 test("markdown renderer classifies representative blocks and keeps unsafe content inert", () => {
   const { classifyLine, tokenizeLine } = loadRenderer();
@@ -317,7 +323,7 @@ test("full-message fence metadata preserves rows, coordinates, and section conte
     "const other = 1;",
     "```",
     "",
-    "- [unsafe](javascript:alert)",
+    "- [unsafe **link**](javascript:alert)",
     "<img src=x onerror=alert(1)>",
   ];
   const data = {
@@ -428,6 +434,10 @@ test("full-message fence metadata preserves rows, coordinates, and section conte
   );
   const link = linkText._children.find((child) => child._tag === "a");
   assert.ok(link, "link labels render as text-bearing anchors");
+  assert.equal(link._children.length, 2);
+  assert.deepEqual(link._children[0], { _type: "text", _text: "unsafe " });
+  assert.equal(link._children[1]._tag, "strong");
+  assert.deepEqual(link._children[1]._children, [{ _type: "text", _text: "link" }]);
   assert.equal("href" in link, false, "untrusted URLs remain inert and are never assigned to href");
   const url = linkText._children.find((child) => child.className === "md-link-url");
   assert.equal(url.textContent, " (javascript:alert)");
@@ -456,30 +466,26 @@ test("blank and whitespace-only rows retain inline controls, editors, and line c
       textarea.placeholder,
       "Explain what should change here, what is unclear, or what planning detail is missing.",
     );
+    toggle.emit("click");
+    assert.equal(editor.hidden, false);
+    if (index === 2 || index === 5) {
+      textarea.value = index === 2 ? "Check whitespace" : "Review this blank fence-body line";
+      textarea.emit("input");
+    }
+    toggle.emit("click");
+    assert.equal(editor.hidden, true);
   }
 
-  const blankFenceBody = messageLines[5];
-  const blankFenceRow = blankFenceBody._children.find(
-    (child) => child.className === "message-line-row",
-  );
-  const blankFenceToggle = blankFenceRow._children.find(
-    (child) => child.className === "inline-toggle",
-  );
-  const blankFenceEditor = blankFenceBody._children.find(
-    (child) => child.className === "inline-editor",
-  );
-  const blankFenceTextarea = blankFenceEditor._children.find((child) => child._tag === "textarea");
-  blankFenceToggle.emit("click");
-  assert.equal(blankFenceEditor.hidden, false);
-  blankFenceTextarea.value = "Review this blank fence-body line";
-  blankFenceTextarea.emit("input");
   elements.get("submit-button").emit("click");
 
   assert.deepEqual(jsonValue(sentPayloads), [
     {
       type: "submit",
       overallComment: "",
-      inlineComments: [{ line: 6, body: "Review this blank fence-body line" }],
+      inlineComments: [
+        { line: 3, body: "Check whitespace" },
+        { line: 6, body: "Review this blank fence-body line" },
+      ],
       sectionComments: [],
     },
   ]);

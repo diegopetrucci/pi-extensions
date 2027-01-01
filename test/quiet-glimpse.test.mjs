@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { channel } from "node:diagnostics_channel";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -55,7 +56,7 @@ async function waitFor(predicate, timeoutMs = 2_000) {
   }
 }
 
-async function openWithChild(openQuietGlimpse) {
+async function openWithChild(openQuietGlimpse, html = "fixture") {
   const processes = channel("child_process");
   let child;
   const capture = ({ process }) => {
@@ -63,7 +64,7 @@ async function openWithChild(openQuietGlimpse) {
   };
   processes.subscribe(capture);
   try {
-    const window = await openQuietGlimpse("fixture");
+    const window = await openQuietGlimpse(html);
     return { window, child };
   } finally {
     processes.unsubscribe(capture);
@@ -142,11 +143,12 @@ for (const [name, source] of [
         lines.on('line', (line) => {
           const message = JSON.parse(line);
           if (message.type === 'html') {
-            process.stdout.write(JSON.stringify({ type: 'message', data: { type: 'fixture-terminal' } }) + '\\n');
+            const html = Buffer.from(message.html, 'base64').toString('utf8');
+            process.stdout.write(JSON.stringify({ type: 'message', data: { type: 'fixture-terminal', html } }) + '\\n');
             setTimeout(() => process.stdout.write('malformed protocol output\\n'), 10);
             setTimeout(() => {
               process.stdout.write(JSON.stringify({ type: 'closed' }) + '\\n');
-              process.exit(0);
+              // Keep reading stdin until the test releases this host.
             }, 30);
           }
         });
@@ -155,30 +157,42 @@ for (const [name, source] of [
       await writeFile(nonExecutableHostPath, "not executable\n");
 
       const { openQuietGlimpse } = await compileQuietGlimpse(source, name, fakeHostPath);
-      const window = await openQuietGlimpse("<html>fixture</html>");
-      let terminalMessage = null;
-      let observedErrors = 0;
-      const onError = () => {
-        observedErrors += 1;
-      };
+      const html = "<html>café • 日本語 • 🚀</html>";
+      const { window, child } = await openWithChild(openQuietGlimpse, html);
+      const closed = once(child, "close");
+      let closeCount = 0;
+      window.on("closed", () => closeCount++);
+      try {
+        let terminalMessage = null;
+        let observedErrors = 0;
+        const onError = () => {
+          observedErrors += 1;
+        };
 
-      window.on("error", onError);
-      window.on("message", (message) => {
-        terminalMessage = message;
-        window.removeListener("error", onError);
-      });
+        window.on("error", onError);
+        window.on("message", (message) => {
+          terminalMessage = message;
+          window.removeListener("error", onError);
+        });
 
-      await waitFor(() => terminalMessage != null);
-      await waitFor(() => window.failure != null && window.closed);
+        await waitFor(() => terminalMessage != null);
+        await waitFor(() => window.failure != null && window.closed);
 
-      assert.deepEqual(terminalMessage, { type: "fixture-terminal" });
-      assert.match(window.failure.message, /Malformed glimpse protocol line/);
-      assert.equal(
-        observedErrors,
-        0,
-        "the caller listener was removed before the late protocol failure",
-      );
-      assert.equal(window.closed, true);
+        assert.deepEqual(terminalMessage, { type: "fixture-terminal", html });
+        assert.match(window.failure.message, /Malformed glimpse protocol line/);
+        assert.equal(
+          observedErrors,
+          0,
+          "the caller listener was removed before the late protocol failure",
+        );
+        assert.equal(window.closed, true);
+        assert.equal(window.exited, false);
+        assert.equal(closeCount, 1);
+      } finally {
+        child.stdin.end();
+        await closed;
+      }
+      assert.equal(closeCount, 1);
 
       process.env.PI_QUIET_GLIMPSE_TEST_HOST = nonExecutableHostPath;
       let spawnFailureWindow;

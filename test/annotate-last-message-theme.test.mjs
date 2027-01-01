@@ -99,7 +99,8 @@ test("theme bridge isolates failing tokens and can use public Theme.fg/bg as a s
       if (token === "mdHeading") return "\u001b[38;2;18;171;52mX\u001b[39m";
       throw new Error(`broken ${token}`);
     },
-    bg() {
+    bg(token) {
+      if (token === "selectedBg") return "\u001b[48;5;245mX\u001b[49m";
       throw new Error("broken background");
     },
   };
@@ -108,6 +109,7 @@ test("theme bridge isolates failing tokens and can use public Theme.fg/bg as a s
   assert.equal(vars["--mdHeading"], "#12ab34");
   assert.equal(vars["--text"], "#1f2328");
   assert.equal(vars["--panel"], "#ffffff");
+  assert.equal(vars["--panel-hover"], "#8a8a8a");
 });
 
 test("theme bridge converts ANSI and indexed values without exposing arbitrary CSS", () => {
