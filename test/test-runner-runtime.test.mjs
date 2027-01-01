@@ -60,7 +60,7 @@ test("exposes only bash plus MCP tools; bash is unrestricted with a default time
   const bash = { command: "npm ci && npm test | tee out.txt" };
   assert.equal(await call("bash", bash), undefined);
   assert.equal(bash.command, "npm ci && npm test | tee out.txt");
-  assert.equal(bash.timeout, mod.__test__.DEFAULT_BASH_TIMEOUT_SECONDS);
+  assert.equal(bash.timeout, 1800);
 
   const explicit = { command: "x", timeout: 5 };
   await call("bash", explicit);

@@ -66,14 +66,15 @@ export function testInspectionRuntime(loadRuntime, { tool, getGuard, report, emp
     assert.equal((await call("read", { path: path.join(outside, "x") }))?.block, true);
     assert.equal((await call("ls", { path: "../" }))?.block, true);
 
-    for (const command of [
-      "git diff --cached --no-color",
-      "git status --short --untracked-files=all",
+    for (const [command, expected] of [
+      ["git diff --cached --no-color", /'diff' .*'--no-ext-diff' .*'--cached' '--no-color'$/],
+      ["git status --short --untracked-files=all", /'status' .*'--short' '--untracked-files=all'$/],
     ]) {
       const input = { command };
       assert.equal(await call("bash", input), undefined, command);
       assert.equal(input.timeout, 30);
-      assert.match(input.command, /'--no-pager'.*'--no-ext-diff'|'--no-pager'.*'status'/);
+      assert.match(input.command, /'--no-pager'/);
+      assert.match(input.command, expected);
     }
     for (const command of [
       "git commit -m x",

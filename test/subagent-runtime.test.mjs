@@ -67,6 +67,36 @@ test("single-model roles dispose a session exactly once when extension binding f
   }
 });
 
+test("Developer inherits parent thinking while inspection and test roles use their defaults", async (t) => {
+  const { load, faux, model } = await createRuntimeFixture(t);
+  model.reasoning = true;
+  const levels = [];
+  const prompt = AgentSession.prototype.prompt;
+  t.mock.method(AgentSession.prototype, "prompt", function (...args) {
+    levels.push(this.thinkingLevel);
+    return prompt.apply(this, args);
+  });
+
+  for (const [role, parent, expected] of [
+    ["developer", "low", "low"],
+    ["developer", "high", "high"],
+    ["diff-summarizer", "high", "medium"],
+    ["repo-scout", "low", "medium"],
+    ["test-runner", "high", "low"],
+  ]) {
+    const { pi, tool, ctx, params, shutdown } = await load(role);
+    pi.getThinkingLevel = () => parent;
+    faux.setResponses([() => fauxAssistantMessage("done")]);
+    try {
+      const result = await tool.execute("id", params, undefined, undefined, ctx);
+      assert.equal(result.details.status, "done", role);
+      assert.deepEqual(levels.splice(0), [expected], role);
+    } finally {
+      await shutdown();
+    }
+  }
+});
+
 test("cancelling during Pi prompt preflight prevents the first provider call and tool execution", async (t) => {
   const { run, faux, marker } = await createRuntimeFixture(t);
   let controller;

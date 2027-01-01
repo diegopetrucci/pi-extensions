@@ -60,7 +60,12 @@ test("system prompt keeps untrusted-content, citation and blocker rules without 
     "fetch_url",
   ])
     assert.ok(prompt.includes(needle), needle);
-  assert.ok(!/contact_supervisor|architect|\btk\b/i.test(prompt));
+  assert.match(
+    prompt,
+    /If research is incomplete, return what you have plus an explicit gap statement/i,
+  );
+  assert.match(prompt, /Report blockers .*in your final result instead of asking questions/i);
+  assert.doesNotMatch(prompt, /supervisor|architect|\btk\b/i);
   assert.ok(buildUserPrompt({ task: "What is X?" }, "/x").includes("What is X?"));
 });
 
@@ -83,16 +88,18 @@ test("web_search calls Exa statelessly without a key and parses SSE", async () =
   });
 });
 
-test("EXA_API_KEY is sent as query param and redacted from errors", async () => {
+test("EXA_API_KEY is sent as query param and redacted from results and errors", async () => {
   const { createWebScoutCustomTools } = (await loadRuntime()).__test__;
   const secret = "sk-secret/key+1";
-  const okFetch = mockFetch(() => okResponse("ok"));
+  const encoded = encodeURIComponent(secret);
+  const okFetch = mockFetch(() => okResponse(`before ${secret} between ${encoded} after`));
   const [search] = createWebScoutCustomTools({
     fetchImpl: okFetch,
     env: { EXA_API_KEY: secret },
   });
   const result = await search.execute("id", { query: "q" });
-  assert.ok(!JSON.stringify(result).includes(secret));
+  assert.match(result.content[0].text, /before \[redacted\] between \[redacted\] after/);
+  for (const key of [secret, encoded]) assert.ok(!JSON.stringify(result).includes(key));
   assert.equal(
     okFetch.calls[0].url,
     `https://mcp.exa.ai/mcp?exaApiKey=${encodeURIComponent(secret)}`,
