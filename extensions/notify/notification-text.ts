@@ -166,7 +166,8 @@ function inlineLinks(text: string, mode: "unwrap" | "label"): string {
 }
 
 function plainInline(markdown: string): string {
-  // Controls are gone by now, so NUL can mark text that later patterns must leave alone.
+  // Controls are gone by now. Tags must survive link parsing but count as spaces for emphasis.
+  const tagSpace = "\x01";
   const literals: string[] = [];
   const keep = (text: string) => `\0${literals.push(text) - 1}\0`;
 
@@ -178,11 +179,12 @@ function plainInline(markdown: string): string {
     .replace(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/g, (_, address: string) => keep(address))
     .replace(
       /<\/?(?:a|b|br|code|details|div|em|hr|i|img|kbd|li|ol|p|pre|span|strong|sub|summary|sup|u|ul)(?:\s[^<>]*)?\/?>/gi,
-      () => keep(" "),
+      tagSpace,
     )
     .replace(/\[\^[^[\]]*\]/g, "");
 
   return inlineLinks(protectedText, "label")
+    .replaceAll(tagSpace, " ")
     .replace(/!?\[([^[\]]*)\]\[[^[\]]*\]/g, "$1")
     .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
