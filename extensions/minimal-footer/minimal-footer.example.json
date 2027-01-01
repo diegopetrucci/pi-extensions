@@ -3,7 +3,7 @@
     "showPercent": true,
     "dumbZone": {
       "enabled": true,
-      "thresholdTokens": 350000,
+      "thresholdTokens": 400000,
       "label": "DUMB ZONE",
       "color": "error"
     }

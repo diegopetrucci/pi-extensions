@@ -2,7 +2,8 @@ import { isNonArrayRecord } from "./object-guards.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isVirtualModel, isKnownContextWindow } from "./model-window.ts";
 
-const DEFAULT_MAX_CONTEXT_WINDOW = 350_000;
+// What a conversation may hold before Pi compacts it. Pi's reserve for the answer comes on top.
+const USABLE_CONTEXT_TOKENS = 400_000;
 const DEFAULT_RESERVE_TOKENS = 16_384;
 const PROCESS_STATE_KEY = Symbol.for("pi-extensions.context-cap.model-holds.v1");
 type AnyModel = NonNullable<ExtensionContext["model"]>;
@@ -13,6 +14,8 @@ type ModelHold = {
   original: number;
   cap: number;
   holders: Set<HolderToken>;
+  // Each holder's reserve. Absent in a hold that an older copy of the extension made.
+  reserves?: Map<HolderToken, number>;
 };
 
 type GlobalSymbolTable = typeof globalThis & { [key: symbol]: unknown };
@@ -32,7 +35,7 @@ function getProcessModelHolds(): WeakMap<AnyModel, ModelHold> {
 
 const processModelHolds = getProcessModelHolds();
 
-type CapReason = "virtual" | "unknown" | "reserve" | "modelOverride" | "settingsUnavailable";
+type CapReason = "virtual" | "unknown" | "modelOverride" | "settingsUnavailable";
 type ApplyResult = {
   changed: boolean;
   key: string;
@@ -43,8 +46,8 @@ type ApplyResult = {
   reason?: CapReason;
 };
 type CapGuard =
-  | { allowed: true }
-  | { allowed: false; reason: Exclude<CapReason, "virtual" | "unknown">; reserveTokens?: number };
+  | { allowed: true; reserveTokens: number }
+  | { allowed: false; reason: Exclude<CapReason, "virtual" | "unknown"> };
 
 function modelKey(model: AnyModel): string {
   return `${model.provider}/${model.id}`;
@@ -60,13 +63,14 @@ function readCapGuard(pi: ExtensionAPI, model: AnyModel): CapGuard {
   const getSettings = pi.getSettings;
   // Pi before getSettings existed has no way to expose the effective
   // compaction settings. Preserve the older-host cap behavior there.
-  if (typeof getSettings !== "function") return { allowed: true };
+  const allowed: CapGuard = { allowed: true, reserveTokens: DEFAULT_RESERVE_TOKENS };
+  if (typeof getSettings !== "function") return allowed;
 
   try {
     const settings = getSettings.call(pi);
     if (!isRecord(settings)) return { allowed: false, reason: "settingsUnavailable" };
     const compactionValue = settings.compaction;
-    if (compactionValue === undefined) return { allowed: true };
+    if (compactionValue === undefined) return allowed;
     if (!isRecord(compactionValue)) return { allowed: false, reason: "settingsUnavailable" };
 
     const overridesValue = compactionValue.modelOverrides;
@@ -81,10 +85,7 @@ function readCapGuard(pi: ExtensionAPI, model: AnyModel): CapGuard {
     if (ordinaryReserve !== undefined && !isNonNegativeSafeInteger(ordinaryReserve)) {
       return { allowed: false, reason: "settingsUnavailable" };
     }
-    const reserveTokens = ordinaryReserve ?? DEFAULT_RESERVE_TOKENS;
-    return reserveTokens >= DEFAULT_MAX_CONTEXT_WINDOW
-      ? { allowed: false, reason: "reserve", reserveTokens }
-      : { allowed: true };
+    return { allowed: true, reserveTokens: ordinaryReserve ?? DEFAULT_RESERVE_TOKENS };
   } catch {
     // A host settings implementation that cannot return a coherent snapshot
     // must not be guessed at: leave the model unmodified and report why.
@@ -99,6 +100,23 @@ function originalContextWindow(model: AnyModel): ModelWindow {
   );
 }
 
+/**
+ * Fits a hold to its holders' reserves. Sessions with different reserves share one window, so the
+ * largest reserve decides: nobody gets less than the usable tokens, or a threshold below zero, and
+ * a session with a smaller reserve compacts later. Returns whether the window changed.
+ */
+function fitHold(model: AnyModel, hold: ModelHold): boolean {
+  // An older copy's holder has no reserve here: once only such are left, the window stays.
+  if (!hold.reserves?.size) return false;
+  // Somebody else has set the window since.
+  if (model.contextWindow !== hold.cap) return false;
+  const cap = Math.min(hold.original, USABLE_CONTEXT_TOKENS + Math.max(...hold.reserves.values()));
+  if (cap === hold.cap) return false;
+  hold.cap = cap;
+  model.contextWindow = cap;
+  return true;
+}
+
 function releaseContextCap(
   model: AnyModel | undefined,
   holderToken: HolderToken,
@@ -109,14 +127,18 @@ function releaseContextCap(
   const hold = processModelHolds.get(model);
   if (!hold) return false;
   hold.holders.delete(holderToken);
-  if (hold.holders.size > 0) return false;
+  hold.reserves?.delete(holderToken);
+  if (hold.holders.size > 0) {
+    fitHold(model, hold);
+    return false;
+  }
 
   processModelHolds.delete(model);
   // Do not overwrite a value changed by the host or another extension while
   // this holder was active. Equality is the only safe signal available here.
   if (model.contextWindow !== hold.cap) return false;
   model.contextWindow = hold.original;
-  return true;
+  return hold.cap !== hold.original;
 }
 
 function applyContextCap(
@@ -141,42 +163,32 @@ function applyContextCap(
   if (!isKnownContextWindow(original)) {
     return { changed: false, key, reason: "unknown" };
   }
-  const effective = hold?.cap ?? Math.min(original, DEFAULT_MAX_CONTEXT_WINDOW);
-  if (!hold && original <= DEFAULT_MAX_CONTEXT_WINDOW) {
-    return { changed: false, key, original, effective };
+  if (!hold && original <= USABLE_CONTEXT_TOKENS) {
+    return { changed: false, key, original, effective: original };
   }
 
   const guard = readCapGuard(pi, model);
   if (!guard.allowed) {
     if (heldModels.has(model)) releaseContextCap(model, holderToken, heldModels);
-    return {
-      changed: false,
-      key,
-      original,
-      effective,
-      reserveTokens: guard.reserveTokens,
-      reason: guard.reason,
-    };
+    return { changed: false, key, original, effective: model.contextWindow, reason: guard.reason };
   }
 
-  const activeHold = hold ?? { original, cap: effective, holders: new Set<HolderToken>() };
+  const { reserveTokens } = guard;
+  // Held also when this reserve needs no cap: another session may cap the same model later.
+  const activeHold = hold ?? { original, cap: original, holders: new Set<HolderToken>() };
   if (!hold) processModelHolds.set(model, activeHold);
-  const alreadyHeld = heldModels.has(model);
-  if (!alreadyHeld) {
-    activeHold.holders.add(holderToken);
-    heldModels.add(model);
-  }
-
-  // Only the first holder writes the cap. If the host changed a shared model
-  // after that, later holders join the reference count without clobbering it.
-  const changed = !hold && model.contextWindow !== activeHold.cap;
-  if (changed) model.contextWindow = activeHold.cap;
+  activeHold.holders.add(holderToken);
+  heldModels.add(model);
+  activeHold.reserves ??= new Map();
+  activeHold.reserves.set(holderToken, reserveTokens);
+  const changed = fitHold(model, activeHold);
 
   return {
     changed,
     key,
     original: activeHold.original,
     effective: model.contextWindow,
+    reserveTokens,
     holders: activeHold.holders.size,
   };
 }
@@ -206,15 +218,23 @@ function formatWindow(window: ModelWindow): string {
   return isKnownContextWindow(window) ? formatTokens(window) : "unknown";
 }
 
+function isCapped({ original, effective }: ApplyResult): boolean {
+  return original !== undefined && effective !== undefined && effective < original;
+}
+
+/** How much a conversation holds before Pi compacts it, at the window in effect. */
+function formatUsable({ effective, reserveTokens = DEFAULT_RESERVE_TOKENS }: ApplyResult): string {
+  return isKnownContextWindow(effective)
+    ? formatTokens(Math.max(effective - reserveTokens, 0))
+    : "unknown";
+}
+
 function unavailableReason(result: ApplyResult | undefined): string | undefined {
   if (result?.reason === "virtual") {
     return "virtual selection; routed physical limit is unavailable to this extension";
   }
   if (result?.reason === "unknown") {
     return "physical model has no compatible context-window limit";
-  }
-  if (result?.reason === "reserve") {
-    return `compaction reserveTokens (${formatTokens(result.reserveTokens ?? DEFAULT_MAX_CONTEXT_WINDOW)}) is at least ${formatTokens(DEFAULT_MAX_CONTEXT_WINDOW)}; the auto-compaction threshold would be zero or negative`;
   }
   if (result?.reason === "modelOverride") {
     return `compaction.modelOverrides[\"${result.key}\"] is configured; leaving the model window unchanged`;
@@ -262,8 +282,8 @@ export default function contextCapExtension(pi: ExtensionAPI) {
       "context-cap",
       unavailable
         ? "ctx cap unavailable"
-        : result.original !== undefined && result.original > DEFAULT_MAX_CONTEXT_WINDOW
-          ? `ctx cap ${formatWindow(result.effective)}/${formatTokens(result.original)}`
+        : isCapped(result) && result.original !== undefined
+          ? `ctx cap ${formatUsable(result)}/${formatTokens(result.original)}`
           : undefined,
     );
   });
@@ -288,9 +308,9 @@ export default function contextCapExtension(pi: ExtensionAPI) {
       "context-cap",
       unavailable
         ? "ctx cap unavailable"
-        : result?.holders
-          ? `ctx cap ${formatWindow(result.effective)}`
-          : `ctx cap ceiling ${formatTokens(DEFAULT_MAX_CONTEXT_WINDOW)}`,
+        : result && isCapped(result)
+          ? `ctx cap ${formatUsable(result)}`
+          : `ctx cap ceiling ${formatTokens(USABLE_CONTEXT_TOKENS)}`,
     );
     ctx.ui.notify(
       unavailable
@@ -311,7 +331,7 @@ export default function contextCapExtension(pi: ExtensionAPI) {
   }
 
   pi.registerCommand("context-cap", {
-    description: `Toggle the ${formatTokens(DEFAULT_MAX_CONTEXT_WINDOW)} effective context-window cap for auto-compaction`,
+    description: `Toggle the cap that has pi compact above ${formatTokens(USABLE_CONTEXT_TOKENS)} context tokens`,
     getArgumentCompletions: (prefix) => {
       const commands = ["on", "off", "toggle", "status"];
       const matches = commands.filter((command) => command.startsWith(prefix.trim()));
@@ -358,21 +378,21 @@ export default function contextCapExtension(pi: ExtensionAPI) {
           enabled &&
           (hold !== undefined ||
             (isKnownContextWindow(model.contextWindow) &&
-              model.contextWindow > DEFAULT_MAX_CONTEXT_WINDOW));
-        const guard = shouldCheckGuard ? readCapGuard(pi, model) : { allowed: true as const };
-        const unavailable = !guard.allowed
-          ? unavailableReason({
-              changed: false,
-              key: modelKey(model),
-              reason: guard.reason,
-              reserveTokens: guard.reserveTokens,
-            })
-          : undefined;
+              model.contextWindow > USABLE_CONTEXT_TOKENS));
+        const guard = shouldCheckGuard ? readCapGuard(pi, model) : undefined;
+        const unavailable =
+          guard?.allowed === false
+            ? unavailableReason({ changed: false, key: modelKey(model), reason: guard.reason })
+            : undefined;
+        const compactsAbove =
+          hold && guard?.allowed
+            ? ` Pi compacts it above ${formatTokens(Math.max(model.contextWindow - guard.reserveTokens, 0))} tokens.`
+            : "";
         const prefix = unavailable
           ? `Context cap is ${status}, but unavailable: ${unavailable}.`
           : `Context cap is ${status}.`;
         ctx.ui.notify(
-          `${prefix} Current model: ${modelKey(model)} (${formatWindow(model.contextWindow)}/${formatWindow(original)} effective/original).${holdStatus(model, heldModels)}`,
+          `${prefix} Current model: ${modelKey(model)} (${formatWindow(model.contextWindow)}/${formatWindow(original)} effective/original).${compactsAbove}${holdStatus(model, heldModels)}`,
           "info",
         );
         return;

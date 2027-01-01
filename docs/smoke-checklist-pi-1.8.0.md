@@ -105,7 +105,7 @@ If a different model is needed for a step, repeat the authorization and scope ch
    FAIL: missing/garbled/stale content or layout corruption after resize.
 
 8. **Context commands** — Operator: agent terminal. Run `/context-cap status` and `/context`.<br>
-   PASS: an effective window of at most 350,000 tokens is reported (exactly 350,000 on a model whose native window is larger) and `/context` opens a nonblank, redacted context report.<br>
+   PASS: on a model whose native window is larger, an effective window of 400,000 tokens plus `compaction.reserveTokens` is reported (416,384 by default, shown as 416k) and `/context` opens a nonblank, redacted context report.<br>
    FAIL: missing commands, an unredacted or blank report, or a window above the cap.
 
 9. **quiet-tools rendering** — Operator: agent terminal. Run `/quiet-tools status`, then cause `ls`, `read`, and `grep` tool calls (ask the approved model explicitly, for example "Use the ls tool on the current directory").<br>
