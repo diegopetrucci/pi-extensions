@@ -100,6 +100,16 @@ function withFakeTimers(t, run) {
   return run(timers);
 }
 
+function assertFallbackModels(invocations, result) {
+  const models = invocations.map(({ args }) => {
+    const index = args.indexOf("--model");
+    assert.notEqual(index, -1);
+    return args[index + 1];
+  });
+  assert.deepEqual(models, ["openai/ghost", "anthropic/claude-sonnet-5"]);
+  assert.equal(result.details.modelRef, "anthropic/claude-sonnet-5");
+}
+
 test("oracle aggregates usage across fallback attempts, exposes parent tool usage, and marks terminal errors", async () => {
   const { createOracleExtension } = await loadRoleTestUtils("oracle");
   const firstUsage = {
@@ -132,7 +142,7 @@ test("oracle aggregates usage across fallback attempts, exposes parent tool usag
     totalTokens: 32,
     cost: { input: 0.3, output: 0.4, cacheRead: 0.03, cacheWrite: 0.04, total: 0.77 },
   };
-  const { spawnImpl } = createSpawnQueue([
+  const { spawnImpl, invocations } = createSpawnQueue([
     {
       start(proc) {
         emitJsonLines(proc, [
@@ -175,6 +185,7 @@ test("oracle aggregates usage across fallback attempts, exposes parent tool usag
   );
 
   assert.equal(result.content[0].text, "oracle success");
+  assertFallbackModels(invocations, result);
   assert.deepEqual(result.usage, {
     input: 34,
     output: 9,
@@ -242,7 +253,7 @@ test("contrarian aggregates usage across fallback attempts, exposes parent tool 
     totalTokens: 18,
     cost: { input: 0.11, output: 0.12, cacheRead: 0.01, cacheWrite: 0.02, total: 0.26 },
   };
-  const { spawnImpl } = createSpawnQueue([
+  const { spawnImpl, invocations } = createSpawnQueue([
     {
       start(proc) {
         emitJsonLines(proc, [
@@ -285,6 +296,7 @@ test("contrarian aggregates usage across fallback attempts, exposes parent tool 
   );
 
   assert.equal(result.content[0].text, "contrarian success");
+  assertFallbackModels(invocations, result);
   assert.deepEqual(result.usage, {
     input: 20,
     output: 7,
@@ -332,89 +344,56 @@ test("contrarian aggregates usage across fallback attempts, exposes parent tool 
   assert.equal(await toolResult({ toolName: "contrarian", details: { exitCode: 0 } }), undefined);
 });
 
-test("oracle and contrarian preserve discovered resources and keep explicit tool allowlists", async () => {
-  const selection = {
-    modelRef: "anthropic/claude-sonnet-5",
-    provider: "anthropic",
-    modelId: "claude-sonnet-5",
-    thinkingLevel: "high",
-    autoSelected: true,
-    selectionReason: "test",
-  };
-  const suppressedResourceFlags = [
-    "--no-extensions",
-    "--no-skills",
-    "--no-prompt-templates",
-    "--no-themes",
-    "--no-context-files",
-  ];
-
-  const oracle = await loadRoleTestUtils("oracle");
-  const oracleSpawn = createSpawnQueue([
-    {
-      start(proc) {
-        emitJsonLines(proc, [messageEndEvent({ text: "oracle" })]);
-      },
-    },
-  ]);
-  const oracleResult = await oracle.runOracle(
-    selection,
-    { task: "inspect" },
-    undefined,
-    undefined,
-    "/repo",
-    oracleSpawn.spawnImpl,
-  );
-  assert.equal(oracleResult.ok, true);
-  const oracleArgs = oracleSpawn.invocations[0].args;
-  assert.ok(oracleArgs.includes("--no-session"));
-  assert.ok(
-    suppressedResourceFlags.every((flag) => !oracleArgs.includes(flag)),
-    "oracle must not suppress discovered resources",
-  );
-  assert.deepEqual(
-    oracleArgs.slice(
-      oracleArgs.indexOf("--tools") + 1,
-      oracleArgs.indexOf("--append-system-prompt"),
-    ),
-    [
-      "read,grep,find,ls,mcp__*,tool_search,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource",
-    ],
-  );
-
-  const contrarian = await loadRoleTestUtils("contrarian");
-  const contrarianSpawn = createSpawnQueue([
-    {
-      start(proc) {
-        emitJsonLines(proc, [messageEndEvent({ text: "contrarian" })]);
-      },
-    },
-  ]);
-  const contrarianResult = await contrarian.runContrarian(
-    selection,
-    { task: "inspect", includeBash: true },
-    undefined,
-    undefined,
-    "/repo",
-    contrarianSpawn.spawnImpl,
-  );
-  assert.equal(contrarianResult.ok, true);
-  const contrarianArgs = contrarianSpawn.invocations[0].args;
-  assert.ok(contrarianArgs.includes("--no-session"));
-  assert.ok(
-    suppressedResourceFlags.every((flag) => !contrarianArgs.includes(flag)),
-    "contrarian must not suppress discovered resources",
-  );
-  assert.deepEqual(
-    contrarianArgs.slice(
-      contrarianArgs.indexOf("--tools") + 1,
-      contrarianArgs.indexOf("--append-system-prompt"),
-    ),
-    [
-      "read,grep,find,ls,bash,mcp__*,tool_search,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource",
-    ],
-  );
-});
+for (const role of ["oracle", "contrarian"]) {
+  test(`${role} preserves discovered resources and enables bash only on request`, async () => {
+    const utils = await loadRoleTestUtils(role);
+    const register =
+      role === "oracle" ? utils.createOracleExtension : utils.createContrarianExtension;
+    const suppressedResourceFlags = [
+      "--no-extensions",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-themes",
+      "--no-context-files",
+    ];
+    const mcpTools =
+      "mcp__*,tool_search,list_mcp_resources,list_mcp_resource_templates,read_mcp_resource";
+    for (const [options, expectedTools] of [
+      [{}, "read,grep,find,ls," + mcpTools],
+      [{ includeBash: true }, "read,grep,find,ls,bash," + mcpTools],
+    ]) {
+      const { spawnImpl, invocations } = createSpawnQueue([
+        {
+          start(proc) {
+            emitJsonLines(proc, [messageEndEvent({ text: role })]);
+          },
+        },
+      ]);
+      const { pi, tools } = createExtensionHarness();
+      register(pi, { spawnImpl });
+      const result = await tools
+        .get(role)
+        .execute(
+          "inspect",
+          { task: "inspect", model: "anthropic/claude-sonnet-5", ...options },
+          undefined,
+          undefined,
+          createToolContext({ provider: "anthropic", id: "claude-sonnet-5", reasoning: true }),
+        );
+      assert.equal(result.content[0].text, role);
+      const { args } = invocations[0];
+      assert.ok(args.includes("--no-session"));
+      assert.ok(
+        suppressedResourceFlags.every((flag) => !args.includes(flag)),
+        role + " must not suppress discovered resources",
+      );
+      assert.deepEqual(
+        args.slice(args.indexOf("--tools") + 1, args.indexOf("--append-system-prompt")),
+        [expectedTools],
+      );
+    }
+  });
+}
 
 async function runAssistantTurns(role, events, { onUpdate, exitCode = 0 } = {}) {
   const utils = await loadRoleTestUtils(role);
@@ -650,6 +629,45 @@ for (const role of ["oracle", "contrarian"]) {
     assert.match(result.error, /without returning any text/);
   });
 
+  test(`${role} clears an armed escalation timer on exit before close`, async (t) => {
+    const utils = await loadRoleTestUtils(role);
+    const run = role === "oracle" ? utils.runOracle : utils.runContrarian;
+    const selection = {
+      modelRef: "anthropic/claude-sonnet-5",
+      provider: "anthropic",
+      modelId: "claude-sonnet-5",
+      thinkingLevel: "high",
+      autoSelected: true,
+      selectionReason: "test",
+    };
+    await withFakeTimers(t, async (timers) => {
+      const controller = new AbortController();
+      const { calls, spawnImpl } = createSpawnQueue([{ start() {} }]);
+      const pending = run(
+        selection,
+        { task: "cancel" },
+        controller.signal,
+        undefined,
+        "/repo",
+        spawnImpl,
+      );
+      controller.abort();
+      const [proc] = calls;
+      assert.deepEqual(proc.killSignals, ["SIGTERM"]);
+      assert.equal(timers.length, 1);
+      assert.equal(timers[0].cleared, false);
+
+      proc.signalCode = "SIGTERM";
+      proc.emit("exit", null, proc.signalCode);
+      assert.equal(timers[0].cleared, true);
+      proc.emit("close", null, proc.signalCode);
+      const result = await pending;
+      assert.equal(result.ok, false);
+      assert.match(result.error, /was aborted/);
+      assert.deepEqual(proc.killSignals, ["SIGTERM"]);
+    });
+  });
+
   test(`${role} reports signal termination instead of returning an intermediate answer`, async () => {
     const utils = await loadRoleTestUtils(role);
     const register =
@@ -686,193 +704,104 @@ for (const role of ["oracle", "contrarian"]) {
   });
 }
 
-test("oracle cancellation only escalates to SIGKILL when the child stays alive past the grace period", async (t) => {
-  const { runOracle } = await loadRoleTestUtils("oracle");
-  const selection = {
-    modelRef: "anthropic/claude-sonnet-5",
-    provider: "anthropic",
-    modelId: "claude-sonnet-5",
-    thinkingLevel: "xhigh",
-    autoSelected: true,
-    selectionReason: "test",
-  };
+for (const role of ["oracle", "contrarian"]) {
+  test(`${role} cancellation only escalates to SIGKILL when the child stays alive past the grace period`, async (t) => {
+    const utils = await loadRoleTestUtils(role);
+    const run = role === "oracle" ? utils.runOracle : utils.runContrarian;
+    const selection = {
+      modelRef: "anthropic/claude-sonnet-5",
+      provider: "anthropic",
+      modelId: "claude-sonnet-5",
+      thinkingLevel: role === "oracle" ? "xhigh" : "high",
+      autoSelected: true,
+      selectionReason: "test",
+    };
 
-  await withFakeTimers(t, async (timers) => {
-    const gracefulController = new AbortController();
-    const graceful = createSpawnQueue([
-      {
-        start() {
-          gracefulController.abort();
+    await withFakeTimers(t, async (timers) => {
+      const gracefulController = new AbortController();
+      const graceful = createSpawnQueue([
+        {
+          start() {
+            gracefulController.abort();
+          },
+          onKill(signal, proc) {
+            if (signal === "SIGTERM")
+              process.nextTick(() => endProcess(proc, { code: null, signalCode: "SIGTERM" }));
+          },
         },
-        onKill(signal, proc) {
-          if (signal === "SIGTERM")
-            process.nextTick(() => endProcess(proc, { code: null, signalCode: "SIGTERM" }));
-        },
-      },
-    ]);
-    const gracefulResult = await runOracle(
-      selection,
-      { task: "cancel" },
-      gracefulController.signal,
-      undefined,
-      "/repo",
-      graceful.spawnImpl,
-    );
-    assert.equal(gracefulResult.ok, false);
-    assert.match(gracefulResult.error, /was aborted/);
-    assert.deepEqual(graceful.calls[0].killSignals, ["SIGTERM"]);
-    assert.equal(timers[0].cleared, true);
+      ]);
+      const gracefulResult = await run(
+        selection,
+        { task: "cancel" },
+        gracefulController.signal,
+        undefined,
+        "/repo",
+        graceful.spawnImpl,
+      );
+      assert.equal(gracefulResult.ok, false);
+      assert.match(gracefulResult.error, /was aborted/);
+      assert.deepEqual(graceful.calls[0].killSignals, ["SIGTERM"]);
+      assert.equal(timers[0].ms, 5000);
+      assert.equal(timers[0].cleared, true);
 
-    const exitBeforeClose = createSpawnQueue([
-      {
-        start() {},
-        onKill(signal, proc) {
-          if (signal === "SIGTERM") {
-            proc.exitCode = 143;
-            proc.signalCode = "SIGTERM";
-            process.nextTick(() => proc.emit("exit", 143, "SIGTERM"));
-            process.nextTick(() => process.nextTick(() => proc.emit("close", 143, "SIGTERM")));
-          }
+      const exitBeforeClose = createSpawnQueue([
+        {
+          start() {},
+          onKill(signal, proc) {
+            if (signal === "SIGTERM") {
+              proc.exitCode = 143;
+              proc.signalCode = "SIGTERM";
+              process.nextTick(() => proc.emit("exit", 143, "SIGTERM"));
+              process.nextTick(() => process.nextTick(() => proc.emit("close", 143, "SIGTERM")));
+            }
+          },
         },
-      },
-    ]);
-    const exitBeforeCloseController = new AbortController();
-    exitBeforeCloseController.abort();
-    const exitBeforeClosePromise = runOracle(
-      selection,
-      { task: "cancel" },
-      exitBeforeCloseController.signal,
-      undefined,
-      "/repo",
-      exitBeforeClose.spawnImpl,
-    );
-    await Promise.resolve();
-    const exitBeforeCloseResult = await exitBeforeClosePromise;
-    assert.equal(exitBeforeCloseResult.ok, false);
-    assert.deepEqual(exitBeforeClose.calls[0].killSignals, ["SIGTERM"]);
-    assert.equal(timers.length, 1);
+      ]);
+      const exitBeforeCloseController = new AbortController();
+      exitBeforeCloseController.abort();
+      const exitBeforeClosePromise = run(
+        selection,
+        { task: "cancel" },
+        exitBeforeCloseController.signal,
+        undefined,
+        "/repo",
+        exitBeforeClose.spawnImpl,
+      );
+      await Promise.resolve();
+      const exitBeforeCloseResult = await exitBeforeClosePromise;
+      assert.equal(exitBeforeCloseResult.ok, false);
+      assert.deepEqual(exitBeforeClose.calls[0].killSignals, ["SIGTERM"]);
+      assert.equal(timers.length, 1);
 
-    const forced = createSpawnQueue([
-      {
-        start() {},
-        onKill(signal, proc) {
-          if (signal === "SIGKILL")
-            process.nextTick(() => endProcess(proc, { code: 137, signalCode: "SIGKILL" }));
+      const forced = createSpawnQueue([
+        {
+          start() {},
+          onKill(signal, proc) {
+            if (signal === "SIGKILL")
+              process.nextTick(() => endProcess(proc, { code: 137, signalCode: "SIGKILL" }));
+          },
         },
-      },
-    ]);
-    const forcedController = new AbortController();
-    forcedController.abort();
-    const forcedPromise = runOracle(
-      selection,
-      { task: "cancel" },
-      forcedController.signal,
-      undefined,
-      "/repo",
-      forced.spawnImpl,
-    );
-    await Promise.resolve();
-    timers[1].fn();
-    const forcedResult = await forcedPromise;
-    assert.equal(forcedResult.ok, false);
-    assert.deepEqual(forced.calls[0].killSignals, ["SIGTERM", "SIGKILL"]);
-    assert.equal(timers[1].cleared, true);
+      ]);
+      const forcedController = new AbortController();
+      forcedController.abort();
+      const forcedPromise = run(
+        selection,
+        { task: "cancel" },
+        forcedController.signal,
+        undefined,
+        "/repo",
+        forced.spawnImpl,
+      );
+      await Promise.resolve();
+      assert.equal(timers[1].ms, 5000);
+      timers[1].fn();
+      const forcedResult = await forcedPromise;
+      assert.equal(forcedResult.ok, false);
+      assert.deepEqual(forced.calls[0].killSignals, ["SIGTERM", "SIGKILL"]);
+      assert.equal(timers[1].cleared, true);
+    });
   });
-});
-
-test("contrarian cancellation only escalates to SIGKILL when the child stays alive past the grace period", async (t) => {
-  const { runContrarian } = await loadRoleTestUtils("contrarian");
-  const selection = {
-    modelRef: "anthropic/claude-sonnet-5",
-    provider: "anthropic",
-    modelId: "claude-sonnet-5",
-    thinkingLevel: "high",
-    autoSelected: true,
-    selectionReason: "test",
-  };
-
-  await withFakeTimers(t, async (timers) => {
-    const gracefulController = new AbortController();
-    const graceful = createSpawnQueue([
-      {
-        start() {
-          gracefulController.abort();
-        },
-        onKill(signal, proc) {
-          if (signal === "SIGTERM")
-            process.nextTick(() => endProcess(proc, { code: null, signalCode: "SIGTERM" }));
-        },
-      },
-    ]);
-    const gracefulResult = await runContrarian(
-      selection,
-      { task: "cancel" },
-      gracefulController.signal,
-      undefined,
-      "/repo",
-      graceful.spawnImpl,
-    );
-    assert.equal(gracefulResult.ok, false);
-    assert.match(gracefulResult.error, /was aborted/);
-    assert.deepEqual(graceful.calls[0].killSignals, ["SIGTERM"]);
-    assert.equal(timers[0].cleared, true);
-
-    const exitBeforeClose = createSpawnQueue([
-      {
-        start() {},
-        onKill(signal, proc) {
-          if (signal === "SIGTERM") {
-            proc.exitCode = 143;
-            proc.signalCode = "SIGTERM";
-            process.nextTick(() => proc.emit("exit", 143, "SIGTERM"));
-            process.nextTick(() => process.nextTick(() => proc.emit("close", 143, "SIGTERM")));
-          }
-        },
-      },
-    ]);
-    const exitBeforeCloseController = new AbortController();
-    exitBeforeCloseController.abort();
-    const exitBeforeClosePromise = runContrarian(
-      selection,
-      { task: "cancel" },
-      exitBeforeCloseController.signal,
-      undefined,
-      "/repo",
-      exitBeforeClose.spawnImpl,
-    );
-    await Promise.resolve();
-    const exitBeforeCloseResult = await exitBeforeClosePromise;
-    assert.equal(exitBeforeCloseResult.ok, false);
-    assert.deepEqual(exitBeforeClose.calls[0].killSignals, ["SIGTERM"]);
-    assert.equal(timers.length, 1);
-
-    const forced = createSpawnQueue([
-      {
-        start() {},
-        onKill(signal, proc) {
-          if (signal === "SIGKILL")
-            process.nextTick(() => endProcess(proc, { code: 137, signalCode: "SIGKILL" }));
-        },
-      },
-    ]);
-    const forcedController = new AbortController();
-    forcedController.abort();
-    const forcedPromise = runContrarian(
-      selection,
-      { task: "cancel" },
-      forcedController.signal,
-      undefined,
-      "/repo",
-      forced.spawnImpl,
-    );
-    await Promise.resolve();
-    timers[1].fn();
-    const forcedResult = await forcedPromise;
-    assert.equal(forcedResult.ok, false);
-    assert.deepEqual(forced.calls[0].killSignals, ["SIGTERM", "SIGKILL"]);
-    assert.equal(timers[1].cleared, true);
-  });
-});
+}
 
 test("oracle and contrarian decode stdout correctly when multibyte UTF-8 is split across chunks", async () => {
   const expected = "caf\u00e9 \u6771\u4eac \ud83d\udd2e";
