@@ -754,7 +754,7 @@ test("librarian retries transient cache release failures and reports persistent 
   }
 });
 
-test("librarian cleanup reclaims abandoned locks", async (t) => {
+test("librarian cleanup reclaims stale locks from dead owners before lease expiry", async (t) => {
   const { cleanupExpiredCache, CLEANUP_LOCK_FILE, CLEANUP_LOCK_STALE_MS } = (
     await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
   ).__test__;
@@ -772,7 +772,7 @@ test("librarian cleanup reclaims abandoned locks", async (t) => {
     pid: 2_147_483_647,
     hostname: os.hostname(),
     token: "abandoned-owner",
-    acquiredAt: new Date(0).toISOString(),
+    acquiredAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
   });
   writeFileSync(lockPath, abandonedOwner);
   const delayedHeartbeat = new Date(Date.now() - CLEANUP_LOCK_STALE_MS - 1_000);
@@ -852,6 +852,45 @@ test("librarian cleanup stops if a displaced owner loses canonical lock ownershi
   await oldLock.handle.close().catch(() => undefined);
 });
 
+test("librarian rechecks the cleanup lock after reading expired checkout metadata", async (t) => {
+  const { cleanupExpiredRepos, tryAcquireCleanupLock, releaseCleanupLock, CLEANUP_LOCK_FILE } = (
+    await import("../extensions/librarian/index.ts")
+  ).__test__;
+  const { cacheRoot } = setupLibrarianEnv(t);
+  const repo = path.join(cacheRoot, "github.com", "acme", "widgets");
+  mkdirSync(path.join(repo, ".git"), { recursive: true });
+  const metadata = path.join(repo, ".pi-librarian-cache.json");
+  const expired = JSON.stringify({ lastUsedAt: Date.now() - 8 * 24 * 60 * 60 * 1000 });
+  writeFileSync(metadata, expired);
+
+  const lock = await tryAcquireCleanupLock(cacheRoot);
+  assert.ok(lock);
+  const file = path.join(cacheRoot, CLEANUP_LOCK_FILE);
+  const replacement = JSON.stringify({ ...lock.owner, token: "replacement" });
+  const read = fsPromises.readFile;
+  const hook = t.mock.method(fsPromises, "readFile", async (name, ...args) => {
+    const data = await read(name, ...args);
+    if (name === metadata) {
+      renameSync(file, file + ".displaced");
+      writeFileSync(file, replacement);
+    }
+    return data;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await cleanupExpiredRepos(cacheRoot, Date.now(), lock), {
+      deleted: 0,
+      errors: [`cleanup lock ownership lost before deleting ${repo}; stopping cleanup.`],
+    });
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+    await releaseCleanupLock(lock);
+  }
+  assert.equal(readFileSync(metadata, "utf8"), expired);
+  assert.equal(readFileSync(file, "utf8"), replacement);
+});
+
 test("librarian old lock handles cannot heartbeat or release a replacement lock", async (t) => {
   const { tryAcquireCleanupLock, heartbeatCleanupLock, releaseCleanupLock, CLEANUP_LOCK_FILE } = (
     await import(pathToFileURL(path.join(repoRoot, "extensions/librarian/index.ts")).href)
@@ -871,13 +910,18 @@ test("librarian old lock handles cannot heartbeat or release a replacement lock"
     acquiredAt: new Date().toISOString(),
   });
   writeFileSync(lockPath, replacement);
+  const past = new Date(Date.now() - 60_000);
+  for (const file of [displacedPath, lockPath]) utimesSync(file, past, past);
+  const displacedBefore = statSync(displacedPath).mtimeMs;
   const replacementBefore = statSync(lockPath).mtimeMs;
 
   await heartbeatCleanupLock(oldLock);
+  assert.ok(statSync(displacedPath).mtimeMs > displacedBefore);
   assert.equal(readFileSync(lockPath, "utf8"), replacement);
   assert.equal(statSync(lockPath).mtimeMs, replacementBefore);
 
   await releaseCleanupLock(oldLock);
+  assert.equal(statSync(lockPath).mtimeMs, replacementBefore);
   assert.equal(readFileSync(lockPath, "utf8"), replacement);
   rmSync(displacedPath, { force: true });
 });
@@ -1033,6 +1077,21 @@ test("librarian-cache reports status, toggles cache, offers completions, and per
   await reloadedSessionStart({}, reloadedContext.ctx);
   await reloadedCommand.handler("status", reloadedContext.ctx);
   assert.match(reloadedContext.notifications.at(-1).message, /Librarian cache is off\./);
+});
+
+test("librarian-cache honors cacheMode alone on startup and toggle", async (t) => {
+  const { configPath } = setupLibrarianEnv(t);
+  writeFileSync(configPath, JSON.stringify({ cacheMode: "enabled" }));
+  const harness = createExtensionHarness();
+  (await loadFreshLibrarianExtension())(harness.pi);
+  const { ctx, notifications } = createCommandContext();
+  await getHandler(harness, "session_start")({}, ctx);
+  const command = getCommand(harness, "librarian-cache");
+  await command.handler("status", ctx);
+  assert.match(notifications.at(-1).message, /Librarian cache is on/);
+  await command.handler("toggle", ctx);
+  assert.match(notifications.at(-1).message, /Librarian cache disabled/);
+  assert.equal(JSON.parse(readFileSync(configPath, "utf8")).cacheMode, "disabled");
 });
 
 test("librarian-config warns when preferences cannot be saved but still updates the current process state", async (t) => {

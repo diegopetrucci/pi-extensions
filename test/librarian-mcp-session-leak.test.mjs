@@ -87,6 +87,11 @@ test("librarian disposes a bind-failed session before the next model attempt", a
 
   const { librarian, sessionMock } = await loadLibrarianWithSessionHook(t);
   const order = [];
+  const shutdowns = [1, 2].map((id) => ({
+    id,
+    entered: Promise.withResolvers(),
+    release: Promise.withResolvers(),
+  }));
   let created = 0;
   sessionMock.setCreateAgentSession(async () => {
     created += 1;
@@ -94,6 +99,15 @@ test("librarian disposes a bind-failed session before the next model attempt", a
     order.push(`create:${id}`);
     const session = {
       state: { messages: [] },
+      extensionRunner: {
+        hasHandlers: (name) => name === "session_shutdown",
+        async emit(event) {
+          const { entered, release } = shutdowns[id - 1];
+          entered.resolve(event.type);
+          await release.promise;
+          order.push(`shutdown-complete:${id}`);
+        },
+      },
       async bindExtensions() {
         order.push(`bind:${id}`);
         if (id === 1) throw new Error("sh: mcp-server: command not found");
@@ -129,7 +143,7 @@ test("librarian disposes a bind-failed session before the next model attempt", a
 
   const firstModel = { provider: "openai", id: "gpt-5-mini" };
   const fallbackModel = { provider: "anthropic", id: "claude-haiku-4-5" };
-  const result = await tool.execute(
+  const running = tool.execute(
     "call-1",
     { query: "where is the session disposed" },
     undefined,
@@ -146,17 +160,35 @@ test("librarian disposes a bind-failed session before the next model attempt", a
     },
   );
 
-  const disposeFirst = order.indexOf("dispose:1");
-  const createSecond = order.indexOf("create:2");
-  assert.ok(disposeFirst !== -1, `session 1 was disposed; order=${order.join(" ")}`);
-  assert.ok(createSecond !== -1, `attempt 2 started; order=${order.join(" ")}`);
-  assert.ok(
-    disposeFirst < createSecond,
-    `session 1 disposed before attempt 2; order=${order.join(" ")}`,
-  );
+  let result;
+  try {
+    for (const { id, entered, release } of shutdowns) {
+      assert.equal(await Promise.race([entered.promise, running]), "session_shutdown");
+      assert.equal(
+        order.includes(`dispose:${id}`),
+        false,
+        `session ${id} disposed during shutdown`,
+      );
+      assert.equal(created, id, "another attempt started during shutdown");
+      release.resolve();
+    }
+  } finally {
+    for (const { release } of shutdowns) release.resolve();
+    result = await running;
+  }
+
   assert.deepEqual(
-    order.filter((event) => event.startsWith("dispose:")),
-    ["dispose:1", "dispose:2"],
+    order.filter((event) => /^(create|bind|shutdown-complete|dispose):/.test(event)),
+    [
+      "create:1",
+      "bind:1",
+      "shutdown-complete:1",
+      "dispose:1",
+      "create:2",
+      "bind:2",
+      "shutdown-complete:2",
+      "dispose:2",
+    ],
   );
   assert.equal(result.details.status, "done");
   assert.ok(existsSync(result.details.workspace));

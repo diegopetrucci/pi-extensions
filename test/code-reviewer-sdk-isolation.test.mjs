@@ -416,6 +416,16 @@ function isToolAllowedByList(name, allowlist) {
   return false;
 }
 
+function assertExplicitBuiltins(session, allowlist, phase) {
+  const active = session.getActiveToolNames();
+  const callable = session.getCallableToolNames();
+  for (const name of ["read", "grep", "find", "ls", "bash"]) {
+    if (!allowlist.includes(name)) continue;
+    assert.ok(active.includes(name), `${phase}: ${name} must be active`);
+    assert.ok(callable.includes(name), `${phase}: ${name} must be callable`);
+  }
+}
+
 function assertBoundarySurface(session, allowlist, phase) {
   const active = session.getActiveToolNames();
   const callable = session.getCallableToolNames();
@@ -816,6 +826,7 @@ test("Pi 1.4.0 subagent allowlists preserve explicit loadouts and restore defaul
 
         assert.equal(environment.settingsManager.getDefaultTools()?.join(","), "read");
         assertBoundarySurface(created.session, scenario.allowlist, "startup");
+        assertExplicitBuiltins(created.session, scenario.allowlist, "startup");
         assertMcpPositiveControls(created.session, scenario.allowlist, "startup");
         assert.deepEqual(environment.markers.sessionStartReasons, ["startup"]);
         assert.equal(
@@ -873,6 +884,7 @@ test("Pi 1.4.0 subagent allowlists preserve explicit loadouts and restore defaul
           environment.expandedDefaultTools,
         );
         assertBoundarySurface(created.session, scenario.allowlist, "reload");
+        assertExplicitBuiltins(created.session, scenario.allowlist, "reload");
         assertMcpPositiveControls(created.session, scenario.allowlist, "reload");
         assert.ok(
           environment.markers.sessionStartReasons.includes("reload"),
