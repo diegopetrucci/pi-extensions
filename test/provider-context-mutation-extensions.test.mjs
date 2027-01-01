@@ -9,6 +9,9 @@ import {
 
 const contextCapModuleUrl = new URL("../extensions/context-cap/index.ts", import.meta.url).href;
 
+// 400,000 tokens for the conversation and Pi's default reserve of 16,384 for the answer.
+const CAPPED = 416_384;
+
 async function loadContextCapCopy(label) {
   return (await import(`${contextCapModuleUrl}?${label}`)).default;
 }
@@ -66,7 +69,7 @@ test("context-cap caps only the active known physical model and restores it on s
   const sessionShutdown = getHandler(harness, "session_shutdown");
 
   const activeModel = { provider: "anthropic", id: "claude-opus-4-8", contextWindow: 500_000 };
-  const largeRegistryModel = { provider: "openai", id: "gpt-5.5", contextWindow: 400_000 };
+  const largeRegistryModel = { provider: "openai", id: "gpt-5.5", contextWindow: 600_000 };
   const smallRegistryModel = { provider: "openai", id: "gpt-5.5-mini", contextWindow: 128_000 };
   const { ctx } = createContextCapContext({
     model: activeModel,
@@ -74,17 +77,17 @@ test("context-cap caps only the active known physical model and restores it on s
   });
 
   await sessionStart({}, ctx);
-  assert.equal(activeModel.contextWindow, 350_000);
+  assert.equal(activeModel.contextWindow, CAPPED);
   assert.equal(
     largeRegistryModel.contextWindow,
-    400_000,
+    600_000,
     "registry inventory must not be pre-mutated",
   );
   assert.equal(smallRegistryModel.contextWindow, 128_000);
 
   await sessionShutdown({}, ctx);
   assert.equal(activeModel.contextWindow, 500_000);
-  assert.equal(largeRegistryModel.contextWindow, 400_000);
+  assert.equal(largeRegistryModel.contextWindow, 600_000);
   assert.equal(smallRegistryModel.contextWindow, 128_000);
 });
 
@@ -132,20 +135,20 @@ test("context-cap restores the previous active model across selection and branch
   const sessionTree = getHandler(harness, "session_tree");
   const sessionShutdown = getHandler(harness, "session_shutdown");
   const first = { provider: "anthropic", id: "first", contextWindow: 500_000 };
-  const second = { provider: "openai", id: "second", contextWindow: 400_000 };
+  const second = { provider: "openai", id: "second", contextWindow: 600_000 };
   const firstCtx = createContextCapContext({ model: first }).ctx;
   const secondCtx = createContextCapContext({ model: second }).ctx;
 
   await sessionStart({}, firstCtx);
-  assert.equal(first.contextWindow, 350_000);
+  assert.equal(first.contextWindow, CAPPED);
   await modelSelect({ model: second, previousModel: first }, secondCtx);
   assert.equal(first.contextWindow, 500_000);
-  assert.equal(second.contextWindow, 350_000);
+  assert.equal(second.contextWindow, CAPPED);
 
   await sessionTree({}, secondCtx);
-  assert.equal(second.contextWindow, 350_000);
+  assert.equal(second.contextWindow, CAPPED);
   await sessionShutdown({}, secondCtx);
-  assert.equal(second.contextWindow, 400_000);
+  assert.equal(second.contextWindow, 600_000);
 });
 
 test("context-cap restores on reload and can be enabled again without stale original metadata", async () => {
@@ -160,15 +163,15 @@ test("context-cap restores on reload and can be enabled again without stale orig
   const { ctx } = createContextCapContext({ model });
 
   await sessionStart({}, ctx);
-  assert.equal(model.contextWindow, 350_000);
+  assert.equal(model.contextWindow, CAPPED);
   await sessionShutdown({ reason: "reload" }, ctx);
   assert.equal(model.contextWindow, 500_000);
   await sessionStart({ reason: "reload" }, ctx);
-  assert.equal(model.contextWindow, 350_000);
+  assert.equal(model.contextWindow, CAPPED);
   await command.handler("off", ctx);
   assert.equal(model.contextWindow, 500_000);
   await command.handler("on", ctx);
-  assert.equal(model.contextWindow, 350_000);
+  assert.equal(model.contextWindow, CAPPED);
 });
 
 test("context-cap coordinates separately loaded instances process-wide and restores after either shutdown order", async () => {
@@ -201,14 +204,14 @@ test("context-cap coordinates separately loaded instances process-wide and resto
 
     await firstStart({}, firstContext);
     await secondStart({}, secondContext);
-    assert.equal(sharedPhysical.contextWindow, 350_000);
+    assert.equal(sharedPhysical.contextWindow, CAPPED);
 
     const shutdownHandlers = [firstShutdownHandler, secondShutdownHandler];
     const shutdownContexts = [firstContext, secondContext];
     await shutdownHandlers[firstShutdown]({}, shutdownContexts[firstShutdown]);
     assert.equal(
       sharedPhysical.contextWindow,
-      350_000,
+      CAPPED,
       "the remaining process-wide holder keeps the cap active",
     );
     await shutdownHandlers[secondShutdown]({}, shutdownContexts[secondShutdown]);
@@ -239,16 +242,17 @@ test("context-cap keeps the shared cap while one factory instance is disabled an
   await firstStart({}, firstContextState.ctx);
   await secondStart({}, secondContextState.ctx);
   await firstCommand.handler("status", firstContextState.ctx);
-  assert.match(firstContextState.notifications.at(-1).message, /350k\/500k effective\/original/);
+  assert.match(firstContextState.notifications.at(-1).message, /416k\/500k effective\/original/);
+  assert.match(firstContextState.notifications.at(-1).message, /compacts it above 400k tokens/);
   assert.match(
     firstContextState.notifications.at(-1).message,
     /1 other holder still holds the cap/,
   );
 
   await firstCommand.handler("off", firstContextState.ctx);
-  assert.equal(sharedPhysical.contextWindow, 350_000);
+  assert.equal(sharedPhysical.contextWindow, CAPPED);
   await firstShutdown({}, firstContextState.ctx);
-  assert.equal(sharedPhysical.contextWindow, 350_000);
+  assert.equal(sharedPhysical.contextWindow, CAPPED);
   await secondShutdown({}, secondContextState.ctx);
   assert.equal(sharedPhysical.contextWindow, 500_000);
 });
@@ -266,7 +270,7 @@ test("context-cap switches one holder without releasing another instance or its 
   const secondStart = getHandler(secondHarness, "session_start");
   const secondShutdown = getHandler(secondHarness, "session_shutdown");
   const sharedPhysical = { provider: "anthropic", id: "switch-shared", contextWindow: 500_000 };
-  const replacement = { provider: "openai", id: "replacement", contextWindow: 400_000 };
+  const replacement = { provider: "openai", id: "replacement", contextWindow: 600_000 };
   const firstContext = createContextCapContext({ model: sharedPhysical }).ctx;
   const secondContext = createContextCapContext({ model: sharedPhysical }).ctx;
   const replacementContext = createContextCapContext({ model: replacement }).ctx;
@@ -276,13 +280,13 @@ test("context-cap switches one holder without releasing another instance or its 
   await firstModelSelect({ model: replacement, previousModel: sharedPhysical }, replacementContext);
   assert.equal(
     sharedPhysical.contextWindow,
-    350_000,
+    CAPPED,
     "the second instance still holds the shared model",
   );
-  assert.equal(replacement.contextWindow, 350_000);
+  assert.equal(replacement.contextWindow, CAPPED);
 
   await firstShutdown({}, replacementContext);
-  assert.equal(replacement.contextWindow, 400_000);
+  assert.equal(replacement.contextWindow, 600_000);
   await secondShutdown({}, secondContext);
   assert.equal(sharedPhysical.contextWindow, 500_000);
 });
@@ -298,7 +302,7 @@ test("context-cap leaves an outside write alone and duplicate releases are idemp
   const { ctx } = createContextCapContext({ model });
 
   await sessionStart({}, ctx);
-  assert.equal(model.contextWindow, 350_000);
+  assert.equal(model.contextWindow, CAPPED);
   model.contextWindow = 175_000;
   await sessionShutdown({}, ctx);
   assert.equal(model.contextWindow, 175_000);
@@ -332,26 +336,49 @@ test("context-cap branch restoration releases only this instance hold", async ()
   await secondStart({}, secondContext);
   await firstStart({}, firstContext);
   await firstTree({}, firstContext);
-  assert.equal(sharedPhysical.contextWindow, 350_000);
+  assert.equal(sharedPhysical.contextWindow, CAPPED);
   await firstShutdown({}, firstContext);
-  assert.equal(sharedPhysical.contextWindow, 350_000);
+  assert.equal(sharedPhysical.contextWindow, CAPPED);
   await secondShutdown({}, secondContext);
   assert.equal(sharedPhysical.contextWindow, 500_000);
 });
 
-test("context-cap guards a non-positive compaction threshold and explicit model overrides", async () => {
-  const guardedModel = { provider: "anthropic", id: "reserve-guard", contextWindow: 500_000 };
-  const reserveHarness = createContextCapHarness({ compaction: { reserveTokens: 350_000 } });
-  const reserveExtension = await loadExtension("extensions/context-cap/index.ts");
-  reserveExtension(reserveHarness.pi);
-  const reserveStart = getHandler(reserveHarness, "session_start");
-  const reserveCommand = getCommand(reserveHarness, "context-cap");
-  const reserveContextState = createContextCapContext({ model: guardedModel });
-  await reserveStart({}, reserveContextState.ctx);
-  assert.equal(guardedModel.contextWindow, 500_000);
-  await reserveCommand.handler("status", reserveContextState.ctx);
-  assert.match(reserveContextState.notifications.at(-1).message, /reserveTokens.*zero or negative/);
+test("context-cap leaves 400,000 tokens to the conversation whatever the reserve", async () => {
+  const register = await loadExtension("extensions/context-cap/index.ts");
+  for (const [reserveTokens, native, window] of [
+    [undefined, 1_000_000, 416_384],
+    [0, 1_000_000, 400_000],
+    [100_000, 1_000_000, 500_000],
+    [450_000, 1_000_000, 850_000],
+    // Pi compacts these at 400,000 tokens or earlier by itself.
+    [undefined, 416_384, 416_384],
+    [undefined, 410_000, 410_000],
+    [undefined, 400_000, 400_000],
+    [undefined, 128_000, 128_000],
+    [100_000, 500_000, 500_000],
+    [350_000, 500_000, 500_000],
+  ]) {
+    const harness = createContextCapHarness({ compaction: { reserveTokens } });
+    register(harness.pi);
+    const model = { provider: "anthropic", id: "reserve", contextWindow: native };
+    const { ctx, statuses, notifications } = createContextCapContext({ model });
+    await getHandler(harness, "model_select")({ model }, ctx);
+    assert.equal(model.contextWindow, window, `${native} with a reserve of ${reserveTokens}`);
+    const capped = window !== native;
+    assert.equal(
+      statuses.at(-1).value,
+      capped ? `ctx cap 400k/${native / 1000}k` : undefined,
+      `${native} with a reserve of ${reserveTokens}`,
+    );
+    await getCommand(harness, "context-cap").handler("on", ctx);
+    assert.equal(statuses.at(-1).value, capped ? "ctx cap 400k" : "ctx cap ceiling 400k");
+    assert.match(notifications.at(-1).message, /Context cap enabled/);
+    await getHandler(harness, "session_shutdown")({}, ctx);
+    assert.equal(model.contextWindow, native);
+  }
+});
 
+test("context-cap leaves a model with an explicit compaction override alone", async () => {
   const overriddenModel = { provider: "anthropic", id: "override-guard", contextWindow: 500_000 };
   const overrideHarness = createContextCapHarness({
     compaction: {
@@ -368,25 +395,6 @@ test("context-cap guards a non-positive compaction threshold and explicit model 
   assert.equal(overriddenModel.contextWindow, 500_000);
   await overrideCommand.handler("status", overrideContextState.ctx);
   assert.match(overrideContextState.notifications.at(-1).message, /modelOverrides/);
-
-  const boundaryModel = { provider: "anthropic", id: "reserve-boundary", contextWindow: 500_000 };
-  const boundaryHarness = createContextCapHarness({ compaction: { reserveTokens: 349_999 } });
-  const boundaryExtension = await loadExtension("extensions/context-cap/index.ts");
-  boundaryExtension(boundaryHarness.pi);
-  await getHandler(boundaryHarness, "session_start")(
-    {},
-    createContextCapContext({ model: boundaryModel }).ctx,
-  );
-  assert.equal(
-    boundaryModel.contextWindow,
-    350_000,
-    "reserveTokens below the cap still permits the cap",
-  );
-  await getHandler(boundaryHarness, "session_shutdown")(
-    {},
-    createContextCapContext({ model: boundaryModel }).ctx,
-  );
-  assert.equal(boundaryModel.contextWindow, 500_000);
 });
 
 test("context-cap status, off, on, and toggle commands report and mutate the session model window", async () => {
@@ -396,7 +404,7 @@ test("context-cap status, off, on, and toggle commands report and mutate the ses
 
   const sessionStart = getHandler(harness, "session_start");
   const command = getCommand(harness, "context-cap");
-  const model = { provider: "anthropic", id: "claude-opus-4-8", contextWindow: 400_000 };
+  const model = { provider: "anthropic", id: "claude-opus-4-8", contextWindow: 600_000 };
   const { ctx, notifications, statuses } = createContextCapContext({
     model,
     registryModels: [model],
@@ -406,10 +414,10 @@ test("context-cap status, off, on, and toggle commands report and mutate the ses
   await command.handler("status", ctx);
   assert.match(notifications.at(-1).message, /Context cap is enabled\./);
   assert.match(notifications.at(-1).message, /anthropic\/claude-opus-4-8/);
-  assert.match(notifications.at(-1).message, /350k\/400k effective\/original/);
+  assert.match(notifications.at(-1).message, /416k\/600k effective\/original/);
 
   await command.handler("off", ctx);
-  assert.equal(model.contextWindow, 400_000);
+  assert.equal(model.contextWindow, 600_000);
   assert.deepEqual(statuses.at(-1), { key: "context-cap", value: undefined });
   assert.match(
     notifications.at(-1).message,
@@ -417,15 +425,15 @@ test("context-cap status, off, on, and toggle commands report and mutate the ses
   );
 
   await command.handler("on", ctx);
-  assert.equal(model.contextWindow, 350_000);
-  assert.deepEqual(statuses.at(-1), { key: "context-cap", value: "ctx cap 350k" });
+  assert.equal(model.contextWindow, CAPPED);
+  assert.deepEqual(statuses.at(-1), { key: "context-cap", value: "ctx cap 400k" });
   assert.match(
     notifications.at(-1).message,
     /Context cap enabled \(1 active model window\(s\) capped\/restored\)\./,
   );
 
   await command.handler("toggle", ctx);
-  assert.equal(model.contextWindow, 400_000);
+  assert.equal(model.contextWindow, 600_000);
   assert.deepEqual(statuses.at(-1), { key: "context-cap", value: undefined });
   assert.match(
     notifications.at(-1).message,
@@ -440,7 +448,7 @@ test("context-cap offers completions, supports aliases, and warns on invalid usa
 
   const sessionStart = getHandler(harness, "session_start");
   const command = getCommand(harness, "context-cap");
-  const model = { provider: "anthropic", id: "claude-opus-4-8", contextWindow: 400_000 };
+  const model = { provider: "anthropic", id: "claude-opus-4-8", contextWindow: 600_000 };
   const { ctx, notifications, statuses } = createContextCapContext({
     model,
     registryModels: [model],
@@ -457,7 +465,7 @@ test("context-cap offers completions, supports aliases, and warns on invalid usa
 
   await sessionStart({}, ctx);
   await command.handler("disable", ctx);
-  assert.equal(model.contextWindow, 400_000);
+  assert.equal(model.contextWindow, 600_000);
   assert.deepEqual(statuses.at(-1), { key: "context-cap", value: undefined });
   assert.match(
     notifications.at(-1).message,
@@ -465,8 +473,8 @@ test("context-cap offers completions, supports aliases, and warns on invalid usa
   );
 
   await command.handler("enable", ctx);
-  assert.equal(model.contextWindow, 350_000);
-  assert.deepEqual(statuses.at(-1), { key: "context-cap", value: "ctx cap 350k" });
+  assert.equal(model.contextWindow, CAPPED);
+  assert.deepEqual(statuses.at(-1), { key: "context-cap", value: "ctx cap 400k" });
   assert.match(
     notifications.at(-1).message,
     /Context cap enabled \(1 active model window\(s\) capped\/restored\)\./,
@@ -488,7 +496,7 @@ test("context-cap tolerates registry failures, reports no-model status, and skip
   const modelSelect = getHandler(harness, "model_select");
   const command = getCommand(harness, "context-cap");
 
-  const activeModel = { provider: "openai", id: "gpt-5.5", contextWindow: 400_000 };
+  const activeModel = { provider: "openai", id: "gpt-5.5", contextWindow: 600_000 };
   const registryFailureNotifications = [];
   await sessionStart(
     {},
@@ -508,7 +516,7 @@ test("context-cap tolerates registry failures, reports no-model status, and skip
       },
     },
   );
-  assert.equal(activeModel.contextWindow, 350_000);
+  assert.equal(activeModel.contextWindow, CAPPED);
   assert.deepEqual(registryFailureNotifications, []);
 
   const noModelNotifications = [];
@@ -551,13 +559,17 @@ test("context-cap tolerates registry failures, reports no-model status, and skip
       },
     },
   );
-  assert.equal(selectedModel.contextWindow, 350_000);
+  assert.equal(selectedModel.contextWindow, CAPPED);
   assert.deepEqual(modelSelectStatuses, []);
 });
 
 test("context-cap selection and enable report the live shared window in either release order", async () => {
   const register = await loadExtension("extensions/context-cap/index.ts");
-  for (const live of [175_000, 350_000, 425_000]) {
+  for (const [live, window, usable] of [
+    [175_000, "175k", "159k"],
+    [CAPPED, "416k", "400k"],
+    [450_000, "450k", "434k"],
+  ]) {
     for (const order of [
       [0, 1],
       [1, 0],
@@ -568,21 +580,20 @@ test("context-cap selection and enable report the live shared window in either r
       const a = createContextCapContext({ model });
       const b = createContextCapContext({ model });
       await getHandler(holders[0], "session_start")({}, a.ctx);
-      if (live !== 350_000) model.contextWindow = live;
+      if (live !== CAPPED) model.contextWindow = live;
       await getHandler(holders[1], "model_select")({ model }, b.ctx);
-      const window = live / 1000 + "k";
-      assert.equal(b.statuses.at(-1).value, "ctx cap " + window + "/500k");
+      assert.equal(b.statuses.at(-1).value, "ctx cap " + usable + "/500k");
       const command = getCommand(holders[1], "context-cap");
       await command.handler("status", b.ctx);
       assert.ok(b.notifications.at(-1).message.includes(window + "/500k effective/original"));
       await command.handler("on", b.ctx);
-      assert.equal(b.statuses.at(-1).value, "ctx cap " + window);
+      assert.equal(b.statuses.at(-1).value, "ctx cap " + usable);
       assert.equal(model.contextWindow, live);
       const contexts = [a.ctx, b.ctx];
       await getHandler(holders[order[0]], "session_shutdown")({}, contexts[order[0]]);
       assert.equal(model.contextWindow, live);
       await getHandler(holders[order[1]], "session_shutdown")({}, contexts[order[1]]);
-      assert.equal(model.contextWindow, live === 350_000 ? 500_000 : live);
+      assert.equal(model.contextWindow, live === CAPPED ? 500_000 : live);
     }
   }
 });
@@ -596,7 +607,7 @@ test("a host window change survives both holders releasing the same model", asyn
     cap(h.pi);
     await getHandler(h, "session_start")({}, ctx);
   }
-  assert.equal(model.contextWindow, 350000);
+  assert.equal(model.contextWindow, CAPPED);
   model.contextWindow = 175000;
   for (const h of holders) {
     await getHandler(h, "session_shutdown")({}, ctx);

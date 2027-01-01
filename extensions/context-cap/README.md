@@ -1,6 +1,6 @@
 # context-cap
 
-A pi extension that treats large-context models as having an effective 350k-token context window, so pi's built-in auto-compaction starts earlier, and avoids the dumb zone.
+A pi extension that has pi compact above 400k context tokens on models with a larger context window, and so avoids the dumb zone.
 
 By default, pi auto-compacts when:
 
@@ -11,10 +11,10 @@ contextTokens > model.contextWindow - reserveTokens
 This extension changes the active model's in-memory `contextWindow` to:
 
 ```text
-min(originalContextWindow, 350000)
+min(originalContextWindow, 400000 + reserveTokens)
 ```
 
-With pi's default `reserveTokens` of 16,384, models larger than 350k will proactively compact around 333,616 tokens.
+So a conversation can hold 400,000 tokens whatever your `reserveTokens` is, and the room kept for the answer comes on top. With pi's default `reserveTokens` of 16,384 the effective window is 416,384. Models that pi already compacts at 400,000 tokens or earlier stay as they are.
 
 ## Commands
 
@@ -65,29 +65,29 @@ Then reload pi:
 
 ### Settings guard and alternative
 
-- On Pi hosts exposing `getSettings()`, the extension skips the cap whenever `compaction.modelOverrides` contains the active model's key (`provider/model-id`), whatever fields that entry sets; it does not read `reserveTokens` from the override. Otherwise it uses `compaction.reserveTokens`, then the default `16,384`, and skips the cap when that value is at least `350,000` (which would make the threshold zero or negative). Hosts without `getSettings()` use the older cap behavior without this guard.
-- Pi's provider request path also derives an output-token budget from the effective window (`contextWindow - contextTokens - 4096`, with any provider-specific clamp applied afterward). The cap can therefore reduce response or thinking-token budgets near the limit, in addition to causing earlier compaction; Pi's overflow handling may also treat a request above 350k as overflow and retry after compaction. Use `/context-cap off` when you need the full model window temporarily.
-- As a session-scoped alternative, configure Pi's own `compaction.modelOverrides` instead of this extension. The exact key is `provider/model-id`; to match this extension's default 350k threshold for a model with original window `W`, let `R` be the configured `reserveTokens` value (default `16,384`) and use:
+- On Pi hosts exposing `getSettings()`, the extension skips the cap whenever `compaction.modelOverrides` contains the active model's key (`provider/model-id`), whatever fields that entry sets; it does not read `reserveTokens` from the override. Otherwise it adds `compaction.reserveTokens`, or the default `16,384`, to the 400,000 tokens, and skips the cap when the model's window isn't larger than that. Hosts without `getSettings()` get the default reserve and no guard. A `reserveTokens` you change while the cap is held counts from the next session start, reload or model switch.
+- Pi's provider request path also derives an output-token budget from the effective window (`contextWindow - contextTokens - 4096`, with any provider-specific clamp applied afterward). The cap can therefore reduce response or thinking-token budgets near the limit, in addition to causing earlier compaction; Pi's overflow handling may also treat a request above the effective window as overflow and retry after compaction. Use `/context-cap off` when you need the full model window temporarily.
+- As a session-scoped alternative, configure Pi's own `compaction.modelOverrides` instead of this extension. The exact key is `provider/model-id`; for the same 400,000-token threshold on a model with original window `W`, use:
 
   ```text
-  reserveTokens = W - 350000 + R
+  reserveTokens = W - 400000
   ```
 
-  For example, with the default `R`, a 1,000,000-token model uses `666384`, yielding the same `333616` threshold as `350000 - 16384`:
+  For example, for a 1,000,000-token model:
 
   ```json
   {
     "compaction": {
       "modelOverrides": {
-        "provider/model-id": { "reserveTokens": 666384 }
+        "provider/model-id": { "reserveTokens": 600000 }
       }
     }
   }
   ```
 
   Choose this alternative or the extension; do not combine them. The extension deliberately skips a model with an explicit `modelOverrides` entry, and older extension copies may not detect it.
-- `/context-cap status` reports the process-wide original/effective window and how many other extension holders still hold the cap. No settings or session files are written by this extension.
+- The status line, such as `ctx cap 400k/1000k`, shows how many tokens a conversation can hold, and the model's original window. `/context-cap status` reports the process-wide original/effective window, above how many tokens pi compacts, and how many other extension holders still hold the cap. No settings or session files are written by this extension.
 
 ### Context limit and footer warning
 
-Context Cap limits the active model’s window to 350,000 tokens when the model and its reserves allow it. Minimal Footer’s default warning also uses 350,000 tokens, but measures actual usage strictly above its threshold. Changing the footer warning leaves the cap alone. Adjust the defaults independently when either policy changes.
+Minimal Footer's default `DUMB ZONE` warning is also at 400,000 tokens, and shows strictly above it. That is where this extension has pi compact, so with both installed the warning shows at most briefly, until the compaction is done. It still shows when the cap is off or skips the model, when auto-compaction is off, and when a compaction fails. To be warned earlier, set a lower `context.dumbZone.thresholdTokens` in Minimal Footer's configuration; that leaves the cap alone.

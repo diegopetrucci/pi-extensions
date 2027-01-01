@@ -376,7 +376,7 @@ for (const root of [null, []]) {
   });
 }
 
-test("minimal-footer defaults dumb-zone threshold to 350k and warns only above the threshold", (t) => {
+test("minimal-footer defaults dumb-zone threshold to 400k and warns only above the threshold", (t) => {
   const { projectDir } = setupTempDirs(t);
   const config = loadConfig({
     cwd: projectDir,
@@ -385,7 +385,7 @@ test("minimal-footer defaults dumb-zone threshold to 350k and warns only above t
     },
   });
 
-  assert.equal(config.context.dumbZone.thresholdTokens, 350000);
+  assert.equal(config.context.dumbZone.thresholdTokens, 400000);
 
   const render = (footerConfig, tokens) =>
     renderFooterLines({
@@ -400,8 +400,8 @@ test("minimal-footer defaults dumb-zone threshold to 350k and warns only above t
       theme: plainTheme,
     }).join("\n");
 
-  assert.doesNotMatch(render(config, 350000), /DUMB ZONE/);
-  assert.match(render(config, 350001), /DUMB ZONE/);
+  assert.doesNotMatch(render(config, 400000), /DUMB ZONE/);
+  assert.match(render(config, 400001), /DUMB ZONE/);
 
   const customConfig = {
     ...config,

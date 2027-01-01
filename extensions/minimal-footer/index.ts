@@ -42,7 +42,7 @@ const DEFAULT_CONFIG: MinimalFooterConfig = {
     showPercent: true,
     dumbZone: {
       enabled: true,
-      thresholdTokens: 350_000,
+      thresholdTokens: 400_000,
       label: "DUMB ZONE",
       color: "error",
     },

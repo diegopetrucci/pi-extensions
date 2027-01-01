@@ -1,7 +1,7 @@
 {
   "name": "@diegopetrucci/pi-context-cap",
   "version": "0.1.20",
-  "description": "A pi extension that caps effective model context windows at 350k tokens for earlier auto-compaction.",
+  "description": "A pi extension that has pi compact above 400k context tokens on models with a larger window.",
   "keywords": [
     "pi-package",
     "pi",
