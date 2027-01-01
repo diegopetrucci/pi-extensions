@@ -195,10 +195,15 @@ test("collectPackageNames skips private and dedupes", async (t) => {
 });
 
 test("computeTotal sums packages", async () => {
+  const downloads = { a: 7, b: 11 };
   const fetch = async (url) =>
     url.startsWith("https://registry")
       ? res(200, { time: { created: "2025-01-01" } })
-      : downloadsRes(url, 7);
+      : downloadsRes(url, downloads[new URL(url).pathname.split("/").at(-1)]);
   const r = await computeTotal(["a", "b"], { fetch, today: "2025-01-02" });
-  assert.equal(r.total, 14);
+  assert.deepEqual(r.counts, [
+    { name: "a", downloads: 7 },
+    { name: "b", downloads: 11 },
+  ]);
+  assert.equal(r.total, 18);
 });

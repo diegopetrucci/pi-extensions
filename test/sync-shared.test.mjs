@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/p
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { generatedCopy, main, SYNC_PAIRS, syncShared } from "../scripts/sync-shared.mjs";
+import { main, SYNC_PAIRS, syncShared } from "../scripts/sync-shared.mjs";
 
 async function createFixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), "pi-sync-shared-"));
@@ -48,9 +48,17 @@ test("syncShared generates all allowlisted copies, is idempotent, and passes che
   assert.deepEqual(first.issues, []);
 
   for (const pair of SYNC_PAIRS) {
-    const canonical = await readFile(path.join(root, pair.source), "utf8");
     const generated = await readFile(path.join(root, pair.destination), "utf8");
-    assert.equal(generated, generatedCopy(pair.source, canonical));
+    assert.equal(
+      generated,
+      [
+        `// Generated copy of ${pair.source}.`,
+        "// Edit the canonical source, then run `npm run sync:shared`.",
+        "// Do not edit this package-local copy directly.",
+        `fixture source for ${pair.source}\n`,
+      ].join("\n"),
+      pair.destination,
+    );
   }
 
   const knownMtime = new Date("2000-01-01T00:00:00.000Z");

@@ -58,8 +58,7 @@ for (const pkg of enabled) {
         `${pkg.dir} versions must be strictly descending (${entries[i - 1].version} then ${entries[i].version})`,
       );
     }
-    if (entries.length > 0) {
-      assert.equal(entries[0].version, pkg.manifest.version, `${pkg.dir} newest entry`);
-    }
+    assert.ok(entries.length > 0, `${pkg.dir} should have a version entry`);
+    assert.equal(entries[0].version, pkg.manifest.version, `${pkg.dir} newest entry`);
   });
 }

@@ -80,13 +80,14 @@ function getRootReadmeExtensionSections() {
       continue;
     }
 
-    const entryMatch = line.match(/^- +\[`([^`]+)`\]\(\.\/extensions\/[^)]+\):/);
+    const entryMatch = line.match(/^- +\[`([^`]+)`\]\(\.\/extensions\/([^)]+)\):/);
     if (!entryMatch) continue;
 
     assert.ok(
       currentSection,
       `README extension entry should appear under a section heading: ${entryMatch[1]}`,
     );
+    assert.equal(entryMatch[2], entryMatch[1], "README extension link should match its label");
     currentSection.entries.push(entryMatch[1]);
   }
 
@@ -214,6 +215,14 @@ test("CI validates the patched Node 24 and 26 minimums", () => {
   assert.match(workflow, /name: Validate \(Node \$\{\{ matrix\.node-version \}\}\)/);
   // The versions are full ones, so comparing one with `24` is never true and skips its step without a word.
   assert.doesNotMatch(workflow, /matrix\.node-version\s*[!=]=/);
+
+  const steps = workflow.split(/^      - /m).slice(1);
+  const setup = steps.find((step) => /^        uses: actions\/setup-node@/m.test(step));
+  assert.match(setup, /^          node-version: \$\{\{ matrix\.node-version \}\}$/m);
+  const full = steps.find((step) => /^        run: npm run ci$/m.test(step));
+  assert.match(full, /^        if: startsWith\(matrix\.node-version, '24\.'\)$/m);
+  const runtime = steps.find((step) => /^        run: npm run doctor && npm test$/m.test(step));
+  assert.match(runtime, /^        if: \$\{\{ !startsWith\(matrix\.node-version, '24\.'\) \}\}$/m);
 });
 
 test("all executable TypeScript workspace packages declare explicit ESM metadata while skill-only packages stay exempt", () => {
@@ -351,15 +360,18 @@ test("root collection manifest includes every non-standalone workspace runtime d
   }
 });
 
+function installTargets(readme) {
+  return Array.from(readme.matchAll(/pi install npm:([^\s`]+)/g), (match) => match[1]);
+}
+
 test("workspace package READMEs include matching standalone install instructions and reload guidance", () => {
   for (const packageDef of getWorkspacePackageDefs()) {
     const manifest = readJson(packageDef.manifestPath);
     const packageDir = path.basename(packageDef.packageRoot);
     const readme = readText(path.join(path.dirname(packageDef.manifestPath), "README.md"));
 
-    assert.match(
-      readme,
-      new RegExp(`pi install npm:${manifest.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+    assert.ok(
+      installTargets(readme).includes(manifest.name),
       `${packageDir} README should document its standalone npm package install command`,
     );
     assert.match(
@@ -374,12 +386,13 @@ test("root README keeps grouped extension lists alphabetical and install docs al
   const rootReadme = readText("README.md");
   const readmeSections = getRootReadmeExtensionSections();
   const listedExtensions = readmeSections.flatMap((section) => section.entries);
-  const workspaceDirs = getWorkspacePackageDefs()
+  const workspaces = getWorkspacePackageDefs();
+  const workspaceDirs = workspaces
     .map((packageDef) => path.basename(packageDef.packageRoot))
     .sort();
-  const documentedInstallTargets = [
-    ...rootReadme.matchAll(/pi install npm:(@diegopetrucci\/pi[-a-z]+)/g),
-  ].map((match) => match[1]);
+  const workspaceNames = new Set(workspaces.map((pkg) => readJson(pkg.manifestPath).name));
+  const rootName = readJson("package.json").name;
+  const documentedInstallTargets = installTargets(rootReadme);
 
   assert.ok(listedExtensions.length > 0, "expected README to list workspace extensions");
 
@@ -397,12 +410,15 @@ test("root README keeps grouped extension lists alphabetical and install docs al
     "expected README extension entries to be unique",
   );
   assert.deepEqual([...listedExtensions].sort(), workspaceDirs);
-  assert.ok(documentedInstallTargets.includes("@diegopetrucci/pi-extensions"));
+  assert.ok(documentedInstallTargets.includes(rootName));
+  for (const target of documentedInstallTargets) {
+    assert.ok(
+      target === rootName || workspaceNames.has(target),
+      "unknown npm install target " + target,
+    );
+  }
   assert.ok(
-    documentedInstallTargets.some(
-      (target) =>
-        target !== "@diegopetrucci/pi-extensions" && target.startsWith("@diegopetrucci/pi-"),
-    ),
+    documentedInstallTargets.some((target) => workspaceNames.has(target)),
     "expected README to show at least one standalone package install command",
   );
   assert.match(rootReadme, /Then reload pi:\s*```text\s*\/reload/is);
@@ -413,22 +429,54 @@ test("root README keeps grouped extension lists alphabetical and install docs al
   );
 });
 
-test("workspace READMEs that credit copied upstream sources include concrete attribution links", () => {
+test("workspace README attribution links identify the credited sources", () => {
+  const sources = new Map([
+    ["contrarian", "diegopetrucci/the-last-harness/blob/main/agents/subagents/contrarian.md"],
+    ["review", "mitsuhiko/agent-stuff/blob/main/extensions/review.ts"],
+    ["token-report", "diegopetrucci/the-last-harness"],
+  ]);
+  for (const name of [
+    "confirm-destructive",
+    "dirty-repo-guard",
+    "inline-bash",
+    "notify",
+    "permission-gate",
+    "todo",
+  ]) {
+    sources.set(
+      name,
+      "earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/" + name + ".ts",
+    );
+  }
   const upstreamCreditPattern =
     /\b(?:adapted from|copied from|ported from|started from the original)\b/i;
-  const githubUrlPattern = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/i;
 
   for (const packageDef of getWorkspacePackageDefs()) {
     const packageDir = path.basename(packageDef.packageRoot);
     const readme = readText(path.join(path.dirname(packageDef.manifestPath), "README.md"));
+    const credit = readme
+      .split(/\r?\n\r?\n/)
+      .find((paragraph) => upstreamCreditPattern.test(paragraph));
 
-    if (!upstreamCreditPattern.test(readme)) continue;
-
-    assert.match(
-      readme,
-      githubUrlPattern,
-      `${packageDir} README should link to the upstream source it credits`,
-    );
+    if (packageDir === "annotate-git-diff") {
+      // The adapted package is named in prose. The link credits its inspiration.
+      assert.match(
+        credit,
+        /adapts .*@ryan_nookpi\/pi-extension-diff-review.*Jonghakseo\/pi-extension/,
+      );
+      assert.match(
+        credit,
+        /inspiration credit to \[badlogic\/pi-diff-review\]\(https:\/\/github\.com\/badlogic\/pi-diff-review\)/,
+      );
+    } else {
+      const source = sources.get(packageDir);
+      if (!credit && !source) continue;
+      assert.ok(source, "register the source credited by " + packageDir);
+      assert.ok(
+        credit?.includes("](https://github.com/" + source + ")"),
+        packageDir + " should link its credit to " + source,
+      );
+    }
 
     if (readme.includes("[LICENSE](./LICENSE)")) {
       assert.ok(

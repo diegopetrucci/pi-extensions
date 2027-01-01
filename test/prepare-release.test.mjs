@@ -467,10 +467,8 @@ test("write mode synchronizes selected versions and lock entries, writes optiona
   await mkdir(path.dirname(humanDoc), { recursive: true });
   const evidence =
     '<!-- prepare-release:packages [["plain-addon","1.1.0"],["@example/a","1.1.0"],["@example/umbrella","1.1.0"]] -->';
-  await writeFile(
-    humanDoc,
-    `Human summary.\n\n## Highlights\n\nKeep this prose.\n\n## Packages\n\nHand edited.\n\n## Install\n\nUse tlh.\n\n${evidence}\n`,
-  );
+  const original = `Human summary.\n\n## Highlights\n\nKeep this prose.\n\n## Packages\n\nHand edited.\n\n## Install\n\nUse tlh.\n\n${evidence}\n`;
+  await writeFile(humanDoc, original);
   const calls = [];
   const run = mockRunner(root, { local: changedHashes, calls });
   const first = await prepareRelease({
@@ -479,17 +477,14 @@ test("write mode synchronizes selected versions and lock entries, writes optiona
     write: true,
     run,
   });
-  const prose = await readFile(humanDoc, "utf8");
+  assert.equal(await readFile(humanDoc, "utf8"), original);
   const second = await prepareRelease({
     cwd: root,
     inputPath: "release.json",
     write: true,
     run,
   });
-  assert.equal(await readFile(humanDoc, "utf8"), prose);
-  assert.equal(prose.startsWith("Human summary."), true);
-  assert.match(prose, /## Highlights[\s\S]*## Packages[\s\S]*## Install/);
-  assert.doesNotMatch(prose, /^# GitHub release body/m);
+  assert.equal(await readFile(humanDoc, "utf8"), original);
   assert.equal(
     first.documents.find(({ path: p }) => p.includes("github-release")).action,
     "preserved",
