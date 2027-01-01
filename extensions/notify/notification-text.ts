@@ -166,8 +166,8 @@ function inlineLinks(text: string, mode: "unwrap" | "label"): string {
 }
 
 function plainInline(markdown: string): string {
-  // Controls are gone by now. Tags must survive link parsing but count as spaces for emphasis.
-  const tagSpace = "\x01";
+  // Controls are gone by now. Only breaks and block tags count as spaces when parsing emphasis.
+  const blockSpace = "\x01";
   const literals: string[] = [];
   const keep = (text: string) => `\0${literals.push(text) - 1}\0`;
 
@@ -178,13 +178,13 @@ function plainInline(markdown: string): string {
     )
     .replace(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/g, (_, address: string) => keep(address))
     .replace(
-      /<\/?(?:a|b|br|code|details|div|em|hr|i|img|kbd|li|ol|p|pre|span|strong|sub|summary|sup|u|ul)(?:\s[^<>]*)?\/?>/gi,
-      tagSpace,
+      /<\/?(?:(br|details|div|hr|li|ol|p|pre|summary|ul)|a|b|code|em|i|img|kbd|span|strong|sub|sup|u)(?:\s[^<>]*)?\/?>/gi,
+      (_, block) => (block ? blockSpace : keep(" ")),
     )
     .replace(/\[\^[^[\]]*\]/g, "");
 
   return inlineLinks(protectedText, "label")
-    .replaceAll(tagSpace, " ")
+    .replaceAll(blockSpace, " ")
     .replace(/!?\[([^[\]]*)\]\[[^[\]]*\]/g, "$1")
     .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
