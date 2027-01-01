@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { extensionRuntimeLoader } from "./support/transpile-extension.mjs";
 import { setAgentDirEnv, setEnv } from "./support/environment.mjs";
 
@@ -921,6 +922,7 @@ test("minimal-footer uses a five-minute identity check without caching usage res
 test("minimal-footer clamps huge cache TTL identity scheduling to Node maximum without overflow", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
   const hugeTtlMs = 2_147_483_648;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   writeJson(path.join(agentDir, "extensions", "minimal-footer.json"), {
     gitStatus: { enabled: false },
     codexUsage: { cacheTtlMs: hugeTtlMs },
@@ -946,9 +948,18 @@ test("minimal-footer clamps huge cache TTL identity scheduling to Node maximum w
       assert.equal(intervals[0].ms, 2_147_483_647);
       assert.equal(requests.length, 1);
 
+      t.mock.timers.tick(2_147_483_647);
       intervals[0].callback();
       await flushAsync();
       assert.equal(requests.length, 1, "the clamped timer still performs identity-only checks");
+      await harness.handlers.get("turn_start")({}, harness.context);
+      await flushAsync();
+      assert.equal(requests.length, 1, "the cache remains fresh at the timer limit");
+
+      t.mock.timers.tick(1);
+      await harness.handlers.get("turn_end")({}, harness.context);
+      await flushAsync();
+      assert.equal(requests.length, 2, "usage refreshes at the configured TTL");
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -1173,8 +1184,11 @@ test("minimal-footer shows Codex usage unavailable without OAuth and does not fe
 
 test("minimal-footer clears stale usage after HTTP 429 and thrown fetch errors", async (t) => {
   const { agentDir, projectDir } = setupTempDirs(t);
+  const cacheTtlMs = 60_000;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   writeJson(path.join(agentDir, "extensions", "minimal-footer.json"), {
     gitStatus: { enabled: false },
+    codexUsage: { cacheTtlMs },
   });
   writeFakeCodexCredential(agentDir, "fixture-account");
 
@@ -1185,7 +1199,9 @@ test("minimal-footer clears stale usage after HTTP 429 and thrown fetch errors",
   const outcomes = [
     usageResponse(17),
     { ok: false, status: 429 },
+    usageResponse(24),
     new Error("fixture network failure"),
+    usageResponse(35),
   ];
   const originalFetch = globalThis.fetch;
   const fetchCalls = [];
@@ -1202,20 +1218,23 @@ test("minimal-footer clears stale usage after HTTP 429 and thrown fetch errors",
     await flushAsync();
     assert.match(harness.footerState.footer.render(80).join("\n"), /5h 17%/);
 
-    await harness.handlers.get("model_select")({}, harness.context);
-    await flushAsync();
-    await flushAsync();
-    const rateLimited = harness.footerState.footer.render(80).join("\n");
+    async function refreshAfterExpiry() {
+      t.mock.timers.tick(cacheTtlMs);
+      await harness.handlers.get("turn_start")({}, harness.context);
+      await flushAsync();
+      return harness.footerState.footer.render(80).join("\n");
+    }
+
+    const rateLimited = await refreshAfterExpiry();
     assert.match(rateLimited, /usage unavailable/);
     assert.doesNotMatch(rateLimited, /5h 17%/);
+    assert.match(await refreshAfterExpiry(), /5h 24%/);
 
-    await harness.handlers.get("model_select")({}, harness.context);
-    await flushAsync();
-    await flushAsync();
-    const failed = harness.footerState.footer.render(80).join("\n");
+    const failed = await refreshAfterExpiry();
     assert.match(failed, /usage unavailable/);
-    assert.doesNotMatch(failed, /5h 17%/);
-    assert.equal(fetchCalls.length, 3);
+    assert.doesNotMatch(failed, /5h 24%/);
+    assert.match(await refreshAfterExpiry(), /5h 35%/);
+    assert.equal(fetchCalls.length, 5);
   } finally {
     globalThis.fetch = originalFetch;
     harness.footerState.footer?.dispose();
@@ -1263,34 +1282,32 @@ test("minimal-footer renderFooterLines renders branch, repo, context, thinking, 
     },
   };
 
-  assert.deepEqual(
-    renderFooterLines({
-      width: 40,
-      cwd: "/tmp/workspace/sample-repo",
-      config,
-      branch: "feature/footer-tests",
-      gitStatus: "!1 +2 ↑3 • PR #44",
-      contextUsage: {
-        percent: 87.4,
-        tokens: 250000,
-      },
-      modelId: "gpt-5.5",
-      modelProvider: "openai-codex",
-      thinkingLevel: "high",
-      theme: plainTheme,
-      usageSnapshot: {
-        primary: { usedPercent: 12.4, windowSeconds: 18_000 },
-        secondary: { usedPercent: 67.6, windowSeconds: 604_800 },
-        fetchedAt: 123,
-      },
-    }),
-    [
-      "feature/footer-tests · !1 +2 ↑3 • PR #44",
-      "sample-repo",
-      "87.4% · DUMB ZONE · 5h 12% · 7d 68% · xp",
-      "gpt-5.5 high",
-    ],
-  );
+  const normalLines = renderFooterLines({
+    width: 40,
+    cwd: "/tmp/workspace/sample-repo",
+    config,
+    branch: "feature/footer-tests",
+    gitStatus: "!1 +2 ↑3 • PR #44",
+    contextUsage: {
+      percent: 87.4,
+      tokens: 250000,
+    },
+    modelId: "gpt-5.5",
+    modelProvider: "openai-codex",
+    thinkingLevel: "high",
+    theme: plainTheme,
+    usageSnapshot: {
+      primary: { usedPercent: 12.4, windowSeconds: 18_000 },
+      secondary: { usedPercent: 67.6, windowSeconds: 604_800 },
+      fetchedAt: 123,
+    },
+  });
+  assert.deepEqual(normalLines, [
+    "feature/footer-tests · !1 +2 ↑3 • PR #44",
+    "sample-repo",
+    "87.4% · DUMB ZONE · 5h 12% · 7d 68% · xp",
+    "gpt-5.5 high",
+  ]);
 
   const themedCalls = [];
   const themedLines = renderFooterLines({
@@ -1304,7 +1321,7 @@ test("minimal-footer renderFooterLines renders branch, repo, context, thinking, 
     thinkingLevel: "off",
     theme: {
       fg(color, text) {
-        themedCalls.push(color);
+        themedCalls.push({ color, text });
         return `${String.fromCharCode(27)}[32m${text}${String.fromCharCode(27)}[39m`;
       },
     },
@@ -1316,7 +1333,13 @@ test("minimal-footer renderFooterLines renders branch, repo, context, thinking, 
     usageStatus: "unsupported",
   });
   assert.match(themedLines.join("\n"), /usage unsupported/);
-  assert.ok(themedCalls.includes("dim"));
+  assert.deepEqual(
+    themedCalls.find(({ text }) => text === "usage unsupported"),
+    {
+      color: "dim",
+      text: "usage unsupported",
+    },
+  );
 
   const narrowLines = renderFooterLines({
     width: 1,
@@ -1330,4 +1353,13 @@ test("minimal-footer renderFooterLines renders branch, repo, context, thinking, 
     usageStatus: "unsupported",
   });
   assert.equal(narrowLines.length, 4);
+  for (const [width, lines] of [
+    [1, narrowLines],
+    [40, normalLines],
+    [80, themedLines],
+  ]) {
+    for (const line of lines) {
+      assert.ok(visibleWidth(line) <= width, `footer exceeds ${width} cells: ${line}`);
+    }
+  }
 });

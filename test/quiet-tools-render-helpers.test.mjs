@@ -423,6 +423,15 @@ test("expanded delegation clears only quiet last components", () => {
     undefined,
     "quiet result state is not passed to native",
   );
+
+  const nativeResult = { type: "previous-native-result" };
+  renderers.renderResult(
+    { content: [], details: {} },
+    { expanded: true, isPartial: false },
+    theme,
+    context({ expanded: true, lastComponent: nativeResult }),
+  );
+  assert.equal(receivedContext.lastComponent, nativeResult, "native result state remains intact");
 });
 
 test("unregistered mcp__ expanded slots throw the Pi fallback sentinel", () => {
@@ -460,8 +469,14 @@ test("MCP argument formatting remains bounded for circular, BigInt, and huge val
   const bigintLines = renderCollapsedLine({ n: 42n });
   assert.match(bigintLines[0], /\[…\]/, "BigInt args use a placeholder");
 
-  const hugeLines = renderCollapsedLine({ data: "x".repeat(1_000_000) });
-  assert.ok(hugeLines[0].length < 1000, "huge args are bounded before rendering");
+  const hugeArgs = { data: "x".repeat(1_000_000) };
+  const formatted = formatMcpCallLine("mcp__s__t", hugeArgs, theme);
+  const output = formatted.match(/<toolOutput>(.*)<\/toolOutput>/);
+  assert.ok(output);
+  assert.equal(output[1].length, 2_000, "the JSON argument is capped before rendering");
+  assert.equal(output[1], JSON.stringify(hugeArgs).slice(0, 2_000));
+  const hugeLines = renderCollapsedLine(hugeArgs);
+  assert.ok(visibleWidth(hugeLines[0]) <= 200, "the rendered call fits its terminal width");
 });
 
 test("timing state follows native bash ownership and supports live partial-to-done/error", (t) => {
@@ -503,12 +518,10 @@ test("timing state follows native bash ownership and supports live partial-to-do
 test("timing state is untouched for non-bash quiet tools", (t) => {
   const resolver = createQuietResolver();
   const renderers = resolver("read", () => undefined);
-  const state = {
-    startedAt: 10,
-    endedAt: 20,
-    interval: setInterval(() => {}, 100000),
-  };
-  t.after(() => clearInterval(state.interval));
+  const interval = setInterval(() => {}, 100000);
+  t.after(() => clearInterval(interval));
+  const clear = t.mock.method(globalThis, "clearInterval");
+  const state = { startedAt: 10, endedAt: 20, interval };
 
   renderers.renderCall({ path: "README.md" }, theme, context({ state, executionStarted: true }));
   renderers.renderResult(
@@ -517,7 +530,9 @@ test("timing state is untouched for non-bash quiet tools", (t) => {
     theme,
     context({ state, isPartial: false }),
   );
-  assert.deepEqual(state, { startedAt: 10, endedAt: 20, interval: state.interval });
+  assert.equal(state.interval, interval);
+  assert.equal(clear.mock.callCount(), 0);
+  assert.deepEqual(state, { startedAt: 10, endedAt: 20, interval });
 });
 
 test("delegated bash timers are cleared when a running row finishes collapsed", (t) => {
