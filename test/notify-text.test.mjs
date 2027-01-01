@@ -404,6 +404,22 @@ for (const [name, markdown, expected] of [
   ["quote and rules", "> quoted\n\n---\n* * *\nTitle\n===\ntext", "quoted Title text"],
   ["table", "| a | b |\n|---|:-:|\n| `c` | |", "a, b c"],
   [
+    "escaped pipes in table headings, cells and inline code",
+    [
+      String.raw`| A\|B | Kind |`,
+      "| --- | --- |",
+      "| `x\\|y` | code |",
+      String.raw`| a\|\|b | \| |`,
+    ].join("\n"),
+    "A|B, Kind x|y, code a||b, |",
+  ],
+  [
+    "escaped pipes and separators after escaped backslashes in a table",
+    String.raw`| path\\| x\\\|y |`,
+    String.raw`path\, x\|y`,
+  ],
+  ["backslashes in code outside a table", "Use `x\\|y`.", String.raw`Use x\|y.`],
+  [
     "HTML",
     "<details><summary>More</summary>x<br/>y <!-- z --></details> Array<string>",
     "More x y Array<string>",

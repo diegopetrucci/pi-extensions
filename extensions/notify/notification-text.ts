@@ -201,8 +201,13 @@ function plainLine(line: string): string {
   if (/^\[[^\]]+\]:\s/.test(line)) return "";
   if (line.startsWith("|")) {
     if (/^[\s|:-]+$/.test(line)) return "";
-    const cells = line.split("|").map((cell) => cell.trim());
-    return plainInline(cells.filter(Boolean).join(", "));
+    // Protect escaped pipes through inline parsing, including in code spans. Controls are already gone.
+    const pipe = "\x02";
+    const cells = line
+      .replace(/\\[\\|]/g, (pair) => (pair === "\\|" ? pipe : pair))
+      .split("|")
+      .map((cell) => cell.trim());
+    return plainInline(cells.filter(Boolean).join(", ")).replaceAll(pipe, "|");
   }
 
   const heading = /^#{1,6}\s+(.*?)(?:\s+#+)?$/.exec(line)?.[1] ?? /^\*\*[^*]+\*\*$/.exec(line)?.[0];
