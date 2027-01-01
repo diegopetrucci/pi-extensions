@@ -139,6 +139,8 @@ for (const [kind, answer, expected] of [
   ["code alone", "    **literal**\n    two()", "**literal** two()"],
   ["adjacent blocks", "~~~js\none()\n~~~\n    two()\n\nNext.", "Next."],
   ["a paragraph continuation", "One\n    two", "One two"],
+  ["a tag after literal asterisks", "Math: 2**<br>3**4.", "Math: 2** 3**4."],
+  ["a tag before literal tildes", "Keep ~~x<br/>~~ here.", "Keep ~~x ~~ here."],
   ["tilde fences with backticks", "Ready.\n~~~lang`x`\none()\n~~~\nNext.", "Ready. Next."],
 ]) {
   test(`notify handles ${kind} in the answer`, async (t) => {
