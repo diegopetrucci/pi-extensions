@@ -14,6 +14,8 @@ type ModelHold = {
   original: number;
   cap: number;
   holders: Set<HolderToken>;
+  // Each holder's reserve. Absent in a hold that an older copy of the extension made.
+  reserves?: Map<HolderToken, number>;
 };
 
 type GlobalSymbolTable = typeof globalThis & { [key: symbol]: unknown };
@@ -98,6 +100,23 @@ function originalContextWindow(model: AnyModel): ModelWindow {
   );
 }
 
+/**
+ * Fits a hold to its holders' reserves. Sessions with different reserves share one window, so the
+ * largest reserve decides: nobody gets less than the usable tokens, or a threshold below zero, and
+ * a session with a smaller reserve compacts later. Returns whether the window changed.
+ */
+function fitHold(model: AnyModel, hold: ModelHold): boolean {
+  // An older copy's holder has no reserve here: once only such are left, the window stays.
+  if (!hold.reserves?.size) return false;
+  // Somebody else has set the window since.
+  if (model.contextWindow !== hold.cap) return false;
+  const cap = Math.min(hold.original, USABLE_CONTEXT_TOKENS + Math.max(...hold.reserves.values()));
+  if (cap === hold.cap) return false;
+  hold.cap = cap;
+  model.contextWindow = cap;
+  return true;
+}
+
 function releaseContextCap(
   model: AnyModel | undefined,
   holderToken: HolderToken,
@@ -108,14 +127,18 @@ function releaseContextCap(
   const hold = processModelHolds.get(model);
   if (!hold) return false;
   hold.holders.delete(holderToken);
-  if (hold.holders.size > 0) return false;
+  hold.reserves?.delete(holderToken);
+  if (hold.holders.size > 0) {
+    fitHold(model, hold);
+    return false;
+  }
 
   processModelHolds.delete(model);
   // Do not overwrite a value changed by the host or another extension while
   // this holder was active. Equality is the only safe signal available here.
   if (model.contextWindow !== hold.cap) return false;
   model.contextWindow = hold.original;
-  return true;
+  return hold.cap !== hold.original;
 }
 
 function applyContextCap(
@@ -151,24 +174,14 @@ function applyContextCap(
   }
 
   const { reserveTokens } = guard;
-  const effective = hold?.cap ?? USABLE_CONTEXT_TOKENS + reserveTokens;
-  // Without a cap Pi already compacts this model at the limit or earlier.
-  if (!hold && original <= effective) {
-    return { changed: false, key, original, effective: original, reserveTokens };
-  }
-
-  const activeHold = hold ?? { original, cap: effective, holders: new Set<HolderToken>() };
+  // Held also when this reserve needs no cap: another session may cap the same model later.
+  const activeHold = hold ?? { original, cap: original, holders: new Set<HolderToken>() };
   if (!hold) processModelHolds.set(model, activeHold);
-  const alreadyHeld = heldModels.has(model);
-  if (!alreadyHeld) {
-    activeHold.holders.add(holderToken);
-    heldModels.add(model);
-  }
-
-  // Only the first holder writes the cap. If the host changed a shared model
-  // after that, later holders join the reference count without clobbering it.
-  const changed = !hold && model.contextWindow !== activeHold.cap;
-  if (changed) model.contextWindow = activeHold.cap;
+  activeHold.holders.add(holderToken);
+  heldModels.add(model);
+  activeHold.reserves ??= new Map();
+  activeHold.reserves.set(holderToken, reserveTokens);
+  const changed = fitHold(model, activeHold);
 
   return {
     changed,
@@ -203,6 +216,10 @@ function formatTokens(tokens: number): string {
 
 function formatWindow(window: ModelWindow): string {
   return isKnownContextWindow(window) ? formatTokens(window) : "unknown";
+}
+
+function isCapped({ original, effective }: ApplyResult): boolean {
+  return original !== undefined && effective !== undefined && effective < original;
 }
 
 /** How much a conversation holds before Pi compacts it, at the window in effect. */
@@ -265,7 +282,7 @@ export default function contextCapExtension(pi: ExtensionAPI) {
       "context-cap",
       unavailable
         ? "ctx cap unavailable"
-        : result.holders && result.original !== undefined
+        : isCapped(result) && result.original !== undefined
           ? `ctx cap ${formatUsable(result)}/${formatTokens(result.original)}`
           : undefined,
     );
@@ -291,7 +308,7 @@ export default function contextCapExtension(pi: ExtensionAPI) {
       "context-cap",
       unavailable
         ? "ctx cap unavailable"
-        : result?.holders
+        : result && isCapped(result)
           ? `ctx cap ${formatUsable(result)}`
           : `ctx cap ceiling ${formatTokens(USABLE_CONTEXT_TOKENS)}`,
     );

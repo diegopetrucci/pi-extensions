@@ -378,6 +378,102 @@ test("context-cap leaves 400,000 tokens to the conversation whatever the reserve
   }
 });
 
+test("context-cap shares one window between sessions with different reserves", async () => {
+  const register = await loadExtension("extensions/context-cap/index.ts");
+  for (const [native, both] of [
+    [1_000_000, 850_000],
+    // The larger reserve needs no cap here, and the smaller one's would leave it nothing.
+    [500_000, 500_000],
+  ]) {
+    for (const start of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      for (const release of [
+        [0, 1],
+        [1, 0],
+      ]) {
+        const label = `${native}, start ${start}, release ${release}`;
+        const model = { provider: "anthropic", id: "mixed", contextWindow: native };
+        const reserves = [16_384, 450_000];
+        const sessions = reserves.map((reserveTokens) => {
+          const harness = createContextCapHarness({ compaction: { reserveTokens } });
+          register(harness.pi);
+          return { harness, ...createContextCapContext({ model }) };
+        });
+        for (const at of start)
+          await getHandler(sessions[at].harness, "session_start")({}, sessions[at].ctx);
+        assert.equal(model.contextWindow, both, label);
+        for (const reserve of reserves) assert.ok(model.contextWindow - reserve > 0, label);
+
+        await getCommand(sessions[0].harness, "context-cap").handler("status", sessions[0].ctx);
+        const threshold = `${Math.round((both - 16_384) / 1000)}k`;
+        assert.match(
+          sessions[0].notifications.at(-1).message,
+          new RegExp(`compacts it above ${threshold} tokens`),
+        );
+
+        const [first, last] = release;
+        await getHandler(sessions[first].harness, "session_shutdown")({}, sessions[first].ctx);
+        const alone = Math.min(native, 400_000 + reserves[last]);
+        assert.equal(model.contextWindow, alone, `${label}: the other's own window`);
+        await getHandler(sessions[last].harness, "session_shutdown")({}, sessions[last].ctx);
+        assert.equal(model.contextWindow, native, label);
+      }
+    }
+  }
+});
+
+test("context-cap takes a reserve changed since into account", async () => {
+  const register = await loadExtension("extensions/context-cap/index.ts");
+  const settings = { compaction: { reserveTokens: 16_384 } };
+  const harness = createContextCapHarness(settings);
+  register(harness.pi);
+  const model = { provider: "anthropic", id: "changed-reserve", contextWindow: 1_000_000 };
+  const { ctx } = createContextCapContext({ model });
+  await getHandler(harness, "session_start")({}, ctx);
+  settings.compaction.reserveTokens = 100_000;
+  await getCommand(harness, "context-cap").handler("on", ctx);
+  assert.equal(model.contextWindow, 500_000);
+  await getHandler(harness, "session_shutdown")({}, ctx);
+  assert.equal(model.contextWindow, 1_000_000);
+});
+
+test("context-cap joins the hold of an older copy, whose cap was 350,000", async () => {
+  const register = await loadExtension("extensions/context-cap/index.ts");
+  const holds = globalThis[Symbol.for("pi-extensions.context-cap.model-holds.v1")];
+  for (const [reserveTokens, window] of [
+    [16_384, 416_384],
+    [450_000, 850_000],
+  ]) {
+    for (const oldLeavesFirst of [true, false]) {
+      const model = { provider: "anthropic", id: "older-copy", contextWindow: 350_000 };
+      // What version 0.1.20 keeps, and how it lets go.
+      const token = {};
+      holds.set(model, { original: 1_000_000, cap: 350_000, holders: new Set([token]) });
+      const oldCopyLeaves = () => {
+        const hold = holds.get(model);
+        hold.holders.delete(token);
+        if (hold.holders.size > 0) return;
+        holds.delete(model);
+        if (model.contextWindow === hold.cap) model.contextWindow = hold.original;
+      };
+      const harness = createContextCapHarness({ compaction: { reserveTokens } });
+      register(harness.pi);
+      const { ctx } = createContextCapContext({ model });
+      await getHandler(harness, "session_start")({}, ctx);
+      assert.equal(model.contextWindow, window);
+
+      const leaves = [oldCopyLeaves, () => getHandler(harness, "session_shutdown")({}, ctx)];
+      if (!oldLeavesFirst) leaves.reverse();
+      await leaves[0]();
+      assert.equal(model.contextWindow, window);
+      await leaves[1]();
+      assert.equal(model.contextWindow, 1_000_000);
+    }
+  }
+});
+
 test("context-cap leaves a model with an explicit compaction override alone", async () => {
   const overriddenModel = { provider: "anthropic", id: "override-guard", contextWindow: 500_000 };
   const overrideHarness = createContextCapHarness({
