@@ -300,7 +300,7 @@ test("malformed installed read truncation metadata does not claim coverage", asy
     for (const truncation of [
       { truncated: true, outputLines: 0 },
       { truncated: true, outputLines: -1 },
-      { truncated: true, outputLines: "2000" },
+      { truncated: true, outputLines: "3000" },
     ]) {
       const later = { ...validLater, details: { truncation } };
       const result = runDynamicContextPruningPipeline({
@@ -596,6 +596,7 @@ test("pipeline applies a superseded-read proposal: older read replaced with plac
   ];
   const config = {
     ...defaultConfig(),
+    strategies: { ...defaultConfig().strategies, dedupe: { enabled: false } },
     protections: { ...defaultConfig().protections, recentTurns: 0 },
     gate: { ...defaultConfig().gate, mode: "off" },
   };
@@ -605,6 +606,9 @@ test("pipeline applies a superseded-read proposal: older read replaced with plac
     persistedDecisions: [],
     knownIdempotencyKeys: new Set(),
   });
+  assert.equal(result.newlyAppliedDecisions.length, 1);
+  assert.equal(result.newlyAppliedDecisions[0].strategyId, "superseded-file-ops");
+  assert.equal(result.newlyAppliedDecisions[0].correlation.toolCallId, "r1");
   const r1Result = result.messages.find((m) => m.role === "toolResult" && m.toolCallId === "r1");
   const r2Result = result.messages.find((m) => m.role === "toolResult" && m.toolCallId === "r2");
   assert.ok(r1Result.content[0].text.includes("pruned by dynamic-context-pruning"));
@@ -622,6 +626,7 @@ test("pipeline never prunes a superseded read whose path matches a protected glo
   ];
   const config = {
     ...defaultConfig(),
+    strategies: { ...defaultConfig().strategies, dedupe: { enabled: false } },
     protections: { ...defaultConfig().protections, recentTurns: 0 },
     gate: { ...defaultConfig().gate, mode: "off" },
   };
@@ -642,6 +647,7 @@ test("pipeline never prunes a superseded read still inside the recency window", 
   ];
   const config = {
     ...defaultConfig(),
+    strategies: { ...defaultConfig().strategies, dedupe: { enabled: false } },
     protections: { ...defaultConfig().protections, recentTurns: 10 },
     gate: { ...defaultConfig().gate, mode: "off" },
   };

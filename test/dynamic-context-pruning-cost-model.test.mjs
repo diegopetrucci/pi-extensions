@@ -100,36 +100,28 @@ test("computeCacheCostModel: no tail and no removal is a trivial (already break-
   assert.equal(result.breakEvenCalls, 0);
 });
 
-test("computeCacheCostModel clamps an out-of-range cachedPriceRatio to a safe default", () => {
+test("computeCacheCostModel clamps a finite negative cachedPriceRatio to zero", () => {
   const result = computeCacheCostModel({
     tailTokensAfterEarliestChange: 100,
     tokensRemoved: 100,
     cachedPriceRatio: -5,
   });
-  assert.ok(Number.isFinite(result.penalty));
-  assert.ok(result.penalty >= 0);
+  assert.equal(result.penalty, 100);
+  assert.equal(result.recurringSaving, 0);
+  assert.equal(result.breakEvenCalls, Infinity);
 });
 
 // ---------------------------------------------------------------------------
 // estimateTailTokens: edge positions
 // ---------------------------------------------------------------------------
 
-test("estimateTailTokens at index 0 covers the whole conversation", () => {
+test("estimateTailTokens counts each suffix through the final message", () => {
   const messages = toolCallMessages();
-  const whole = estimateTailTokens(messages, 0);
-  const sumEachMessage = messages.reduce(
-    (sum, _m, i) => sum + (estimateTailTokens(messages, i) - estimateTailTokens(messages, i + 1)),
-    0,
+  // User, tool call, result and final reply contribute 3, 4, 500 and 1 tokens.
+  assert.deepEqual(
+    messages.map((_, i) => estimateTailTokens(messages, i)),
+    [508, 505, 501, 1],
   );
-  assert.equal(whole, sumEachMessage);
-  assert.ok(whole > 0);
-});
-
-test("estimateTailTokens at the last index only counts the final message", () => {
-  const messages = toolCallMessages();
-  const lastOnly = estimateTailTokens(messages, messages.length - 1);
-  assert.ok(lastOnly > 0);
-  assert.ok(lastOnly < estimateTailTokens(messages, 0));
 });
 
 test("estimateTailTokens beyond the array length is zero, not a crash", () => {
@@ -295,8 +287,20 @@ test("evaluateNetBenefitGate: batch sharing — multiple pending prunes behind t
     estimateTailTokens(messages, candidateA.position),
   );
 
-  // Evaluated (and accepted/rejected) jointly: both accepted or both rejected, never split.
-  assert.ok(jointResult.accepted.length === 0 || jointResult.accepted.length === 2);
+  const decisions = [candidateA.decision, candidateB.decision];
+  assert.deepEqual(jointResult.accepted, decisions);
+  assert.deepEqual(jointResult.rejected, []);
+
+  const strict = evaluateNetBenefitGate(
+    [candidateA, candidateB],
+    messages,
+    gateConfig({ mode: "on", breakEvenThreshold: 0 }),
+  );
+  assert.deepEqual(strict.accepted, []);
+  assert.deepEqual(strict.rejected, decisions);
+  assert.equal(strict.earliestPosition, jointResult.earliestPosition);
+  assert.equal(strict.tailTokensAfterEarliestChange, jointResult.tailTokensAfterEarliestChange);
+  assert.equal(strict.totalTokensRemoved, jointResult.totalTokensRemoved);
 });
 
 test("evaluateNetBenefitGate: empty candidate list is a no-op", () => {
@@ -447,34 +451,7 @@ function fakeStrategyFor(dcpModule, toolCallId, source) {
   };
 }
 
-test('pipeline: gate "on" (default, low threshold) rejects a NEW low-value automatic proposal', (t) => {
-  const messages = toolCallMessages({ resultText: "a".repeat(50) });
-  const strategy = fakeStrategyFor(dcp, "call_1");
-  dcp.STRATEGIES.push(strategy);
-  t.after(() => {
-    const idx = dcp.STRATEGIES.indexOf(strategy);
-    if (idx >= 0) dcp.STRATEGIES.splice(idx, 1);
-  });
-
-  const config = {
-    ...defaultConfig(),
-    protections: { ...defaultConfig().protections, recentTurns: 0 },
-    gate: gateConfig({ mode: "on", breakEvenThreshold: 0.001 }),
-  };
-
-  const result = runDynamicContextPruningPipeline({
-    messages,
-    config,
-    persistedDecisions: [],
-    knownIdempotencyKeys: new Set(),
-  });
-  assert.equal(result.newlyAppliedDecisions.length, 0);
-  assert.equal(result.messages[2].content[0].text.includes("pruned by"), false);
-});
-
-test('pipeline: gate "always-apply" applies a NEW proposal even above threshold', (t) => {
-  // Large enough removal that tokensRemoved > 0 (so it actually reaches the
-  // gate), but with a threshold so low it would be rejected under mode "on".
+test("pipeline: a low threshold rejects an automatic proposal unless the gate always applies it", (t) => {
   const messages = toolCallMessages({ resultText: "a".repeat(2000) });
   const strategy = fakeStrategyFor(dcp, "call_1");
   dcp.STRATEGIES.push(strategy);
@@ -483,20 +460,36 @@ test('pipeline: gate "always-apply" applies a NEW proposal even above threshold'
     if (idx >= 0) dcp.STRATEGIES.splice(idx, 1);
   });
 
-  const config = {
-    ...defaultConfig(),
-    protections: { ...defaultConfig().protections, recentTurns: 0 },
-    gate: gateConfig({ mode: "always-apply", breakEvenThreshold: 0.001 }),
-  };
+  function run(mode) {
+    return runDynamicContextPruningPipeline({
+      messages,
+      config: {
+        ...defaultConfig(),
+        protections: { ...defaultConfig().protections, recentTurns: 0 },
+        gate: gateConfig({ mode, breakEvenThreshold: 0.001 }),
+      },
+      persistedDecisions: [],
+      knownIdempotencyKeys: new Set(),
+    });
+  }
 
-  const result = runDynamicContextPruningPipeline({
-    messages,
-    config,
-    persistedDecisions: [],
-    knownIdempotencyKeys: new Set(),
-  });
-  assert.equal(result.newlyAppliedDecisions.length, 1);
-  assert.ok(result.messages[2].content[0].text.includes("pruned by"));
+  const gated = run("on");
+  assert.deepEqual(
+    gated.gate.rejected.map((d) => d.correlation.toolCallId),
+    ["call_1"],
+  );
+  assert.deepEqual(gated.gate.accepted, []);
+  assert.equal(gated.newlyAppliedDecisions.length, 0);
+  assert.equal(gated.messages[2].content[0].text, "a".repeat(2000));
+
+  const forced = run("always-apply");
+  assert.deepEqual(
+    forced.gate.accepted.map((d) => d.correlation.toolCallId),
+    ["call_1"],
+  );
+  assert.deepEqual(forced.gate.rejected, []);
+  assert.equal(forced.newlyAppliedDecisions.length, 1);
+  assert.ok(forced.messages[2].content[0].text.includes("pruned by"));
 });
 
 test("pipeline: manual decisions bypass the gate even when it would reject them", (t) => {
