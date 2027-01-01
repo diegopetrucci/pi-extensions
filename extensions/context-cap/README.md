@@ -14,7 +14,7 @@ This extension changes the active model's in-memory `contextWindow` to:
 min(originalContextWindow, 400000 + reserveTokens)
 ```
 
-So a conversation can hold 400,000 tokens whatever your `reserveTokens` is, and the room kept for the answer comes on top. With pi's default `reserveTokens` of 16,384 the effective window is 416,384. Models that pi already compacts at 400,000 tokens or earlier stay as they are.
+So a conversation can hold 400,000 tokens whatever your `reserveTokens` is, and the room kept for the answer comes on top. Only sessions in one process with different reserves can go [further](#process-wide-scope). With pi's default `reserveTokens` of 16,384 the effective window is 416,384. Models that pi already compacts at 400,000 tokens or earlier stay as they are.
 
 ## Commands
 
@@ -91,4 +91,4 @@ Then reload pi:
 
 ### Context limit and footer warning
 
-Minimal Footer's default `DUMB ZONE` warning is also at 400,000 tokens, and shows strictly above it. That is where this extension has pi compact, so with both installed the warning shows at most briefly, until the compaction is done. It still shows when the cap is off or skips the model, when auto-compaction is off, and when a compaction fails. To be warned earlier, set a lower `context.dumbZone.thresholdTokens` in Minimal Footer's configuration; that leaves the cap alone.
+Minimal Footer's default `DUMB ZONE` warning is also at 400,000 tokens, and shows strictly above it. That is where this extension has pi compact, so with both installed the warning shows at most briefly, until the compaction is done. It still shows when the cap is off or skips the model, when another session's larger `reserveTokens` raises the shared window, when auto-compaction is off, and when a compaction fails. To be warned earlier, set a lower `context.dumbZone.thresholdTokens` in Minimal Footer's configuration; that leaves the cap alone.
