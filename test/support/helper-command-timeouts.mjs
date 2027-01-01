@@ -79,7 +79,7 @@ function optionsHaveTimeout(node) {
   });
 }
 
-export function findHelperCommandsMissingTimeout(filePath, sourceText) {
+export function findHelperCommandsMissingTimeout(filePath, sourceText, onHelper) {
   const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ES2022, true);
   const aliases = collectHelperAliases(sourceFile);
   const missing = [];
@@ -88,6 +88,7 @@ export function findHelperCommandsMissingTimeout(filePath, sourceText) {
     if (ts.isCallExpression(node)) {
       const name = calleeName(node);
       const isHelper = isPiExecCall(node) || (name !== null && aliases.has(name));
+      if (isHelper) onHelper?.(node);
       if (isHelper && !optionsHaveTimeout(node.arguments[2])) {
         const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
         missing.push({

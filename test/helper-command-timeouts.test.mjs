@@ -32,10 +32,9 @@ test("extension helper commands pass an explicit timeout", async () => {
   for (const filePath of files) {
     const sourceText = await readFile(filePath, "utf8");
     const relativePath = path.relative(repoRoot, filePath);
-    const fileMissing = findHelperCommandsMissingTimeout(relativePath, sourceText);
-    missing.push(...fileMissing);
-    helperCalls += (sourceText.match(/\bpi\.exec\(|\bexecFile(?:Async)?\(|\bspawnSync\(/g) ?? [])
-      .length;
+    missing.push(
+      ...findHelperCommandsMissingTimeout(relativePath, sourceText, () => helperCalls++),
+    );
   }
 
   assert.ok(helperCalls >= 20, `expected to scan helper command calls, found ${helperCalls}`);
@@ -49,14 +48,21 @@ test("extension helper commands pass an explicit timeout", async () => {
 });
 
 test("timeout scanner catches helper calls that omit timeout", () => {
+  let helperCalls = 0;
   const missing = findHelperCommandsMissingTimeout(
     "fixture.ts",
     `
       await pi.exec("git", ["status", "--porcelain"]);
+      const run = promisify(execFile);
+      await run("ok", args, { timeout: 500 });
+      await run("missing", args);
       execFile(command, args, (error) => resolve(!error));
       spawnSync(command, args, options);
       execFile("tool", args, (error) => console.error("timeout", error));
     `,
+    () => helperCalls++,
   );
-  assert.equal(missing.length, 4);
+  assert.equal(helperCalls, 6);
+  assert.equal(missing.length, 5);
+  assert.ok(missing.some(({ call }) => call === 'run("missing", args)'));
 });

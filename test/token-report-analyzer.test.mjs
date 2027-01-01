@@ -287,23 +287,30 @@ test("cacheMisses: branch_summary entry also clears prev baseline", () => {
   );
 });
 
-test("cacheMisses: correctly ignores a miss when missedTokens does not exceed noise floor of 1024", () => {
-  // prev.promptTokens = 5000 (input=3000, cacheRead=2000)
-  // curr: input=3000, cacheRead=4500, promptTokens=7500
-  //   missedTokens = min(5000, 7500) - 4500 = 5000 - 4500 = 500 ≤ 1024 → ignored
-  const entries = [
-    assistantEntry("a1", null, "2026-07-01T15:00:00.000Z", {
-      usage: usageRaw({ input: 3000, cacheRead: 2000 }),
-    }),
-    assistantEntry("a2", "a1", "2026-07-01T15:01:00.000Z", {
-      usage: usageRaw({ input: 3000, cacheRead: 4500 }),
-    }),
-  ];
+test("cacheMisses: only misses strictly above 1024 tokens count", () => {
+  function analyze(cacheRead) {
+    return analyzeSessionEntries([
+      assistantEntry("a1", null, "2026-07-01T15:00:00.000Z", {
+        usage: usageRaw({ input: 3000, cacheRead: 2000 }),
+      }),
+      assistantEntry("a2", "a1", "2026-07-01T15:01:00.000Z", {
+        usage: usageRaw({ input: 7500 - cacheRead, cacheRead }),
+      }),
+    ]).cacheMisses;
+  }
 
-  const analysis = analyzeSessionEntries(entries);
+  const atFloor = analyze(3976);
+  assert.equal(atFloor.missCount, 0);
+  assert.equal(atFloor.missedTokens, 0);
+  assert.deepEqual(atFloor.worst, []);
 
-  assert.equal(analysis.cacheMisses.missCount, 0, "missedTokens=500 is at or below noise floor");
-  assert.equal(analysis.cacheMisses.missedTokens, 0);
+  const aboveFloor = analyze(3975);
+  assert.equal(aboveFloor.missCount, 1);
+  assert.equal(aboveFloor.missedTokens, 1025);
+  assert.deepEqual(
+    aboveFloor.worst.map((event) => event.missedTokens),
+    [1025],
+  );
 });
 
 test("cacheMisses: first-turn has no prev so it produces no miss", () => {
@@ -479,13 +486,9 @@ test("cacheMisses: modelRegistry-absent means readPerToken falls back to 0 (cost
 });
 
 test("cacheMisses: worst list is sorted by missedTokens descending and capped at 10", () => {
-  // Create 12 assistant messages alternating between large cache and zero cache,
-  // so 11 misses of varying sizes occur. worst should show only top 10.
+  // The final 4,000-token miss ranks third and displaces one of the two 1,200-token misses.
   const entries = [];
-  const sizes = [10000, 5000, 9000, 3000, 8000, 2000, 7000, 1500, 6000, 1200, 4000];
-  // sizes[0] is the baseline (cacheRead > 0 → reportedCache=true), then each subsequent
-  // entry has cacheRead=0 creating a miss. The missedTokens for miss i is min(prev, curr).
-  // To get predictably different miss sizes, alternate: large context → zero cache.
+  const sizes = [10000, 5000, 9000, 3000, 8000, 2000, 7000, 1500, 6000, 1200, 4000, 8000];
   let parentId = null;
   let timestamp = Date.parse("2026-07-01T18:00:00.000Z");
   for (let i = 0; i < sizes.length; i++) {
@@ -513,24 +516,11 @@ test("cacheMisses: worst list is sorted by missedTokens descending and capped at
 
   const analysis = analyzeSessionEntries(entries);
 
-  // Should have detected misses for turns 1..10 (10 miss events), worst capped at 10
-  assert.ok(
-    analysis.cacheMisses.missCount >= 10,
-    `expected >=10 misses, got ${analysis.cacheMisses.missCount}`,
+  assert.equal(analysis.cacheMisses.missCount, 11);
+  assert.deepEqual(
+    analysis.cacheMisses.worst.map((event) => event.missedTokens),
+    [5000, 5000, 4000, 3000, 3000, 2000, 2000, 1500, 1500, 1200],
   );
-  assert.equal(
-    analysis.cacheMisses.worst.length,
-    Math.min(analysis.cacheMisses.missCount, 10),
-    "worst capped at 10",
-  );
-
-  // Verify descending order
-  for (let i = 1; i < analysis.cacheMisses.worst.length; i++) {
-    assert.ok(
-      analysis.cacheMisses.worst[i - 1].missedTokens >= analysis.cacheMisses.worst[i].missedTokens,
-      `worst[${i - 1}].missedTokens should be >= worst[${i}].missedTokens`,
-    );
-  }
 });
 
 test("cacheMisses: cacheReadInputTokens/cacheWriteInputTokens aliases produce same miss detection as cacheRead/cacheWrite", () => {
@@ -644,10 +634,9 @@ test("cacheMisses: analyzeCurrentSessionUsage accepts optional priceSource and f
   // With priceSource (passed as third arg): discount applied
   const analysisWith = analyzeCurrentSessionUsage(sessionManager, [], registry);
   assert.equal(analysisWith.cacheMisses.missCount, 1);
-  assert.ok(
-    analysisWith.cacheMisses.missedCost <= analysisWithout.cacheMisses.missedCost,
-    "priceSource with non-zero cacheRead rate should not increase missedCost",
-  );
+  // The registry discounts 7,000 tokens at $0.30 per million.
+  assert.ok(Math.abs(analysisWithout.cacheMisses.missedCost - 0.021) < 1e-9);
+  assert.ok(Math.abs(analysisWith.cacheMisses.missedCost - 0.0189) < 1e-9);
 });
 
 // ---------------------------------------------------------------------------
@@ -744,9 +733,7 @@ test("analyzeSessionEntries populates observedLatency on byTool entries when too
 });
 
 test("analyzeSessionEntries computes median observedLatency correctly across multiple pairs for the same tool", () => {
-  // Three bash calls from the same assistant turn:
-  // tc1 result at +1s (1000ms), tc2 at +3s (3000ms), tc3 at +5s (5000ms).
-  // Sorted: [1000, 3000, 5000] → median at floor((3-1)/2)=1 → 3000ms.
+  // Unordered delays of 9, 1 and 3 seconds distinguish the median from the mean.
   const entries = [
     userEntry("u1", null, "2026-07-10T11:00:00.000Z", "user prompt"),
     {
@@ -771,7 +758,7 @@ test("analyzeSessionEntries computes median observedLatency correctly across mul
       type: "message",
       id: "tr1",
       parentId: "a1",
-      timestamp: "2026-07-10T11:00:01.000Z",
+      timestamp: "2026-07-10T11:00:09.000Z",
       message: {
         role: "toolResult",
         toolName: "bash",
@@ -784,7 +771,7 @@ test("analyzeSessionEntries computes median observedLatency correctly across mul
       type: "message",
       id: "tr2",
       parentId: "tr1",
-      timestamp: "2026-07-10T11:00:03.000Z",
+      timestamp: "2026-07-10T11:00:01.000Z",
       message: {
         role: "toolResult",
         toolName: "bash",
@@ -797,7 +784,7 @@ test("analyzeSessionEntries computes median observedLatency correctly across mul
       type: "message",
       id: "tr3",
       parentId: "tr2",
-      timestamp: "2026-07-10T11:00:05.000Z",
+      timestamp: "2026-07-10T11:00:03.000Z",
       message: {
         role: "toolResult",
         toolName: "bash",
@@ -817,7 +804,7 @@ test("analyzeSessionEntries computes median observedLatency correctly across mul
   assert.ok(bashTool?.observedLatency, "bash tool has observedLatency");
   assert.equal(bashTool.observedLatency.pairedCount, 3, "3 paired calls");
   assert.equal(bashTool.observedLatency.medianMs, 3000, "median is middle value (3000ms)");
-  assert.equal(bashTool.observedLatency.maxMs, 5000, "max is largest value (5000ms)");
+  assert.equal(bashTool.observedLatency.maxMs, 9000);
 });
 
 test("analyzeSessionEntries leaves observedLatency absent when no toolCallId pairs match", () => {
@@ -1013,8 +1000,28 @@ test("non-cache_warm usage entries count toward primary totals and model attribu
   const model = report.primaryAssistant.models.find((m) => m.key === "anthropic/claude-x");
   assert.equal(model.usage.totalTokens, 160);
   assert.equal(model.usage.turns, 0);
-  // Non-cache_warm entries must not create a cache-miss baseline.
-  assert.equal(base.cacheMisses.missCount, report.cacheMisses.missCount);
+});
+
+test("non-warm usage adds spend without replacing the assistant cache baseline", () => {
+  const report = analyzeSessionEntries([
+    assistantEntry("a1", null, "2026-05-01T10:00:00Z", {
+      usage: usageRaw({ input: 3000, cacheRead: 2000 }),
+    }),
+    usageEntry("u1", "a1", "title-gen", {
+      timestamp: "2026-05-01T10:03:00Z",
+      usage: usageRaw({ input: 12000, costInput: 0.05 }),
+    }),
+    assistantEntry("a2", "u1", "2026-05-01T10:10:00Z", {
+      usage: usageRaw({ input: 8000, costInput: 0.02 }),
+    }),
+  ]);
+
+  assert.equal(report.totals.primary.totalTokens, 25000);
+  assert.ok(Math.abs(report.totals.primary.costUsd - 0.07) < 1e-9);
+  assert.equal(report.cacheMisses.missCount, 1);
+  assert.equal(report.cacheMisses.missedTokens, 5000);
+  assert.equal(report.cacheMisses.worst[0].idleMs, 600_000);
+  assert.equal(report.cacheMisses.worst[0].modelChanged, false);
 });
 
 // --- Gap 2: ToolResultMessage.usage is nested tool spend, without double counting ---
@@ -1375,6 +1382,7 @@ test("delayed tool results share one call owner even with reused IDs", () => {
   assert.deepEqual(errors(r), [1, 0, 1]);
   const read = r.tools.byTool.find((t) => t.toolName === "read");
   assert.equal(read.observedLatency.pairedCount, 2);
+  assert.equal(read.observedLatency.medianMs, 1500);
   assert.equal(read.nestedUsage.totalTokens, 14);
   assert.equal(read.resultCount, 2);
   assert.equal(r.tools.byTool.find((t) => t.toolName === "bash").errorCount, 0);

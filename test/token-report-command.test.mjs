@@ -91,7 +91,7 @@ test("/tokens writes a private local HTML report from sanitized analyzer output 
     now: () => new Date("2026-06-15T12:34:56Z"),
   });
 
-  const { notifications, ctx } = createCommandContext({ sessionDir, entries });
+  const { notifications, ctx } = createCommandContext({ sessionDir, entries, leafId: "a3" });
   await handler("", ctx);
 
   assert.ok(openedPath, "opens the generated report by default");
@@ -102,6 +102,9 @@ test("/tokens writes a private local HTML report from sanitized analyzer output 
   assert.match(html, /<h2>Tools\/MCP<\/h2>/);
   assert.match(html, /<h2>Cache<\/h2>/);
   assert.match(html, /<h2>Caveats<\/h2>/);
+  assert.match(html, /<tr><td>mcp<\/td><td>MCP proxy<\/td>/);
+  assert.match(html, /<tr><td>subagent<\/td><td>Extension<\/td>/);
+  assert.doesNotMatch(html, /MCP RAW RESULT/);
   assert.doesNotMatch(html, /run-42|subagent-chat-123|developer|session\.jsonl|metadata\.json/);
   assert.doesNotMatch(html, /SECRET USER PROMPT/);
   assert.doesNotMatch(html, /RAW TOOL OUTPUT/);
@@ -383,12 +386,43 @@ test("buildTokensReportHtml escapes dynamic content while preserving required re
   assert.match(html, /<h2>Tools\/MCP<\/h2>/);
   assert.match(html, /<h2>Cache<\/h2>/);
   assert.match(html, /<h2>Caveats<\/h2>/);
-  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-  assert.match(html, /tool&lt;script&gt;/);
-  assert.match(html, /Extension &lt;unsafe&gt;/);
-  assert.match(html, /Estimated &lt;b&gt;only&lt;\/b&gt;/);
-  assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+  for (const [raw, escaped] of [
+    ["<script>alert(1)</script>", "&lt;script&gt;alert(1)&lt;/script&gt;"],
+    ["tool<script>", "tool&lt;script&gt;"],
+    ["Extension <unsafe>", "Extension &lt;unsafe&gt;"],
+    ["model<unsafe>", "model&lt;unsafe&gt;"],
+    ["Estimated <b>only</b>", "Estimated &lt;b&gt;only&lt;/b&gt;"],
+  ]) {
+    assert.ok(html.includes(escaped), "missing escaped text " + escaped);
+    assert.ok(!html.includes(raw), "unescaped report text " + raw);
+  }
 });
+
+function reportSection(html, title) {
+  const section = html.split("<h2>" + title + "</h2>")[1]?.split("</section>")[0];
+  assert.ok(section, "missing report section " + title);
+  return section;
+}
+
+function metricCard(section, label) {
+  const card = section.split('<p class="card-label">' + label + "</p>")[1]?.split("</article>")[0];
+  assert.ok(card, "missing card " + label);
+  return {
+    value: card.match(/<p class="card-value">([^<]*)<\/p>/)?.[1],
+    detail: card.match(/<p class="card-detail">([^<]*)<\/p>/)?.[1],
+  };
+}
+
+function tableRows(section) {
+  const table = section.match(/<table>(.*?)<\/table>/s)?.[1];
+  assert.ok(table, "expected a report table");
+  const headings = Array.from(table.matchAll(/<th>([^<]*)<\/th>/g), (match) => match[1]);
+  return Array.from(table.matchAll(/<tr>(<td>.*?)<\/tr>/gs), ([, row]) =>
+    Object.fromEntries(
+      Array.from(row.matchAll(/<td>([^<]*)<\/td>/g), (match, i) => [headings[i], match[1]]),
+    ),
+  );
+}
 
 test("buildTokensReportHtml renders MCP est. tokens card and Est. tokens columns in Tools/MCP section", () => {
   const entries = [
@@ -402,6 +436,7 @@ test("buildTokensReportHtml renders MCP est. tokens card and Est. tokens columns
           name: "mcp",
           arguments: { server: "search", query: "example" },
         },
+        { type: "toolCall", id: "call-bash", name: "bash", arguments: { command: "ls" } },
       ],
       usage: usage({ input: 80, output: 10, cost: 0.18 }),
     }),
@@ -414,17 +449,16 @@ test("buildTokensReportHtml renders MCP est. tokens card and Est. tokens columns
   const analysis = analyzeSessionEntries(entries, { toolCatalog });
   const html = buildTokensReportHtml(analysis, { generatedAt: "2026-06-17T10:01:00Z" });
 
-  // MCP est. tokens metric card should appear
-  assert.match(html, /MCP est\. tokens/);
-  // Detail line with all-tools estimate
-  assert.match(html, /all-tools est\./);
-
-  // Est. tokens column header should appear in both tables (Tools and Tool sources)
-  const estTokensMatches = [...html.matchAll(/Est\. tokens/g)];
-  assert.ok(
-    estTokensMatches.length >= 2,
-    `Expected at least 2 "Est. tokens" column headers, found ${estTokensMatches.length}`,
-  );
+  const section = reportSection(html, "Tools/MCP");
+  // MCP arguments and result account for 10 + 4 tokens. Bash adds 4 more.
+  assert.deepEqual(metricCard(section, "MCP est. tokens"), {
+    value: "14",
+    detail: "18 all-tools est.",
+  });
+  const sources = tableRows(section.split("<h3>Tool sources</h3>")[1]);
+  const tools = tableRows(section.split("<h3>Tools</h3>")[1]);
+  assert.equal(sources.find((row) => row.Source === "MCP proxy")?.["Est. tokens"], "14");
+  assert.equal(tools.find((row) => row.Tool === "mcp")?.["Est. tokens"], "14");
 
   // The tool estimates caveat should appear
   assert.match(html, /~4 chars\/token/);
@@ -521,28 +555,16 @@ test("buildTokensReportHtml section order is: Overview, Tools/MCP, Cache misses,
   const analysis = makeMinimalAnalysis();
   const html = buildTokensReportHtml(analysis, { generatedAt: "2026-07-12T00:00:00Z" });
 
-  const overviewIdx = html.indexOf("<h2>Overview</h2>");
-  const toolsMcpIdx = html.indexOf("<h2>Tools/MCP</h2>");
-  const cacheMissesIdx = html.indexOf("<h2>Cache misses</h2>");
-  const timelineIdx = html.indexOf("<h2>Timeline</h2>");
-  const agentsIdx = html.indexOf("<h2>Models</h2>");
-  const cacheIdx = html.indexOf("<h2>Cache</h2>");
-  const caveatsIdx = html.indexOf("<h2>Caveats</h2>");
-
-  assert.ok(overviewIdx !== -1, "Overview section present");
-  assert.ok(toolsMcpIdx !== -1, "Tools/MCP section present");
-  assert.ok(cacheMissesIdx !== -1, "Cache misses section present");
-  assert.ok(timelineIdx !== -1, "Timeline section present");
-  assert.ok(agentsIdx !== -1, "Models section present");
-  assert.ok(cacheIdx !== -1, "Cache section present");
-  assert.ok(caveatsIdx !== -1, "Caveats section present");
-
-  assert.ok(overviewIdx < toolsMcpIdx, "Overview before Tools/MCP");
-  assert.ok(toolsMcpIdx < cacheMissesIdx, "Tools/MCP before Cache misses");
-  assert.ok(cacheMissesIdx < timelineIdx, "Cache misses before Timeline");
-  assert.ok(timelineIdx < agentsIdx, "Timeline before Models");
-  assert.ok(agentsIdx < cacheIdx, "Models before Cache");
-  assert.ok(cacheIdx < caveatsIdx, "Cache before Caveats");
+  const headings = Array.from(html.matchAll(/<h2>([^<]*)<\/h2>/g), (match) => match[1]);
+  assert.deepEqual(headings, [
+    "Overview",
+    "Tools/MCP",
+    "Cache misses",
+    "Timeline",
+    "Models",
+    "Cache",
+    "Caveats",
+  ]);
 });
 
 // ---------------------------------------------------------------------------
@@ -576,50 +598,38 @@ test("buildTokensReportHtml renders Cache misses section with cards and worst ta
   });
   const html = buildTokensReportHtml(analysis, { generatedAt: "2026-07-12T00:00:00Z" });
 
-  // Section heading present
-  assert.match(html, /<h2>Cache misses<\/h2>/);
+  const section = reportSection(html, "Cache misses");
+  assert.match(section, /A cache miss is prompt content/);
+  assert.match(section, /comparison baseline is the most recent provider request/);
+  assert.match(section, /may be an assistant turn or a Pi-native cache_warm refresh/);
+  assert.match(section, /Only misses above a small noise floor are counted\./);
 
-  // Explanatory note present
-  assert.match(html, /A cache miss is prompt content/);
-  assert.match(html, /comparison baseline is the most recent provider request/);
-  assert.match(html, /may be an assistant turn or a Pi-native cache_warm refresh/);
-  assert.match(html, /Only misses above a small noise floor are counted\./);
-
-  // Three metric cards
-  assert.match(html, /Missed tokens/);
-  assert.match(html, /Extra cost/);
-  assert.match(html, /Miss count/);
-  // Values: 12,500 tokens, 3 misses
-  assert.match(html, /12,500/);
-  assert.match(html, />3</);
-
-  // Worst-misses table column headers
-  assert.match(html, /<th>Turn<\/th>/);
-  assert.match(html, /<th>Idle gap<\/th>/);
-  assert.match(html, /<th>Model changed<\/th>/);
-  assert.match(html, /<th>Missed tokens<\/th>/);
-  assert.match(html, /<th>Extra cost<\/th>/);
-
-  // Turn indices are 1-based (turnIndex 4 → "5", turnIndex 9 → "10", turnIndex 1 → "2")
-  assert.match(html, /<td>5<\/td>/);
-  assert.match(html, /<td>10<\/td>/);
-  assert.match(html, /<td>2<\/td>/);
-
-  // Idle gap formatting: 420,000ms → 7 min; 25,000ms → 25s; 45,000ms → 45s
-  assert.match(html, /7 min/);
-  assert.match(html, /25s/);
-  assert.match(html, /45s/);
-
-  // modelChanged rendered as yes/no
-  assert.match(html, /<td>no<\/td>/);
-  assert.match(html, /<td>yes<\/td>/);
-
-  // Section is positioned after Tools/MCP and before Timeline
-  const toolsMcpIdx = html.indexOf("<h2>Tools/MCP</h2>");
-  const cacheMissesIdx = html.indexOf("<h2>Cache misses</h2>");
-  const timelineIdx = html.indexOf("<h2>Timeline</h2>");
-  assert.ok(toolsMcpIdx < cacheMissesIdx, "Cache misses after Tools/MCP");
-  assert.ok(cacheMissesIdx < timelineIdx, "Cache misses before Timeline");
+  assert.equal(metricCard(section, "Missed tokens").value, "12,500");
+  assert.equal(metricCard(section, "Extra cost").value, "$0.0375");
+  assert.equal(metricCard(section, "Miss count").value, "3");
+  assert.deepEqual(tableRows(section), [
+    {
+      Turn: "5",
+      "Idle gap": "7 min",
+      "Model changed": "no",
+      "Missed tokens": "8,000",
+      "Extra cost": "$0.024",
+    },
+    {
+      Turn: "10",
+      "Idle gap": "25s",
+      "Model changed": "yes",
+      "Missed tokens": "3,000",
+      "Extra cost": "$0.009",
+    },
+    {
+      Turn: "2",
+      "Idle gap": "45s",
+      "Model changed": "no",
+      "Missed tokens": "1,500",
+      "Extra cost": "$0.0045",
+    },
+  ]);
 });
 
 for (const [previous, current, idleMs, rendered] of [
@@ -972,13 +982,22 @@ test("report scope label reflects null and unknown leaves and shows zero spend",
       usage: usage({ input: 100, output: 20, cost: 0.5 }),
     }),
   ];
+  function assertCombinedTotal(html, tokens, cost) {
+    const card = metricCard(reportSection(html, "Overview"), "Combined total");
+    assert.equal(card.value, tokens);
+    assert.equal(card.detail.split(" • ")[0], cost);
+  }
+
   const root = buildTokensReportHtml(analyzeSessionEntries(entries, { activeLeafId: null }));
+  assertCombinedTotal(root, "0", "$0.00");
   assert.match(root, /Empty branch: the session is positioned at the root/);
   assert.doesNotMatch(root, /Active branch only/);
   const unknown = buildTokensReportHtml(analyzeSessionEntries(entries, { activeLeafId: "nope" }));
+  assertCombinedTotal(unknown, "0", "$0.00");
   assert.match(unknown, /Active branch could not be determined/);
   assert.doesNotMatch(unknown, /Active branch only/);
   const ok = buildTokensReportHtml(analyzeSessionEntries(entries, { activeLeafId: "a1" }));
+  assertCombinedTotal(ok, "120", "$0.50");
   assert.match(ok, /Active branch only/);
 });
 
