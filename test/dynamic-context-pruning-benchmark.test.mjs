@@ -232,7 +232,10 @@ test("replaySession records each distinct opportunity exactly once, at its earli
     );
     byKey.set(key, candidate);
   }
-  assert.ok(byKey.size > 0);
+  const first = byKey.get("dedupe:call_m1");
+  assert.ok(first);
+  assert.equal(first.boundaryMessageIndex, 15);
+  assert.equal(first.actualRemainingCalls, 6);
 });
 
 test("replaySession is deterministic across repeated runs on the same fixture", async () => {
@@ -385,17 +388,25 @@ test("a later strategy can claim a previously rejected target but never claim an
   );
 });
 
-test("aggregateBySessionAndStrategy folds candidates into per-strategy totals", async () => {
-  const messages = await loadFixtureMessages("multi-turn.jsonl");
-  const result = replaySession("multi-turn.jsonl", messages, { ratios: [0.1] });
-  const byStrategy = aggregateBySessionAndStrategy(result, 0.1);
-  for (const strategyId of Object.keys(byStrategy)) {
-    const agg = byStrategy[strategyId];
-    const matching = result.candidates.filter((c) => c.strategyId === strategyId);
-    assert.equal(agg.candidateCount, matching.length);
-    const expectedTokens = matching.reduce((sum, c) => sum + c.tokensRemoved, 0);
-    assert.equal(agg.totalTokensRemoved, expectedTokens);
-  }
+test("aggregateBySessionAndStrategy folds both targets using the selected ratio's strategy and savings", () => {
+  const candidates = [
+    {
+      toolCallId: "first",
+      strategyId: "superseded-file-ops",
+      tokensRemoved: 75,
+      byRatio: { 0.1: { strategyId: "dedupe", tokensRemoved: 100, gatedAcceptedDefault: false } },
+    },
+    {
+      toolCallId: "second",
+      strategyId: "dedupe",
+      tokensRemoved: 40,
+      byRatio: { 0.1: { gatedAcceptedDefault: false } },
+    },
+  ];
+  const byStrategy = aggregateBySessionAndStrategy({ candidates }, 0.1);
+  assert.deepEqual(Object.keys(byStrategy), ["dedupe"]);
+  assert.equal(byStrategy.dedupe.candidateCount, 2);
+  assert.equal(byStrategy.dedupe.totalTokensRemoved, 100 + 40);
 });
 
 test("sweepThreshold is deterministic and picks the smallest T on ties", () => {
@@ -578,13 +589,27 @@ test("computeAggregate threads an explicit sweepMax down into every ratio/turn-s
   const candidates = [
     // Chosen so it is only accepted exactly at the --sweep-max ceiling (5), forcing a real
     // boundary-pinned result rather than a trivial tie at threshold=1.
-    { turnState: "idle", byRatio: { 0.1: { breakEvenCalls: 5, realizedNetBenefit: 1 } } },
+    {
+      turnState: "idle",
+      byRatio: {
+        0.1: { breakEvenCalls: 5, realizedNetBenefit: 1 },
+        0.25: { breakEvenCalls: 2, realizedNetBenefit: 3 },
+      },
+    },
   ];
   const sessionResult = { sessionFile: "synthetic", assistantCallCount: 1, candidates };
-  const aggregate = computeAggregate([sessionResult], [0.1], { sweepMax: 5 });
-  assert.equal(aggregate.thresholdSweepByRatio[0.1].overall.maxTested, 5);
+  const ratios = [0.1, 0.25];
+  const aggregate = computeAggregate([sessionResult], ratios, { sweepMax: 5 });
+  for (const ratio of ratios) {
+    for (const policy of ["overall", "idle", "mid_loop"]) {
+      assert.equal(
+        aggregate.thresholdSweepByRatio[ratio][policy].maxTested,
+        5,
+        `${ratio} ${policy}`,
+      );
+    }
+  }
   assert.equal(aggregate.thresholdSweepByRatio[0.1].overall.boundaryPinned, true);
-  assert.equal(aggregate.thresholdSweepByRatio[0.1].idle.maxTested, 5);
 });
 
 // ---------------------------------------------------------------------------
@@ -714,18 +739,38 @@ test("runBenchmark processes all fixture sessions and produces the documented JS
   assert.equal(typeof aggregate.byStrategy, "object");
   assert.equal(typeof aggregate.distribution, "object");
   assert.equal(typeof aggregate.thresholdSweepByRatio, "object");
+});
 
-  // Full payload must be JSON-serializable (the --json CLI flag dumps exactly this shape).
-  const payload = {
-    generatedAt: new Date().toISOString(),
-    ratios,
-    sessionFiles,
-    sessions: sessionResults,
-    aggregate,
-  };
-  const json = JSON.stringify(payload);
-  const parsed = JSON.parse(json);
-  assert.equal(parsed.sessions.length, 5);
+test("CLI JSON preserves deterministic fields when compression simulation is enabled", () => {
+  function readReport(...extraArgs) {
+    const result = spawnSync(
+      process.execPath,
+      [modulePath, fixturesDir, "--json", "--ratio", "0.1,0.25", ...extraArgs],
+      { encoding: "utf8" },
+    );
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    const { generatedAt, ...report } = JSON.parse(result.stdout);
+    assert.ok(Number.isFinite(Date.parse(generatedAt)));
+    assert.deepEqual(report.ratios, [0.1, 0.25]);
+    assert.ok(Array.isArray(report.sessions));
+    assert.equal(report.sessions.length, 5);
+    assert.ok(report.aggregate.candidateCount > 0);
+    return report;
+  }
+
+  const baseline = readReport();
+  assert.equal("simulated" in baseline, false);
+  for (const session of baseline.sessions) assert.equal("simulatedRanges" in session, false);
+
+  const simulation = readReport("--simulate-compression", "--sim-min-range-tokens", "100");
+  assert.ok(simulation.simulated.rangeCount > 0);
+  delete simulation.simulated;
+  for (const session of simulation.sessions) {
+    assert.ok(Array.isArray(session.simulatedRanges));
+    delete session.simulatedRanges;
+  }
+  assert.deepEqual(simulation, baseline);
 });
 
 test("runBenchmark leaves existing top-level keys byte-stable when --simulate-compression is absent", async () => {
@@ -860,21 +905,24 @@ test("computeSimulatedRangeExclusions excludes a protected-path toolResult (and 
   assert.deepEqual(excluded, [false, true, true, false]);
 });
 
-test("computeSimulatedRangeExclusions never splits a toolCall/toolResult pair: an unprotected call whose result is protected excludes both halves", () => {
-  // The toolCall's own args are not protected, but its result comes from a protected tool name --
-  // pair-integrity fixup must still exclude the assistant (toolCall) message too.
-  const messages = [
+function mixedToolTurn() {
+  const assistant = toolCallMsg("protected", "todo", { items: [] });
+  assistant.content.push(...toolCallMsg("other", "lookup", {}).content);
+  return [
     userMsg("go"),
-    toolCallMsg("c1", "bash", { command: "cat .env" }),
-    toolResultMsg("c1", "bash", "SECRET=1"),
+    assistant,
+    toolResultMsg("protected", "todo", "ok"),
+    toolResultMsg("other", "lookup", tokensOfText(200)),
+    assistantTextMsg("done"),
   ];
+}
+
+test("computeSimulatedRangeExclusions propagates a protected assistant to both tool results", () => {
+  const messages = mixedToolTurn();
   const pairIndex = dcp.buildToolCallPairIndex(messages);
-  // Use a config whose protected path globs match nothing in the args (command is a plain string,
-  // not matched against pathGlobs) but whose protected tool name list includes "bash", isolating
-  // the "result side is protected" -> "call side also excluded" pair-integrity path.
-  const protections = { toolNames: ["bash"], pathGlobs: [], recentTurns: 4 };
+  const protections = { toolNames: ["todo"], pathGlobs: [], recentTurns: 4 };
   const excluded = computeSimulatedRangeExclusions(messages, pairIndex, protections);
-  assert.deepEqual(excluded, [false, true, true]);
+  assert.deepEqual(excluded, [false, true, true, true, false]);
 });
 
 test("computeSimulatedRangeExclusions leaves unprotected messages untouched", () => {
@@ -998,26 +1046,21 @@ test("identifySimulatedRanges: a protected message splits a range into two non-o
   }
 });
 
-test("identifySimulatedRanges never splits a toolCall/toolResult pair even when only the result is protected", () => {
-  const messages = [
-    userMsg("t0"),
-    toolCallMsg("c0", "bash", { command: "cat .env" }), // args don't match a path glob directly
-    toolResultMsg("c0", "bash", tokensOfText(200)),
-    assistantTextMsg("done0"),
-  ];
+test("identifySimulatedRanges excludes the other result of a protected multi-call assistant", () => {
+  const messages = mixedToolTurn();
   for (let f = 0; f < 4; f++) {
     messages.push(userMsg(`filler${f}`));
     messages.push(assistantTextMsg(`ack${f}`));
   }
-  const config = {
-    ...dcp.normalizeConfig(undefined),
-    protections: { toolNames: ["bash"], pathGlobs: [], recentTurns: 4 },
-  };
-  const ranges = identifySimulatedRanges("fixture", messages, { config, minRangeTokens: 50 });
-  // The whole first turn's toolCall+toolResult pair is excluded (protected tool name); the only
-  // remaining content in the old region (the plain user/assistant text messages) is far below the
-  // floor, so no range should ever be recorded here.
-  assert.equal(ranges.length, 0);
+  function ranges(toolNames) {
+    const config = {
+      ...dcp.normalizeConfig(undefined),
+      protections: { toolNames, pathGlobs: [], recentTurns: 4 },
+    };
+    return identifySimulatedRanges("fixture", messages, { config, minRangeTokens: 50 });
+  }
+  assert.deepEqual(ranges(["todo"]), []);
+  assert.ok(ranges([]).some(({ rangeStart, rangeEnd }) => rangeStart <= 3 && rangeEnd > 3));
 });
 
 test("identifySimulatedRanges: a run bounded by an excluded message below the floor is never recorded, even as later turns are added", () => {
@@ -1030,14 +1073,10 @@ test("identifySimulatedRanges: a run bounded by an excluded message below the fl
     tokensPerTurn: 10,
   });
   const config = dcp.normalizeConfig(undefined);
-  // Turn 0 alone is far under this floor and is capped by the protected turn 1 right after it.
-  const ranges = identifySimulatedRanges("fixture", messages, { config, minRangeTokens: 5000 });
-  for (const range of ranges) {
-    assert.ok(
-      range.rangeStart !== 0,
-      "the tiny turn-0-only run (capped by the protected turn 1) must never be recorded",
-    );
-  }
+  // The protected pair at 5–6 closes a short run. Only the trailing run can reach 50 tokens.
+  const ranges = identifySimulatedRanges("fixture", messages, { config, minRangeTokens: 50 });
+  assert.ok(ranges.some((range) => range.rangeStart === 7));
+  assert.ok(ranges.every((range) => range.rangeStart >= 7));
 });
 
 test("identifySimulatedRanges: each distinct range is recorded exactly once (no duplicate keys) across all call boundaries", () => {
@@ -1261,8 +1300,12 @@ test("runBenchmark --simulate-compression finds simulated ranges on the range-co
   const session = result.sessionResults.find((s) =>
     s.sessionFile.endsWith("range-compression.jsonl"),
   );
-  assert.ok(session.simulatedRanges.length > 0);
-  assert.ok(result.simulated.rangeCount === session.simulatedRanges.length);
+  // The .env call and result occupy indices 9 and 10. Range ends are exclusive.
+  const ranges = session.simulatedRanges;
+  assert.ok(ranges.some(({ rangeEnd }) => rangeEnd <= 9));
+  assert.ok(ranges.some(({ rangeStart }) => rangeStart >= 11));
+  assert.ok(ranges.every(({ rangeStart, rangeEnd }) => rangeEnd <= 9 || rangeStart >= 11));
+  assert.equal(result.simulated.rangeCount, ranges.length);
 });
 
 test("branch traversal stops at missing parents and cycles", async () => {
