@@ -482,9 +482,14 @@ test("ultrafast activation fails closed for every initial gate and preserves ord
   const deniedModels = [
     {
       name: "provider",
-      model: ultrafastModel({ provider: "openai-codex", api: "openai-codex-responses" }),
+      model: ultrafastModel({ provider: "openai-codex" }),
+      reason: /requires the direct OpenAI provider/,
     },
-    { name: "API", model: ultrafastModel({ api: "openai-completions" }) },
+    {
+      name: "API",
+      model: ultrafastModel({ api: "openai-completions" }),
+      reason: /requires API openai-responses/,
+    },
     { name: "model", model: ultrafastModel({ id: "gpt-6-astra-preview" }) },
     { name: "GPT-6.3 Astra", model: ultrafastModel({ id: "gpt-6.3-astra" }) },
     { name: "Sol pro model", model: ultrafastModel({ id: "gpt-6.1-sol-pro" }) },
@@ -518,7 +523,7 @@ test("ultrafast activation fails closed for every initial gate and preserves ord
     );
     assert.match(
       context.notifications.at(-1).message,
-      /Ultrafast|direct OpenAI|canonical endpoint/,
+      denied.reason ?? /Ultrafast|direct OpenAI|canonical endpoint/,
     );
     assert.equal(
       await beforeRequest({ payload: { model: denied.model.id, input: "blocked" } }, context.ctx),
@@ -705,6 +710,23 @@ test("ultrafast configuration is ignored and status behavior remains session/UI 
 
   await ultrafastCommand.handler("", context.ctx);
   assert.deepEqual(context.statuses.at(-1), { key: "fast", value: "ultrafast" });
+
+  // Starting another session on the same extension must preserve the first override.
+  const second = createContext({ cwd: projectDir, model: ultrafastModel() });
+  await sessionStart({}, second.ctx);
+  assert.deepEqual(second.statuses.at(-1), { key: "fast", value: "fast" });
+  assert.deepEqual(await beforeRequest({ payload: { model: "gpt-6-astra" } }, second.ctx), {
+    model: "gpt-6-astra",
+    service_tier: "fast",
+  });
+  await getCommand(harness).handler("", second.ctx);
+  assert.deepEqual(await beforeRequest({ payload: { model: "gpt-6-astra" } }, context.ctx), {
+    model: "gpt-6-astra",
+    service_tier: "ultrafast",
+  });
+  assert.deepEqual(context.statuses.at(-1), { key: "fast", value: "ultrafast" });
+  assert.equal(await beforeRequest({ payload: { model: "gpt-6-astra" } }, second.ctx), undefined);
+  assert.deepEqual(second.statuses.at(-1), { key: "fast", value: undefined });
 
   const headlessHarness = createExtensionHarness();
   const headlessExtension = await loadExtension("extensions/fast/index.ts");

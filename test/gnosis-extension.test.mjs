@@ -63,12 +63,11 @@ test("gnosis maps supported actions to gn invocations and returns exec output de
   ];
 
   for (const { params, expectedArgs } of cases) {
+    const before = execCalls.length;
     const result = await tool.execute("call-1", params, undefined, undefined, { cwd: "/repo" });
 
-    assert.deepEqual(execCalls.at(-1), [
-      "gn",
-      expectedArgs,
-      { cwd: "/repo", signal: undefined, timeout: 30_000 },
+    assert.deepEqual(execCalls.slice(before), [
+      ["gn", expectedArgs, { cwd: "/repo", signal: undefined, timeout: 30_000 }],
     ]);
     assert.equal(result.content[0].type, "text");
     assert.equal(result.content[0].text, `ran ${expectedArgs.join(" ")}`);
@@ -449,6 +448,30 @@ test("gnosis reports truncation metadata for long output", async () => {
     args: ["topics"],
     truncated: true,
   });
+});
+
+test("gnosis retains the last full line window below the byte cap", async () => {
+  const gnosisExtension = await loadExtension("extensions/gnosis/index.ts");
+  const lines = Array.from({ length: DEFAULT_MAX_LINES + 3 }, (_, i) => `row-${i}`);
+  const stdout = lines.join("\n");
+  assert.ok(Buffer.byteLength(stdout) < DEFAULT_MAX_BYTES);
+  const { pi, tools } = createExtensionHarness({
+    async execImpl() {
+      return { stdout, stderr: "", code: 0 };
+    },
+  });
+  gnosisExtension(pi);
+  const result = await tools
+    .get("gnosis")
+    .execute("call-lines", { action: "topics" }, undefined, undefined, { cwd: "/repo" });
+
+  const retained = lines.slice(3).join("\n");
+  const sizes = `${formatSize(Buffer.byteLength(retained))} of ${formatSize(Buffer.byteLength(stdout))}`;
+  assert.equal(
+    result.content[0].text,
+    `${retained}\n\n[Output truncated: ${DEFAULT_MAX_LINES} of ${lines.length} lines (${sizes}).]`,
+  );
+  assert.deepEqual(result.details, { action: "topics", args: ["topics"], truncated: true });
 });
 
 test("gnosis lookup failures can quote error phrases without implying a missing CLI", async () => {
