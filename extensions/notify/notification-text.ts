@@ -195,19 +195,55 @@ function plainInline(markdown: string): string {
 }
 
 const THEMATIC_BREAK = /^([-*_])(?:\s*\1){2,}$/;
+const LIST_ITEM = /^ *(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/;
+const HTML_BLOCK_START =
+  /^<(?:!--|\?|![a-z]|!\[CDATA\[|\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?=\s|\/?>|$))/i;
 
-function plainLine(line: string): string {
+// Controls are already gone. Protect escaped pipes through inline parsing, including in code spans.
+const ESCAPED_PIPE = "\x02";
+
+function tableCells(line: string): string[] {
+  const cells = line
+    .replace(/\\[\\|]/g, (pair) => (pair === "\\|" ? ESCAPED_PIPE : pair))
+    .split("|");
+  if (cells[0] === "") cells.shift();
+  if (cells.at(-1) === "") cells.pop();
+  return cells;
+}
+
+function tableDepth(raw: string, listIndent: number): number | undefined {
+  if (!raw.startsWith(" ".repeat(listIndent))) return;
+  let offset = listIndent;
+  let depth = 0;
+  while (true) {
+    const start = offset;
+    while (raw[offset] === " ") offset++;
+    if (offset - start > 3) return;
+    if (raw[offset] !== ">") return depth;
+    depth++;
+    offset += raw[offset + 1] === " " ? 2 : 1;
+  }
+}
+
+function isTableHeader(line: string, next: string, depth: number, listIndent: number): boolean {
+  if (!line || !next.includes("|") || tableDepth(next, listIndent) !== depth) return false;
+  const divider = next.replace(/^[\s>]+/, "").trimEnd();
+  if (divider.length > MAX_LINE_LENGTH) return false;
+  const columns = tableCells(divider);
+  return (
+    columns.length > 0 &&
+    columns.every((cell) => /^:?-+:?$/.test(cell.trim())) &&
+    columns.length === tableCells(line).length
+  );
+}
+
+function plainLine(line: string, inTable: boolean): string {
   if (THEMATIC_BREAK.test(line) || /^(?:=+|--)$/.test(line)) return "";
   if (/^\[[^\]]+\]:\s/.test(line)) return "";
-  if (line.startsWith("|")) {
+  if (inTable || line.startsWith("|")) {
     if (/^[\s|:-]+$/.test(line)) return "";
-    // Protect escaped pipes through inline parsing, including in code spans. Controls are already gone.
-    const pipe = "\x02";
-    const cells = line
-      .replace(/\\[\\|]/g, (pair) => (pair === "\\|" ? pipe : pair))
-      .split("|")
-      .map((cell) => cell.trim());
-    return plainInline(cells.filter(Boolean).join(", ")).replaceAll(pipe, "|");
+    const cells = tableCells(line).map((cell) => plainInline(cell.trim()).trim());
+    return cells.filter(Boolean).join(", ").replaceAll(ESCAPED_PIPE, "|");
   }
 
   const heading = /^#{1,6}\s+(.*?)(?:\s+#+)?$/.exec(line)?.[1] ?? /^\*\*[^*]+\*\*$/.exec(line)?.[0];
@@ -230,7 +266,12 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
   let canStartIndentedCode = true;
   const listIndents: number[] = [];
 
-  for (const rawLine of source.split("\n")) {
+  const lines = source.split("\n");
+  let tableQuoteDepth: number | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const previousTableDepth = tableQuoteDepth;
+    tableQuoteDepth = undefined;
     const line = rawLine.replace(/^[\s>]+/, "").trimEnd();
     if (!line) {
       canStartIndentedCode = true;
@@ -255,7 +296,7 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
         canStartIndentedCode = true;
         continue;
       }
-      const item = /^ *(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/.exec(rawLine);
+      const item = LIST_ITEM.exec(rawLine);
       if (item) listIndents.push(item[0].length);
       heading =
         indent < codeIndent && /^#{1,6}(?: |$)/.test(item ? rawLine.slice(item[0].length) : line);
@@ -276,7 +317,20 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
 
     const visible = removeComments(line, inComment);
     inComment = visible.inComment;
-    const text = plainLine(cutAtCharacter(visible.text.trim(), MAX_LINE_LENGTH))
+    const content = cutAtCharacter(visible.text.trim(), MAX_LINE_LENGTH);
+    if (!heading && !LIST_ITEM.test(content) && !HTML_BLOCK_START.test(line)) {
+      const listIndent = listIndents.at(-1) ?? 0;
+      const depth = tableDepth(rawLine, listIndent);
+      if (previousTableDepth === depth) tableQuoteDepth = depth;
+      else if (
+        depth !== undefined &&
+        isTableHeader(content, lines[i + 1] ?? "", depth, listIndent)
+      ) {
+        tableQuoteDepth = depth;
+        i++;
+      }
+    }
+    const text = plainLine(content, tableQuoteDepth !== undefined)
       .replace(/\s+/g, " ")
       .trim();
     if (text) prose += `${prose && " "}${text}`;
