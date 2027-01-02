@@ -11,6 +11,7 @@ import { createExtensionHarness } from "./extension-test-helpers.mjs";
 const require = createRequire(import.meta.url);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 let importCounter = 0;
+const unnamedSessionManager = { getSessionName: () => undefined };
 
 async function loadFreshExtension(relativePath) {
   const moduleUrl = pathToFileURL(path.join(repoRoot, relativePath));
@@ -232,6 +233,7 @@ test("notify uses trusted project config over global config and ignores untruste
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -246,6 +248,7 @@ test("notify uses trusted project config over global config and ignores untruste
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => false,
     },
@@ -290,6 +293,7 @@ test("notify respects enabled and onlyWhenInteractive gating", async (t) => {
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -319,6 +323,7 @@ test("notify respects enabled and onlyWhenInteractive gating", async (t) => {
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: false,
       isProjectTrusted: () => true,
     },
@@ -378,6 +383,7 @@ test("notify skips none backends and swallows desktop and sound delivery failure
       {},
       {
         cwd: projectDir,
+        sessionManager: unnamedSessionManager,
         hasUI: true,
         isProjectTrusted: () => true,
       },
@@ -388,10 +394,57 @@ test("notify skips none backends and swallows desktop and sound delivery failure
   assert.deepEqual(
     execCalls.map(({ command, args }) => ({ command, args })),
     [
-      { command: "notify-send", args: ["Ready", "Waiting"] },
+      { command: "notify-send", args: ["--app-name=Pi", "--", "Ready", "Waiting"] },
       { command: "/bin/test-shell", args: ["-lc", "printf fail"] },
     ],
   );
+});
+
+test("notify dispatches the current session name with Linux ready notifications without altering the body", async (t) => {
+  const { agentDir, projectDir } = setupTempDirs(t);
+  setAgentDirEnv(t, agentDir);
+  setEnvVar(t, "TMUX", undefined);
+
+  writeNotifyConfig(path.join(agentDir, "extensions", "notify.json"), {
+    title: "--ready",
+    body: "--waiting",
+    channels: { bell: false },
+    terminal: { backend: "osc777" },
+    desktop: { backend: "linux" },
+  });
+
+  const execCalls = patchExecFile(t, ({ callback }) => callback(null, "", ""));
+  const writes = captureStdout(t);
+  const notifyExtension = await loadFreshExtension("extensions/notify/index.ts");
+  const { pi, handlers } = createExtensionHarness();
+  notifyExtension(pi);
+
+  let sessionName;
+  const ctx = {
+    cwd: projectDir,
+    hasUI: true,
+    sessionManager: { getSessionName: () => sessionName },
+  };
+  const onSettled = handlers.get("agent_settled");
+  await onSettled({}, ctx);
+  sessionName = "  Plan; review\x00\x07\x1b\\  ";
+  await onSettled({}, ctx);
+  sessionName = " \t ";
+  await onSettled({}, ctx);
+
+  assert.deepEqual(
+    execCalls.map(({ command, args }) => [command, ...args]),
+    [
+      ["notify-send", "--app-name=Pi", "--", "--ready", "--waiting"],
+      ["notify-send", "--app-name=Pi", "--", "--ready — Plan; review\\", "--waiting"],
+      ["notify-send", "--app-name=Pi", "--", "--ready", "--waiting"],
+    ],
+  );
+  assert.deepEqual(writes, [
+    "\x1b]777;notify;--ready;--waiting\x07",
+    "\x1b]777;notify;--ready — Plan； review\\;--waiting\x07",
+    "\x1b]777;notify;--ready;--waiting\x07",
+  ]);
 });
 
 test("notify auto-selects terminal backends and preserves OSC formatting", async (t) => {
@@ -429,6 +482,7 @@ test("notify auto-selects terminal backends and preserves OSC formatting", async
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -443,6 +497,7 @@ test("notify auto-selects terminal backends and preserves OSC formatting", async
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -485,6 +540,7 @@ test("notify wraps terminal notifications in tmux passthrough and leaves the bel
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -530,6 +586,7 @@ test("notify wraps both OSC 99 writes and doubles their ESC terminators inside t
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -538,7 +595,15 @@ test("notify wraps both OSC 99 writes and doubles their ESC terminators inside t
   const firstId = assertOsc99(writes, "Kitty Title", "Kitty Body", { tmux: true });
 
   writes.length = 0;
-  await handler({}, { cwd: projectDir, hasUI: true, isProjectTrusted: () => true });
+  await handler(
+    {},
+    {
+      cwd: projectDir,
+      sessionManager: unnamedSessionManager,
+      hasUI: true,
+      isProjectTrusted: () => true,
+    },
+  );
   const secondId = assertOsc99(writes, "Kitty Title", "Kitty Body", { tmux: true });
   assert.notEqual(secondId, firstId);
 });
@@ -582,6 +647,7 @@ test("notify honours tmuxPassthrough overrides in both directions", async (t) =>
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -602,6 +668,7 @@ test("notify honours tmuxPassthrough overrides in both directions", async (t) =>
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -642,39 +709,37 @@ test("notify selects the expected desktop backend commands for auto detection", 
   const handler = handlers.get("agent_settled");
   assert.equal(typeof handler, "function");
 
+  const ctx = {
+    cwd: projectDir,
+    hasUI: true,
+    isProjectTrusted: () => true,
+    sessionManager: { getSessionName: () => `  Owner’s "review"  ` },
+  };
   setProcessPlatform(t, "linux");
   setEnvVar(t, "WT_SESSION", "wt-session");
-  await handler(
-    {},
-    {
-      cwd: projectDir,
-      hasUI: true,
-      isProjectTrusted: () => true,
-    },
-  );
+  await handler({}, ctx);
 
   const windowsCall = execCalls.shift();
   assert.equal(windowsCall?.command, "powershell.exe");
   assert.deepEqual(windowsCall?.args.slice(0, 2), ["-NoProfile", "-Command"]);
   assert.match(windowsCall?.args[2] ?? "", /ToastNotificationManager/);
   assert.match(windowsCall?.args[2] ?? "", /CreateTextNode\('Ready''s body'\)/);
-  assert.match(windowsCall?.args[2] ?? "", /CreateToastNotifier\('Pi''s App'\)/);
+  assert.match(
+    windowsCall?.args[2] ?? "",
+    /CreateToastNotifier\('Pi''s App — Owner’’s "review"'\)/,
+  );
   assert.deepEqual(windowsCall?.options, { timeout: 10_000 });
 
   delete process.env.WT_SESSION;
   setProcessPlatform(t, "darwin");
-  await handler(
-    {},
-    {
-      cwd: projectDir,
-      hasUI: true,
-      isProjectTrusted: () => true,
-    },
-  );
+  await handler({}, ctx);
 
   assert.deepEqual(execCalls.shift(), {
     command: "osascript",
-    args: ["-e", 'display notification "Ready\'s body" with title "Pi\'s App"'],
+    args: [
+      "-e",
+      'display notification "Ready\'s body" with title "Pi\'s App — Owner’s \\"review\\""',
+    ],
     options: { timeout: 10_000 },
   });
 
@@ -683,6 +748,7 @@ test("notify selects the expected desktop backend commands for auto detection", 
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -690,7 +756,7 @@ test("notify selects the expected desktop backend commands for auto detection", 
 
   assert.deepEqual(execCalls.shift(), {
     command: "notify-send",
-    args: ["Pi's App", "Ready's body"],
+    args: ["--app-name=Pi", "--", "Pi's App", "Ready's body"],
     options: { timeout: 10_000 },
   });
   assert.equal(execCalls.length, 0);
@@ -739,6 +805,7 @@ test("notify selects sound commands and falls back from canberra to paplay on li
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -755,6 +822,7 @@ test("notify selects sound commands and falls back from canberra to paplay on li
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -823,28 +891,43 @@ test("notify fires desktop and sound channels on a permission prompt when enable
 
   const sessionStart = handlers.get("session_start");
   assert.equal(typeof sessionStart, "function");
+  let sessionName = " \t ";
   await sessionStart(
     {},
     {
       cwd: projectDir,
+      sessionManager: { getSessionName: () => sessionName },
       hasUI: true,
       isProjectTrusted: () => true,
     },
   );
 
-  events.emit("permissions:ui_prompt", {
+  const prompt = {
     surface: "bash",
     value: "git push",
     request: { matchedPattern: "git *" },
-  });
-
+  };
+  events.emit("permissions:ui_prompt", prompt);
   await new Promise((resolve) => setImmediate(resolve));
 
+  sessionName = "  Review {value}  ";
+  events.emit("permissions:ui_prompt", prompt);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const sound = { command: process.env.SHELL || "/bin/sh", args: ["-lc", "printf ok"] };
   assert.deepEqual(
     execCalls.map(({ command, args }) => ({ command, args })),
     [
-      { command: "notify-send", args: ["Approval needed: bash", "git push (git *)"] },
-      { command: process.env.SHELL || "/bin/sh", args: ["-lc", "printf ok"] },
+      {
+        command: "notify-send",
+        args: ["--app-name=Pi", "--", "Approval needed: bash", "git push (git *)"],
+      },
+      sound,
+      {
+        command: "notify-send",
+        args: ["--app-name=Pi", "--", "Approval needed: bash — Review {value}", "git push (git *)"],
+      },
+      sound,
     ],
   );
 });
@@ -882,6 +965,7 @@ test("notify falls back to default permission templates when configured values a
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -895,7 +979,12 @@ test("notify falls back to default permission templates when configured values a
 
   assert.deepEqual(
     execCalls.map(({ command, args }) => ({ command, args })),
-    [{ command: "notify-send", args: ["Pi permission request", "bash: git push"] }],
+    [
+      {
+        command: "notify-send",
+        args: ["--app-name=Pi", "--", "Pi permission request", "bash: git push"],
+      },
+    ],
   );
 });
 
@@ -934,6 +1023,7 @@ test("notify strips terminal controls from rendered permission prompt text befor
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -972,7 +1062,12 @@ test("notify alerts for sandbox escalation selects without exposing prompt detai
   const { pi, handlers } = createExtensionHarness();
   notifyExtension(pi);
   const onPrompt = handlers.get("ui_prompt_start");
-  const ctx = { cwd: projectDir, hasUI: true, isProjectTrusted: () => true };
+  const ctx = {
+    cwd: projectDir,
+    sessionManager: { getSessionName: () => "  Sandbox work  " },
+    hasUI: true,
+    isProjectTrusted: () => true,
+  };
   const command = {
     kind: "select",
     title:
@@ -985,7 +1080,7 @@ test("notify alerts for sandbox escalation selects without exposing prompt detai
   };
 
   await onPrompt(command, ctx);
-  await onPrompt(operation, ctx);
+  await onPrompt(operation, { ...ctx, sessionManager: unnamedSessionManager });
   await onPrompt({ ...command, kind: "confirm" }, ctx);
   await onPrompt({ kind: "select", title: "Choose a mode" }, ctx);
   await onPrompt({ kind: "input", title: "Why deny? (optional — the model will see it)" }, ctx);
@@ -994,8 +1089,20 @@ test("notify alerts for sandbox escalation selects without exposing prompt detai
   assert.deepEqual(
     execCalls.map(({ command, args }) => [command, ...args]),
     [
-      ["notify-send", "Permission: sandbox", 'command under "workspace-write"'],
-      ["notify-send", "Permission: sandbox", 'operation under "danger-full-access"'],
+      [
+        "notify-send",
+        "--app-name=Pi",
+        "--",
+        "Permission: sandbox — Sandbox work",
+        'command under "workspace-write"',
+      ],
+      [
+        "notify-send",
+        "--app-name=Pi",
+        "--",
+        "Permission: sandbox",
+        'operation under "danger-full-access"',
+      ],
     ],
   );
 });
@@ -1020,6 +1127,7 @@ test("notify ignores permission prompts when permissionPrompt.enabled is false (
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -1028,7 +1136,12 @@ test("notify ignores permission prompts when permissionPrompt.enabled is false (
   events.emit("permissions:ui_prompt", { surface: "bash", value: "git push" });
   await handlers.get("ui_prompt_start")(
     { kind: "select", title: 'Sandbox escalation: allow this command under "workspace-write"?' },
-    { cwd: projectDir, hasUI: true, isProjectTrusted: () => true },
+    {
+      cwd: projectDir,
+      sessionManager: unnamedSessionManager,
+      hasUI: true,
+      isProjectTrusted: () => true,
+    },
   );
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -1084,6 +1197,7 @@ test("notify falls back to valid config and warns when project config JSON is in
     {},
     {
       cwd: projectDir,
+      sessionManager: unnamedSessionManager,
       hasUI: true,
       isProjectTrusted: () => true,
     },
@@ -1170,6 +1284,7 @@ for (const [name, config, warning] of [
         {},
         {
           cwd: projectDir,
+          sessionManager: unnamedSessionManager,
           hasUI: true,
           isProjectTrusted: () => true,
         },
@@ -1217,6 +1332,7 @@ for (const field of ["frequencyHz", "durationMs"]) {
         {},
         {
           cwd: projectDir,
+          sessionManager: unnamedSessionManager,
           hasUI: true,
         },
       ),

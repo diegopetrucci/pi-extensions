@@ -35,7 +35,7 @@ By default, these channels are enabled:
 
 Sound remains available as an opt-in option via config.
 
-The extension automatically picks the appropriate backend for the current environment.
+The extension automatically picks the appropriate backend for the current environment. Ready and permission notification titles append ` — <session name>` when the session is named.
 
 ### Permission-prompt notifications
 

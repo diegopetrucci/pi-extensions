@@ -198,7 +198,8 @@ function loadConfig(ctx: ProjectConfigContext): NotifyConfig {
 }
 
 function powershellString(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+  // PowerShell also recognizes typographic single quotes as string delimiters.
+  return `'${value.replace(/['‘’‚‛]/g, "$&$&")}'`;
 }
 
 function windowsToastScript(title: string, body: string): string {
@@ -322,7 +323,7 @@ function sendDesktopNotification(
     ]);
   }
   if (backend === "linux") {
-    return runCommand("notify-send", [title, body]);
+    return runCommand("notify-send", ["--app-name=Pi", "--", title, body]);
   }
   return Promise.resolve(false);
 }
@@ -370,7 +371,7 @@ export default function notifyExtension(pi: ExtensionAPI) {
     currentCtx = ctx;
     const config = loadConfig(ctx);
     if (!config.enabled || (config.onlyWhenInteractive && !ctx.hasUI)) return;
-    await deliverNotification(config, config.title, config.body, config.channels);
+    await deliverNotification(ctx, config, config.title, config.body, config.channels);
   });
 
   // pi-sandbox uses ctx.ui.select() rather than broadcasting a permission event.
@@ -416,29 +417,44 @@ async function handlePermissionPrompt(raw: unknown, ctx: ExtensionContext): Prom
       Object.hasOwn(vars, key) ? vars[key] : match,
     );
 
-  await deliverNotification(config, render(prompt.title), render(prompt.body), prompt.channels);
+  await deliverNotification(
+    ctx,
+    config,
+    render(prompt.title),
+    render(prompt.body),
+    prompt.channels,
+  );
+}
+
+function stripControls(value: string): string {
+  return value.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
 }
 
 async function deliverNotification(
+  ctx: ExtensionContext,
   config: NotifyConfig,
   title: string,
   body: string,
   channels: NotificationChannels,
 ): Promise<void> {
+  // Keep the new text safe for both subprocess arguments and terminal sequences.
+  const name = stripControls(ctx.sessionManager.getSessionName() ?? "").trim();
+  const suffix = name ? ` — ${name}` : "";
   const tasks: Array<Promise<unknown>> = [];
 
   if (channels.terminal) {
-    // Rendered prompt text can contain control characters from tool arguments.
-    const stripControls = (value: string) => value.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+    const backend = detectTerminalBackend(config);
+    // A semicolon in the suffix would start the OSC 777 body field early.
+    const terminalSuffix = backend === "osc777" ? suffix.replaceAll(";", "；") : suffix;
     sendTerminalNotification(
-      stripControls(title),
+      stripControls(title) + terminalSuffix,
       stripControls(body),
-      detectTerminalBackend(config),
+      backend,
       shouldWrapForTmux(config),
     );
   }
   if (channels.desktop) {
-    tasks.push(sendDesktopNotification(title, body, detectDesktopBackend(config)));
+    tasks.push(sendDesktopNotification(title + suffix, body, detectDesktopBackend(config)));
   }
   if (channels.bell) ringBell();
   if (channels.sound) tasks.push(playSound(config, detectSoundBackend(config)));
