@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createExtensionHarness } from "./extension-test-helpers.mjs";
 import { getEventListeners } from "node:events";
 import os from "node:os";
 import path from "node:path";
@@ -256,16 +257,29 @@ test("lifecycle: timeout waits for abort so the final message_end is recorded on
 });
 
 test("lifecycle: a hung abort cannot hang the command and flush still happens", async (t) => {
+  const { deferredTeardowns } = await loadUtils();
+  const before = deferredTeardowns.size;
+  const prompt = Promise.withResolvers();
   const session = fakeSession({
-    onPrompt: () => new Promise(() => {}),
+    onPrompt: () => prompt.promise,
     onAbort: (s) => {
       s.emit({ type: "message_end", message: assistant("x") });
       return new Promise(() => {});
     },
   });
-  const { calls, result } = await timeOutPrompt(t, session);
-  assert.match(result.report, /timed out/);
-  assert.equal(calls.length, 1);
+  try {
+    const { calls, result } = await timeOutPrompt(t, session);
+    assert.match(result.report, /timed out/);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].usage.input, 10);
+    assert.equal(session.disposed, 0);
+    assert.equal(deferredTeardowns.size, before + 1);
+  } finally {
+    prompt.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(session.disposed, 1);
+  assert.equal(deferredTeardowns.size, before);
 });
 
 test("lifecycle: late events after the timeout outcome are recorded but do not change the report", async (t) => {
@@ -286,51 +300,47 @@ test("lifecycle: late events after the timeout outcome are recorded but do not c
   assert.equal(calls[0].usage.input, 10);
 });
 
-test("lifecycle: usage is flushed once before slow session disposal completes", async () => {
+test("lifecycle: usage is flushed once before slow session disposal completes", async (t) => {
   const utils = await loadUtils();
   const calls = [];
-  let markAppended;
-  const appended = new Promise((resolve) => (markAppended = resolve));
-  const pi = {
-    getThinkingLevel: () => "off",
-    appendUsage: (r) => {
-      calls.push(r);
-      markAppended();
-    },
-  };
+  const pi = { getThinkingLevel: () => "off", appendUsage: (record) => calls.push(record) };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
   const session = fakeSession({
     onPrompt: async (s) => {
       s.emit({ type: "message_end", message: assistant("report") });
       s.state.messages = [assistant("report")];
     },
   });
-  session.extensionRunner = { hasHandlers: () => true, emit: () => new Promise(() => {}) };
-  const { runtimeOverrides } = utils;
-  const saved = { ...runtimeOverrides };
-  runtimeOverrides.createAgentSession = async () => ({ session });
+  session.extensionRunner = {
+    hasHandlers: (name) => name === "session_shutdown",
+    async emit() {
+      entered.resolve(calls.length);
+      await release.promise;
+    },
+  };
+  t.mock.method(utils.runtimeOverrides, "createAgentSession", async () => ({ session }));
+  const pending = utils.runAudit(pi, createCtx(), { planOnly: true });
+  let timer;
   try {
-    const pending = utils.runAudit(pi, createCtx(), { planOnly: true });
-    let finished = false;
-    pending.then(() => (finished = true));
-    let timer;
     const timeout = new Promise((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error("appendUsage was not called within 5s before disposal")),
-        5000,
-      );
+      timer = setTimeout(() => reject(new Error("child shutdown did not start")), 5000);
     });
-    try {
-      await Promise.race([appended, timeout]);
-    } finally {
-      clearTimeout(timer);
-    }
-    await new Promise((r) => setImmediate(r));
-    assert.equal(finished, false);
-    assert.equal(calls.length, 1);
+    assert.equal(await Promise.race([entered.promise, timeout]), 1);
+    const finished = await Promise.race([
+      pending.then(() => true),
+      new Promise((resolve) => setImmediate(() => resolve(false))),
+    ]);
+    assert.equal(finished, false, "audit must wait for child shutdown");
+    assert.equal(session.disposed, 0);
     assert.equal(calls[0].usage.input, 10);
   } finally {
-    Object.assign(runtimeOverrides, saved);
+    clearTimeout(timer);
+    release.resolve();
+    await pending;
   }
+  assert.equal(calls.length, 1);
+  assert.equal(session.disposed, 1);
 });
 
 test("lifecycle: child settings use streaming cache warming", async () => {
@@ -465,6 +475,52 @@ test("esc: parentDetails sent to the session has no cancelHint", async () => {
   assert.equal(utils.toParentDetails(details).cancelHint, undefined);
 });
 
+test("plan-only command sends a summary without child history, raw status or cancel hints", async (t) => {
+  const { default: register, __test__: utils } =
+    await import("../extensions/agent-workflow-audit/index.ts");
+  const session = fakeSession({
+    async onPrompt(s) {
+      s.emit({
+        type: "tool_execution_start",
+        toolCallId: "1",
+        toolName: "read",
+        args: { path: "private-tool-path" },
+      });
+      s.emit({ type: "tool_execution_end", toolCallId: "1", isError: false });
+      s.state.messages = [assistant("audit report")];
+    },
+  });
+  t.mock.method(utils.runtimeOverrides, "createAgentSession", async () => ({ session }));
+  const harness = createExtensionHarness({
+    execImpl: async () => ({ code: 0, stdout: " M private-git-path\n", stderr: "" }),
+  });
+  const messages = [];
+  Object.assign(harness.pi, {
+    registerMessageRenderer() {},
+    getThinkingLevel: () => "off",
+    appendUsage() {},
+    sendMessage: (message) => messages.push(message),
+  });
+  register(harness.pi);
+  await harness.commands.get("agent-workflow-audit").handler("--plan-only", {
+    ...createCtx(),
+    ui: fakeUi(),
+    hasUI: true,
+    isIdle: () => true,
+    async waitForIdle() {},
+  });
+  assert.equal(messages.length, 1);
+  const [{ content, details }] = messages;
+  assert.match(content, /audit report/);
+  assert.match(content, /1 dirty item\(s\) before, 1 dirty item\(s\) after/);
+  assert.equal(details.toolCallCount, 1);
+  assert.deepEqual(details.toolCalls, []);
+  assert.equal(details.initialGitStatus, undefined);
+  assert.equal(details.finalGitStatus, undefined);
+  assert.equal(details.cancelHint, undefined);
+  assert.doesNotMatch(JSON.stringify(messages), /private-tool-path|private-git-path/);
+});
+
 test("esc: ignored while the parent agent is streaming", async () => {
   let settlePrompt;
   let aborted = false;
@@ -514,6 +570,7 @@ test("esc: no subscription without UI or without onTerminalInput", async () => {
     });
     const result = await promise;
     assert.equal(result.details.status, "done");
+    assert.equal(result.details.cancelHint, undefined, variant);
     assert.equal(subscribed, false);
   }
 });

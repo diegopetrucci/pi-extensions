@@ -187,7 +187,9 @@ test("agent-workflow-audit records child usage per provider/model once via appen
   recorder.handleEvent(assistantEnd("p1", "m1", usageA));
   recorder.handleEvent(assistantEnd("p1", "m1", usageA));
   recorder.handleEvent(assistantEnd("p2", "m2", usageA));
-  recorder.handleEvent({ type: "message_end", message: { role: "user" } });
+  const userEvent = assistantEnd("p1", "m1", usageA);
+  userEvent.message.role = "user";
+  recorder.handleEvent(userEvent);
   recorder.handleEvent({ type: "compaction_end", result: { usage: usageA } });
   recorder.flush(pi);
   recorder.flush(pi);

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { initTheme } from "@earendil-works/pi-coding-agent";
+import { createRuntimeFixture } from "./support/subagent-runtime.mjs";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import { DefaultResourceLoader, initTheme } from "@earendil-works/pi-coding-agent";
 import { createExtensionHarness, getCommand, completionValues } from "./extension-test-helpers.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -254,9 +256,31 @@ test("triage-comments filters late REST replies by thread and keeps unmatched re
   assert.match(message, /"body": "Missing thread"/);
   assert.match(message, /Inline comments kept without thread metadata: 1/);
   assert.doesNotMatch(message, /Late resolved reply|Late outdated reply/);
+
+  secondPage.push({ id: 105, body: "Second visible reply" });
+  ctx.ui.select = async (_prompt, options) =>
+    options.includes("Show all fetched comments")
+      ? "Hide resolved and outdated inline review comments"
+      : "Choose a subset";
+  ctx.ui.input = async (prompt) => {
+    assert.match(prompt, /Missing thread/);
+    assert.match(prompt, /Second visible reply/);
+    return "2";
+  };
+  await getCommand(harness, "triage-comments").handler("pr 7", ctx);
+  assert.equal(harness.sentUserMessages.length, 2);
+  const subset = harness.sentUserMessages[1].message;
+  assert.match(subset, /1 selected item\(s\) out of 2 displayed/);
+  const payload = JSON.parse(subset.match(/```json\n([\s\S]*?)\n```/)[1]);
+  assert.deepEqual(
+    payload.comments.map(({ id }) => id),
+    ["github-review-comment:105"],
+  );
 });
 
-test("triage_comments tool rejects missing model and invalid input before launching triage work", async () => {
+test("triage_comments tool rejects missing model and invalid input before launching triage work", async (t) => {
+  const { run, faux } = await createRuntimeFixture(t);
+  const reload = t.mock.method(DefaultResourceLoader.prototype, "reload");
   const harness = createTriageHarness();
   triageCommentsExtension(harness.pi);
 
@@ -277,7 +301,10 @@ test("triage_comments tool rejects missing model and invalid input before launch
     /expected comments to include at least one non-empty comment body/,
   );
 
-  assert.deepEqual(harness.execCalls, []);
+  assert.equal(reload.mock.callCount(), 0);
+  faux.setResponses([() => fauxAssistantMessage("triaged")]);
+  assert.equal((await run("triage-comments")).details.status, "done");
+  assert.ok(reload.mock.callCount() > 0);
 });
 
 test("triage_comments renderCall summarizes selected comments and PR context", async () => {
