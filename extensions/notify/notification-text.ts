@@ -196,6 +196,8 @@ function plainInline(markdown: string): string {
 
 const THEMATIC_BREAK = /^([-*_])(?:\s*\1){2,}$/;
 const LIST_ITEM = /^ *(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/;
+const HTML_BLOCK_START =
+  /^<(?:!--|\?|![a-z]|!\[CDATA\[|\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?=\s|\/?>|$))/i;
 
 // Controls are already gone. Protect escaped pipes through inline parsing, including in code spans.
 const ESCAPED_PIPE = "\x02";
@@ -209,12 +211,22 @@ function tableCells(line: string): string[] {
   return cells;
 }
 
-function quoteDepth(raw: string): number {
-  return raw.match(/^[\s>]+/)?.[0].replace(/\s/g, "").length ?? 0;
+function tableDepth(raw: string, listIndent: number): number | undefined {
+  if (!raw.startsWith(" ".repeat(listIndent))) return;
+  let offset = listIndent;
+  let depth = 0;
+  while (true) {
+    const start = offset;
+    while (raw[offset] === " ") offset++;
+    if (offset - start > 3) return;
+    if (raw[offset] !== ">") return depth;
+    depth++;
+    offset += raw[offset + 1] === " " ? 2 : 1;
+  }
 }
 
-function isTableHeader(line: string, next: string, depth: number): boolean {
-  if (!line || !next.includes("|") || quoteDepth(next) !== depth) return false;
+function isTableHeader(line: string, next: string, depth: number, listIndent: number): boolean {
+  if (!line || !next.includes("|") || tableDepth(next, listIndent) !== depth) return false;
   const divider = next.replace(/^[\s>]+/, "").trimEnd();
   if (divider.length > MAX_LINE_LENGTH) return false;
   const columns = tableCells(divider);
@@ -306,10 +318,14 @@ export function plainExcerpt(markdown: string, maxLength = MAX_BODY_LENGTH): str
     const visible = removeComments(line, inComment);
     inComment = visible.inComment;
     const content = cutAtCharacter(visible.text.trim(), MAX_LINE_LENGTH);
-    if (!heading && !LIST_ITEM.test(content)) {
-      const depth = quoteDepth(rawLine);
+    if (!heading && !LIST_ITEM.test(content) && !HTML_BLOCK_START.test(line)) {
+      const listIndent = listIndents.at(-1) ?? 0;
+      const depth = tableDepth(rawLine, listIndent);
       if (previousTableDepth === depth) tableQuoteDepth = depth;
-      else if (isTableHeader(content, lines[i + 1] ?? "", depth)) {
+      else if (
+        depth !== undefined &&
+        isTableHeader(content, lines[i + 1] ?? "", depth, listIndent)
+      ) {
         tableQuoteDepth = depth;
         i++;
       }
