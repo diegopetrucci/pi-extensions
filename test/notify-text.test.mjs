@@ -142,6 +142,21 @@ for (const [kind, answer, expected] of [
   ["globs in separate table cells", "| src/*.ts | test/*.ts |", "src/*.ts, test/*.ts"],
   ["an unfinished link in a table cell", "| [Build](url | **failed** |", "Build, failed"],
   ["a table cell with only a break", "| <br> | done |", "done"],
+  [
+    "a table without outer pipes",
+    "Job | Status\n:--- | ---:\n[Build](url | **failed**\nsrc/*.ts | test/*.ts",
+    "Job, Status Build, failed src/*.ts, test/*.ts",
+  ],
+  [
+    "mixed table borders and escaped pipes",
+    "| A\\|B | State |\n---|---\n[Build](url | **failed** |\n| test | done\n\nRun build | tee log.",
+    "A|B, State Build, failed test, done Run build | tee log.",
+  ],
+  [
+    "a row without a leading pipe under a bordered header",
+    "| Job | Status |\n| --- | --- |\n[Build](url | **failed**",
+    "Job, Status Build, failed",
+  ],
   ["a tag after literal asterisks", "Math: 2**<br>3**4.", "Math: 2** 3**4."],
   ["a tag before literal tildes", "Keep ~~x<br/>~~ here.", "Keep ~~x ~~ here."],
   ["a block tag beside literal marks", "Keep **<hr>text** here.", "Keep ** text** here."],
@@ -406,6 +421,14 @@ for (const [name, markdown, expected] of [
   ["lists", "Fixed:\n- one\n* [x] two\n  1. three", "Fixed: • one • two 1. three"],
   ["quote and rules", "> quoted\n\n---\n* * *\nTitle\n===\ntext", "quoted Title text"],
   ["table", "| a | b |\n|---|:-:|\n| `c` | |", "a, b c"],
+  ["pipes in prose", "Choose A | B.\nRun build | tee log.", "Choose A | B. Run build | tee log."],
+  ["mismatched columns", "a | b | c\n---|---\nx | y", "a | b | c ---|--- x | y"],
+  ["a heading ends a table", "a | b\n---|---\nx | y\n# Done\nA | B", "a, b x, y Done: A | B"],
+  ["a quoted table", "> a | b\n> ---|---\n> x | y\nA | B", "a, b x, y A | B"],
+  ["one table column", "Job\n|---|\n**failed**", "Job failed"],
+  ["a short table row", "a | b\n---|---\n**failed**\nc | d", "a, b failed c, d"],
+  ["a list ends a table", "a | b\n---|---\nx | y\n- A | B", "a, b x, y • A | B"],
+  ["a fence ends a table", "a | b\n---|---\n~~~\nx | y\n~~~\nA | B", "a, b A | B"],
   [
     "escaped pipes in table headings, cells and inline code",
     [
