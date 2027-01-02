@@ -206,8 +206,8 @@ function plainLine(line: string): string {
     const cells = line
       .replace(/\\[\\|]/g, (pair) => (pair === "\\|" ? pipe : pair))
       .split("|")
-      .map((cell) => cell.trim());
-    return plainInline(cells.filter(Boolean).join(", ")).replaceAll(pipe, "|");
+      .map((cell) => plainInline(cell.trim()).trim());
+    return cells.filter(Boolean).join(", ").replaceAll(pipe, "|");
   }
 
   const heading = /^#{1,6}\s+(.*?)(?:\s+#+)?$/.exec(line)?.[1] ?? /^\*\*[^*]+\*\*$/.exec(line)?.[0];
